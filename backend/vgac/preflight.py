@@ -345,8 +345,7 @@ def check_clips(settings: Settings) -> list[dict[str, Any]]:
             out.append(item(f"clips.{lib_id}", "tools", label, "warn",
                             "The shared animation file was not found, so characters are handed off without the shared "
                             "walk, run and idle moves.",
-                            "No button in the app does this yet. Download the free pack from its itch.io page, then run "
-                            "setup\\Setup-Extras.ps1 -Packs -Install, which unpacks it where the app looks.",
+                            "Get the animation library from the Is everything ready? box on the System page.",
                             ["export"], tech))
     return out
 
