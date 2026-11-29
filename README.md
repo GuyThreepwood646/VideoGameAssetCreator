@@ -98,8 +98,9 @@ Open **System** in the top bar. The **"Is everything ready?"** box shows what is
 |---|---|
 | **Unity** (6000.0 or newer), for a ready-made prefab and a test import. FBX and GLB files are made without it | Install Unity Hub and an Editor yourself from [unity.com/download](https://unity.com/download) (needs a free Unity account), then **Find or set up Unity** |
 | **Hair library**, 26 ready-made hairstyles | A copy comes with the project and works straight away. **Get the hair library** in the same box downloads the free packs and builds your own copy, kept apart from the app's files; one pack you download by hand from itch.io when it asks |
-| **Animation packs**, the shared walk, run and idle moves for human characters | Download by hand; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
-| **Four-view 3D builder** (Pixal3D) for people | Download its three files by hand; see the [model list](docs/FIRST-TIME-SETUP.md#model-files) |
+| **Animation packs**, the shared walk, run and idle moves for human characters | **Extra downloads** in the same box: download the free zip from itch.io and give it to the app; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
+| **Four-view 3D builder** (Pixal3D) for people, the default when installed | **Extra downloads** in the same box (7.5 GB) |
+| **Animal clips** (walk, run, attack and more for four-legged creatures) and the **item finder** (suggests worn items, about 1.1 GB) | **Extra downloads** in the same box |
 
 ### Updating
 

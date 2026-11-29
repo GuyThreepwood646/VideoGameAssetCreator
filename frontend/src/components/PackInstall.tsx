@@ -5,7 +5,7 @@ import { api, type PackKit, type PackSource } from '../api'
 import { arrivalNote, canStart, dependencyNote, downloadBytes, enoughSpace, fmtSize, kitText, neededSources, progressWords } from '../packsText'
 import { humanError } from '../help'
 
-function DropZone({ source, busy, onFile }: { source: PackSource; busy: boolean; onFile: (s: PackSource, f: File) => void }) {
+export function DropZone<S extends { name: string }>({ source, busy, onFile }: { source: S; busy: boolean; onFile: (s: S, f: File) => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const onDrop = (e: DragEvent) => {

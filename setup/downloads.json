@@ -78,6 +78,42 @@
    "save_as": "trellis_2_int8_convrot.safetensors",
    "publisher": true
   },
+  "pixal3d_mv": {
+   "name": "Pixal3D multi-view (the four-view 3D model)",
+   "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/f37641be376725d324c56626007cc477f1249a69/diffusion_models/pixal3d_multiview_int8_convrot.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/Pixal3D",
+   "size": 5584555824,
+   "sha256": "6b1eb3328930d921d3b57508d9c46cceec1c174dcedeebc14f176ab67d49f477",
+   "dest": "diffusion_models",
+   "save_as": "pixal3d_multiview_int8_convrot.safetensors",
+   "publisher": true,
+   "licence": "MIT",
+   "note": "Pixal3D by Tencent ARC (https://github.com/TencentARC/Pixal3D, MIT), as ComfyUI's Comfy-Org packages it: int8 (convrot), 5.6 GB. Size and SHA-256 are Hugging Face's, read 2026-11-29, and match the installed file."
+  },
+  "pixal3d_dino": {
+   "name": "DINOv3 image encoder with NAF weights (Pixal3D companion)",
+   "url": "https://huggingface.co/Comfy-Org/Pixal3D/resolve/f37641be376725d324c56626007cc477f1249a69/clip_vision/dino_v3_L_naf_fp32.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/Pixal3D",
+   "size": 1215214176,
+   "sha256": "4ad2ec4e0879a5b5b04cd97325cc37da954a7b6edca5170b86510f17f2b2290f",
+   "dest": "clip_vision",
+   "save_as": "dino_v3_L_naf_fp32.safetensors",
+   "publisher": true,
+   "licence": "DINOv3 License (Meta); NAF code Apache-2.0",
+   "note": "Loaded by the four-view graph (backend/vgac/graphs/pixal3d.py). See the DINOv3 note in models.yaml. Size and SHA-256 are Hugging Face's, read 2026-11-29, and match the installed file."
+  },
+  "moge2": {
+   "name": "MoGe-2 ViT-L (camera angle, Pixal3D companion)",
+   "url": "https://huggingface.co/Comfy-Org/MoGe/resolve/1484985258ba7ef45c314144fcf0e90924ffbf44/geometry_estimation/moge_2_vitl_normal_fp16.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/MoGe",
+   "size": 661859924,
+   "sha256": "cb1a692d03235671e959e81360d7b4d9f44aefadb1f852d6ca6aa17799d5e31f",
+   "dest": "geometry_estimation",
+   "save_as": "moge_2_vitl_normal_fp16.safetensors",
+   "publisher": true,
+   "licence": "MIT",
+   "note": "MoGe-2 by Microsoft (https://github.com/microsoft/MoGe), as Comfy-Org packages it. Size and SHA-256 are Hugging Face's, read 2026-11-29, and match the installed file."
+  },
   "hy3d_mv": {
    "name": "Hunyuan3D-2mv (second 3D route)",
    "url": "https://huggingface.co/tencent/Hunyuan3D-2mv/resolve/main/hunyuan3d-dit-v2-mv/model.fp16.safetensors",
@@ -683,7 +719,15 @@
    "author": "Quaternius",
    "licence": "CC0 1.0",
    "page": "https://quaternius.itch.io/universal-animation-library",
-   "check_file": "UAL1_Standard.fbx"
+   "check_file": "UAL1_Standard.fbx",
+   "folder": "Universal Animation Library[Standard]",
+   "click_text": "On that page click Download Now, then No thanks, just take me to the downloads, and download the free Standard zip.",
+   "files_note": "The files the app reads from the zip, with the size and SHA-256 of the copy the app was built with (2026-11-29). A zip whose files differ is refused.",
+   "files": [
+    {"path": "Unity/UAL1_Standard.fbx", "size": 23754684, "sha256": "21b32d912da3cb93426d974fb945e86f5b2e86970acd2ce89905e0fbf9f1dcc2"},
+    {"path": "Unreal-Godot/UAL1_Standard.glb", "size": 7618436, "sha256": "69591853d817488edaa8fd9bf8fc1d821eaeaf789f8627b3cd23b41c4ed67997"},
+    {"path": "License.txt", "size": 332, "sha256": "6d01f55c6e4c49a2c9963e147e561945ae2c83958c8ca667d90a6bffdbfac061"}
+   ]
   },
   "ual2": {
    "name": "Universal Animation Library 2 (Standard)",
@@ -692,7 +736,15 @@
    "author": "Quaternius",
    "licence": "CC0 1.0",
    "page": "https://quaternius.itch.io/universal-animation-library-2",
-   "check_file": "UAL2_Standard.fbx"
+   "check_file": "UAL2_Standard.fbx",
+   "folder": "Universal Animation Library 2[Standard]",
+   "click_text": "On that page click Download Now, then No thanks, just take me to the downloads, and download the free Standard zip.",
+   "files_note": "The files the app reads from the zip, with the size and SHA-256 of the copy the app was built with (2026-11-29). A zip whose files differ is refused.",
+   "files": [
+    {"path": "Unity/UAL2_Standard.fbx", "size": 24778332, "sha256": "d26d0e9f4a202d473194c056045143095a605a53ba1d823ef24055be4b86851d"},
+    {"path": "Unreal-Godot/UAL2_Standard.glb", "size": 8091444, "sha256": "8cee20ab1bc55130092447e810e26df22dd2803eccc54f52137a7d54d7ab88a8"},
+    {"path": "License.txt", "size": 332, "sha256": "6d01f55c6e4c49a2c9963e147e561945ae2c83958c8ca667d90a6bffdbfac061"}
+   ]
   }
  },
  "creature_clip_packs": {
@@ -879,6 +931,18 @@
     "project_file:face_landmarker",
     "project_file:pose_landmarker",
     "project_file:hand_landmarker"
+   ]
+  },
+  {
+   "id": "pixal3d",
+   "name": "Four-view 3D builder (Pixal3D)",
+   "required": false,
+   "what": "Builds people from all four side pictures; this is the default for people. Without it the app builds them from one picture (TRELLIS.2). It uses the Starter set too.",
+   "licence": "MIT (Pixal3D and MoGe-2). The image encoder is under Meta's DINOv3 License; its NAF code is Apache-2.0.",
+   "items": [
+    "model:pixal3d_mv",
+    "model:pixal3d_dino",
+    "model:moge2"
    ]
   },
   {

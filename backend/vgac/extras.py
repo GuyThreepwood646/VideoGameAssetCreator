@@ -1,0 +1,444 @@
+"""The extra downloads the "Is everything ready?" box offers, each behind its own button.
+
+    pixal3d            the four-view 3D builder: the `pixal3d` set of setup/downloads.json (models_setup.start_set)
+    animation_<id>     an animation pack (`animation_packs`): itch.io hands the file over only after a click, so the person
+                       downloads the zip and gives it to the app, which takes out the pinned files only
+    item_finder        the item finder: its Python packages (setup/finder-lock.json) and model files (finder_setup.py)
+    creature_clips     the animal clips (`creature_clip_packs`), by direct link
+
+Routes:
+
+    GET  /api/extras                 one row per item: size, licence, whether it is installed, progress, the last failure
+    POST /api/extras/{id}/start      start (or try again); nothing is downloaded without this
+    POST /api/extras/{id}/stop       stop; half-finished downloads are kept
+    POST /api/extras/{id}/zip        the animation zip itself as the body
+
+Every file fetched or taken out of a zip has a pinned size and SHA-256. The manual routes stay: setup/Setup-Extras.ps1
+and setup/Setup-ItemFinder.ps1.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import platform
+import shutil
+import sys
+import threading
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+
+from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, safepath
+from .config import get_settings
+from .downloader import DownloadError, Spec
+
+log = logging.getLogger("vgac.extras")
+router = APIRouter()
+
+MB = 1024**2
+PIXAL3D_SET = "pixal3d"
+FINDER_LOCK = "setup/finder-lock.json"
+FINDER_PYTHON = (3, 13)  # the wheels in the lock are built for this one
+MAKING_MARK = ".vgac-making"  # in local/finder while the app builds the environment: a half-made one is not "installed"
+
+
+def _job_fields(job_id: str) -> dict[str, Any]:
+    job = downloader.job_status(job_id)
+    if job is None:
+        return {"state": "idle", "text": "", "fraction": 0.0, "error": None}
+    return {"state": job["state"], "text": job["text"], "fraction": job["fraction"], "error": job["error"]}
+
+
+def _row(id: str, name: str, what: str, licence: str, page: str, size: int, installed: bool, job_id: str,
+         how: str = "download", blocked: str = "", note: str = "", size_about: bool = False) -> dict[str, Any]:
+    row = {"id": id, "name": name, "what": what, "licence": licence, "page": page, "size": size, "size_about": size_about,
+           "installed": installed, "how": how, "blocked": "" if installed else blocked, "note": note}
+    row.update(_job_fields(job_id))
+    return row
+
+
+# --- the four-view 3D builder ----------------------------------------------------------------------------------------
+
+
+def pixal3d_row() -> dict[str, Any]:
+    st = next((s for s in models_setup.sets_list() if s["id"] == PIXAL3D_SET), None)
+    job_id = "set-" + PIXAL3D_SET
+    job = downloader.job_status(job_id)
+    installed = pixal3d.available(fresh=bool(job and job["state"] == "done"))
+    root = downloader.models_root()
+    by_id = models_setup.all_specs_by_id(root) if root else {s.id: s for s in downloader.specs_for(downloader.project_dir())}
+    specs = [by_id[i] for i in (st or {}).get("items", []) if i in by_id]
+    catalogue = downloader.catalogue().get("models") or {}
+    size = sum(int((catalogue.get(i.partition(":")[2]) or {}).get("size") or 0) for i in (st or {}).get("items", []))
+    blocked = ""
+    if root is None:
+        blocked = "No ComfyUI is linked yet, so there is nowhere to put the files. Use Find or use my ComfyUI first."
+    elif not installed:
+        roots = models_setup.read_roots(root)
+        size = sum(s.size for s in specs if models_setup.item_state(s, root, roots)["state"] == "missing")
+    what = ("Installed: people are built from all four side pictures." if installed else
+            "Not installed, so people are built from one picture (TRELLIS.2) instead of from all four side pictures. "
+            "It also needs the Starter set.")
+    return _row("pixal3d", (st or {}).get("name", "Four-view 3D builder (Pixal3D)"), what, (st or {}).get("licence", ""),
+                "https://huggingface.co/Comfy-Org/Pixal3D", size, installed, job_id, blocked=blocked)
+
+
+# --- the animal clips ------------------------------------------------------------------------------------------------
+
+
+def clip_packs() -> dict[str, dict[str, Any]]:
+    return {k: v for k, v in (downloader.catalogue().get("creature_clip_packs") or {}).items() if isinstance(v, dict)}
+
+
+def clips_root(pack: dict[str, Any]) -> Path:
+    configured = getattr(get_settings(), "creature_clips_dir", None)
+    return Path(configured) if configured else downloader.project_dir() / str(pack.get("dest", ""))
+
+
+def clip_specs() -> list[Spec]:
+    out = []
+    for key, pack in clip_packs().items():
+        root = clips_root(pack)
+        for f in pack.get("files") or []:
+            rel = str(f.get("path", ""))
+            try:
+                dest = safepath.inside(root, rel)
+            except safepath.UnsafePath:
+                log.warning("download list: clip %s would land outside its folder; left out", rel)
+                continue
+            out.append(Spec(id=f"clip:{key}/{rel}", name=f"Animal clip {rel}", urls=[str(pack.get("base_url", "")) + rel], dest=dest,
+                            size=int(f.get("size") or 0), sha256=str(f.get("sha256") or ""), page=str(pack.get("page", "")),
+                            licence=str(pack.get("licence", "")), kind="project_file"))
+    return out
+
+
+def clips_row() -> dict[str, Any]:
+    pack = next(iter(clip_packs().values()), {})
+    specs = clip_specs()
+    missing = [s for s in specs if not s.present()]
+    return _row("creature_clips", str(pack.get("name", "Animal clips")), str(pack.get("what", "")),
+                f"{pack.get('licence', '')}, by {pack.get('author', '')}", str(pack.get("page", "")),
+                sum(s.size for s in (missing or specs)), bool(specs) and not missing, "extra-creature_clips",
+                blocked="" if specs else "The download list has no animal clips.")
+
+
+# --- the animation packs ---------------------------------------------------------------------------------------------
+
+
+def animation_packs() -> dict[str, dict[str, Any]]:
+    return {k: v for k, v in (downloader.catalogue().get("animation_packs") or {}).items() if isinstance(v, dict) and v.get("files")}
+
+
+def pack_folder(pack_id: str, pack: dict[str, Any]) -> Path:
+    """Where the pack's files go: the folder backend/config.yaml names in clips_libraries."""
+    return downloader.project_dir() / "data" / "animations" / pack_id / str(pack.get("folder", ""))
+
+
+def animation_installed(pack_id: str, pack: dict[str, Any]) -> bool:
+    check = str(pack.get("check_file", ""))
+    configured = (get_settings().clips_libraries or {}).get(pack_id)
+    if configured and Path(configured).is_file():
+        return True
+    folder = pack_folder(pack_id, pack)
+    return any(Path(f["path"]).name == check and (folder / f["path"]).is_file() for f in pack["files"])
+
+
+def animation_row(pack_id: str, pack: dict[str, Any]) -> dict[str, Any]:
+    return _row(f"animation_{pack_id}", str(pack.get("name", pack_id)), str(pack.get("what", "")),
+                f"{pack.get('licence', '')}, by {pack.get('author', '')}", str(pack.get("page", "")),
+                int(pack.get("size_mb") or 0) * 1_000_000, animation_installed(pack_id, pack), f"extra-animation_{pack_id}", how="zip",
+                note=("itch.io only hands the file over after a click, so you download it yourself and give it to the app here. "
+                      + str(pack.get("click_text", ""))), size_about=True)
+
+
+def _matching_entry(z: zipfile.ZipFile, rel: str, size: int, sha256: str) -> zipfile.ZipInfo | None:
+    """The zip entry that is the pinned file `rel`, whatever folder the zip wraps it in. Only entries of the pinned size
+    are read, so a zip cannot make the app unpack more than the list says."""
+    for info in z.infolist():
+        name = info.filename.replace("\\", "/")
+        if info.is_dir() or info.file_size != size or not (name == rel or name.endswith("/" + rel)):
+            continue
+        h = hashlib.sha256()
+        with z.open(info) as f:
+            for chunk in iter(lambda: f.read(MB), b""):
+                h.update(chunk)
+        if h.hexdigest() == sha256.lower():
+            return info
+    return None
+
+
+def unpack_animation(zip_path: Path, pack_id: str) -> list[Path]:
+    """Check the zip against the pack's pins and write the pinned files into the pack folder. Nothing is written unless
+    every pinned file is in the zip, and a file already there with other contents is left as it is."""
+    pack = animation_packs().get(pack_id)
+    if pack is None:
+        raise DownloadError("no_pack", "There is no such pack.", "Press Check again.")
+    name = str(pack.get("name", pack_id))
+    folder = pack_folder(pack_id, pack)
+    manual = "You can also unpack it with setup\\Setup-Extras.ps1 -Packs -Install, which does not compare the files."
+    if not zipfile.is_zipfile(zip_path):
+        raise DownloadError("not_zip", f"This is not a zip file. {name} comes as a .zip.", "If your browser unpacked it, choose the zip itself.")
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            plan = []
+            for f in pack["files"]:
+                target = safepath.inside(folder, str(f["path"]))
+                info = _matching_entry(z, str(f["path"]), int(f["size"]), str(f["sha256"]))
+                if info is None:
+                    raise DownloadError("bad_checksum", f"This zip is not the {name} this app was checked with: {f['path']} is missing or differs.",
+                                        f"Download the free Standard zip from {pack.get('page', '')}. {manual}")
+                if target.is_file():
+                    if downloader.sha256_of(target).lower() == str(f["sha256"]).lower():
+                        continue
+                    raise DownloadError("in_the_way", f"Another file is already at {target}.", "Move it aside yourself, then give the app the zip again.")
+                plan.append((info, target))
+            written = []
+            for info, target in plan:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                part = target.with_name(target.name + ".part")
+                with z.open(info) as r, part.open("wb") as w:
+                    shutil.copyfileobj(r, w, MB)
+                os.replace(part, target)
+                downloader.record(f"{name}: {target.name}", target)
+                written.append(target)
+    except (zipfile.BadZipFile, safepath.UnsafePath) as e:
+        raise DownloadError("damaged", "This zip file is damaged or unfinished.", "Download it again.") from e
+    except OSError as e:
+        raise downloader.classify(e, name, str(pack.get("page", "")), where=folder) from e
+    return written
+
+
+# --- the item finder -------------------------------------------------------------------------------------------------
+
+
+def finder_dir() -> Path:
+    return downloader.project_dir() / "local" / "finder"
+
+
+def finder_lock() -> list[dict[str, Any]]:
+    try:
+        d = json.loads((downloader.project_dir() / FINDER_LOCK).read_text(encoding="utf-8"))
+        return list(d.get("wheels") or [])
+    except (OSError, ValueError):
+        return []
+
+
+def wheel_specs() -> list[Spec]:
+    folder = finder_dir() / "wheels"
+    return [Spec(id=f"finder-wheel:{w['name']}", name=f"{w['name']} {w['version']}", urls=[w["url"]], dest=folder / Path(w["file"]).name,
+                 size=int(w["size"]), sha256=w["sha256"], licence=w.get("licence", ""), kind="project_file") for w in finder_lock()]
+
+
+def environment_made() -> bool:
+    return finder_setup.venv_python().is_file() and not (finder_dir() / MAKING_MARK).exists()
+
+
+def finder_installed() -> bool:
+    settings = get_settings()
+    if getattr(settings, "finder_python", None) or getattr(settings, "finder_models", None):
+        return item_suggest.installed(settings)  # the person keeps their own; the app only looks
+    models = finder_setup.finder_specs()
+    return environment_made() and bool(models) and all(s.present() for s in models)
+
+
+def finder_blocked() -> str:
+    by_hand = "Run setup\\Setup-ItemFinder.ps1 -Install instead."
+    settings = get_settings()
+    if getattr(settings, "finder_python", None) or getattr(settings, "finder_models", None):
+        return "This computer's settings point the item finder somewhere else, so the app leaves it alone."
+    if sys.platform != "win32" or platform.machine().upper() not in ("AMD64", "X86_64") or sys.version_info[:2] != FINDER_PYTHON:
+        return f"The app can set this up only with its own Python {FINDER_PYTHON[0]}.{FINDER_PYTHON[1]} on 64-bit Windows. {by_hand}"
+    if not finder_lock():
+        return f"The package list {FINDER_LOCK} is missing. {by_hand}"
+    return ""
+
+
+def finder_row() -> dict[str, Any]:
+    models = finder_setup.finder_specs()
+    size = sum(s.size for s in models if not s.present())
+    if not environment_made():
+        size += sum(s.size for s in wheel_specs() if not s.present())
+    return _row("item_finder", "Item finder",
+                "Suggests which worn item to keep stiff, and finds items in pictures. Runs on the processor, in its own Python environment.",
+                "Models Grounding DINO tiny and SAM 2.1 small: Apache-2.0. Python packages (PyTorch CPU and others): "
+                "their own open source licences, listed in setup/finder-lock.json.",
+                "https://huggingface.co/IDEA-Research/grounding-dino-tiny", size, finder_installed(), "extra-item_finder",
+                blocked=finder_blocked())
+
+
+def _finder_env() -> dict[str, str]:
+    """The app's environment without anything that steers pip or Python elsewhere; temporary files stay by the finder."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(comfy_install.DROP_ENV)}
+    tmp = finder_dir() / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    env.update({"TEMP": str(tmp), "TMP": str(tmp), "PIP_NO_CACHE_DIR": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    return env
+
+
+def _finder_log() -> Path:
+    return downloader.project_dir() / "runtime" / "logs" / "item-finder-setup.log"
+
+
+_LOAD_TEST = (
+    "from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection, Sam2Processor, Sam2Model\n"
+    "AutoProcessor.from_pretrained('IDEA-Research/grounding-dino-tiny', local_files_only=True)\n"
+    "AutoModelForZeroShotObjectDetection.from_pretrained('IDEA-Research/grounding-dino-tiny', local_files_only=True)\n"
+    "Sam2Processor.from_pretrained('facebook/sam2.1-hiera-small', local_files_only=True)\n"
+    "Sam2Model.from_pretrained('facebook/sam2.1-hiera-small', local_files_only=True)\n"
+)
+
+
+def _run_step(job: downloader.Job, what: str, argv: list[str], env: dict[str, str], run: Any) -> None:
+    job.text = what
+    if run(argv, finder_dir(), env, _finder_log(), job.cancel, 3600) != 0:
+        raise DownloadError("setup_failed", f"{what} did not work.", f"The log is {_finder_log()}. Press Try again.")
+
+
+def finish_finder(job: downloader.Job, make_env: bool, run: Any = None) -> None:
+    """After the files are in place: check the model files, build the environment from the wheels (offline, every wheel
+    checked against its SHA-256 again), and load the models once."""
+    run = run or comfy_install._run
+    models = finder_setup.finder_specs()
+    for s in models:
+        if downloader.sha256_of(s.dest, job.cancel).lower() != s.sha256.lower():
+            raise DownloadError("bad_checksum", f"{s.dest} is not the pinned file.", "Move it aside yourself, then press Try again.")
+        finder_setup.write_refs(s)
+    base = finder_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    env = _finder_env()
+    venv = base / "venv"
+    py = str(finder_setup.venv_python())
+    if make_env:
+        (base / MAKING_MARK).write_text("being made", encoding="utf-8")
+        shutil.rmtree(venv, ignore_errors=True)  # only ever one the app left half made (see prepare_finder)
+        _run_step(job, "Making its Python environment", [sys.executable, "-m", "venv", str(venv)], env, run)
+        req = base / "requirements.lock.txt"
+        req.write_text("".join(f"{w['name']}=={w['version']} --hash=sha256:{w['sha256']}\n" for w in finder_lock()), encoding="utf-8")
+        _run_step(job, "Installing its Python packages (this takes a few minutes)",
+                  [py, "-m", "pip", "install", "--no-index", "--find-links", str(base / "wheels"), "--require-hashes", "--no-deps",
+                   "--only-binary", ":all:", "-r", str(req)], env, run)
+    _run_step(job, "Trying the models once", [py, "-c", _LOAD_TEST], {**env, "HF_HOME": str(base / "hf"), "HF_HUB_OFFLINE": "1"}, run)
+    (base / MAKING_MARK).unlink(missing_ok=True)
+    if make_env:
+        downloader.record("item finder Python environment", venv, "added", 0)
+    for d in ("wheels", "tmp"):
+        shutil.rmtree(base / d, ignore_errors=True)
+
+
+def prepare_finder() -> tuple[list[Spec], bool]:
+    """(files to fetch, whether the environment must be made). An environment the app did not leave half made is never
+    removed: one with other package versions is reported for the person to move aside."""
+    make_env = True
+    if environment_made():
+        have = finder_setup.installed_versions(finder_setup.venv_python())
+        pins = {finder_setup._canon(w["name"]): w["version"] for w in finder_lock()}
+        if have is None or finder_setup.pin_drift(pins, have):
+            raise DownloadError("env_differs", "There is already an item finder environment with other packages.",
+                                f"Move {finder_dir() / 'venv'} aside yourself, then press Try again.")
+        make_env = False
+    return (wheel_specs() if make_env else []) + finder_setup.finder_specs(), make_env
+
+
+def start_finder(opener: Any = None, run: Any = None, wait: bool = False) -> downloader.Job:
+    why = finder_blocked()
+    if why:
+        raise DownloadError("blocked", why)
+    make: dict[str, bool] = {}
+
+    def prepare(job: downloader.Job) -> list[Spec]:
+        specs, make["env"] = prepare_finder()
+        return specs
+
+    return downloader.start_job("extra-item_finder", [], opener=opener, wait=wait, prepare=prepare,
+                                after=lambda job: finish_finder(job, make["env"], run))
+
+
+# --- routes ----------------------------------------------------------------------------------------------------------
+
+
+def rows() -> list[dict[str, Any]]:
+    out = []
+    makers = [pixal3d_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row, clips_row]
+    for make in makers:
+        try:
+            out.append(make())
+        except Exception:  # noqa: BLE001  (one row that cannot be read must not take the others away)
+            log.exception("an extra download could not be looked at")
+    return out
+
+
+@router.get("/api/extras")
+def get_extras() -> dict[str, Any]:
+    return {"items": rows()}
+
+
+@router.post("/api/extras/{item_id}/start")
+def post_start(item_id: str) -> dict[str, Any]:
+    try:
+        if item_id == "pixal3d":
+            models_setup.start_set(PIXAL3D_SET, {})
+        elif item_id == "item_finder":
+            start_finder()
+        elif item_id == "creature_clips":
+            downloader.start_job("extra-creature_clips", clip_specs())
+        else:
+            raise HTTPException(404, "There is no such download.")
+    except DownloadError as e:
+        raise HTTPException(400, f"{e.message} {e.fix}".strip()) from None
+    return {"items": rows()}
+
+
+@router.post("/api/extras/{item_id}/stop")
+def post_stop(item_id: str) -> dict[str, Any]:
+    downloader.stop_job("set-" + PIXAL3D_SET if item_id == "pixal3d" else "extra-" + item_id)
+    return {"items": rows()}
+
+
+_zip_lock = threading.Lock()
+
+
+@router.post("/api/extras/{item_id}/zip")
+async def post_zip(item_id: str, request: Request) -> dict[str, Any]:
+    """The zip the person downloaded, streamed to disk, checked against the pins, unpacked, then removed. The person's
+    own copy is not touched."""
+    pack_id = item_id.removeprefix("animation_")
+    pack = animation_packs().get(pack_id)
+    if pack is None or pack_id == item_id:
+        raise HTTPException(404, "There is no such pack.")
+    limit = max(4 * int(pack.get("size_mb") or 0), 200) * MB
+    too_big = f"This file is much bigger than \"{pack.get('name', pack_id)}\" should be. It is probably not the right one."
+    if not _zip_lock.acquire(blocking=False):
+        raise HTTPException(409, "A zip is already being checked. Wait for it to finish.")
+    store = downloader.project_dir() / "data" / "animations" / pack_id
+    upload = store / ".upload.zip"
+    try:
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            raise HTTPException(413, too_big)
+        store.mkdir(parents=True, exist_ok=True)
+        total = 0
+        with upload.open("wb") as f:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > limit:
+                    raise HTTPException(413, too_big)
+                await asyncio.to_thread(f.write, chunk)
+        await asyncio.to_thread(unpack_animation, upload, pack_id)
+    except DownloadError as e:
+        raise HTTPException(400, f"{e.message} {e.fix}".strip()) from None
+    except OSError as e:
+        pe = downloader.classify(e, str(pack.get("name", pack_id)), str(pack.get("page", "")), where=store)
+        raise HTTPException(507 if pe.code == "no_space" else 500, f"{pe.message} {pe.fix}".strip()) from None
+    finally:
+        try:
+            upload.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _zip_lock.release()
+    return {"items": rows()}

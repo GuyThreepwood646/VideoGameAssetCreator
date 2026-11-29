@@ -474,7 +474,7 @@ def set_status(root: Path | None) -> dict[str, Any]:
         need = int(remaining * 1.1) + WORKING_SPACE if remaining else 0
         free = downloader.free_bytes(root) if root and root.exists() else None
         out.append({"id": st["id"], "name": st.get("name", st["id"]), "what": st.get("what", ""), "required": bool(st.get("required")),
-                    "gate": st.get("gate", ""), "items": items, "total": sum(i["size"] for i in items), "remaining": remaining,
+                    "gate": st.get("gate", ""), "licence": st.get("licence", ""), "items": items, "total": sum(i["size"] for i in items), "remaining": remaining,
                     "need": need, "free": free, "enough_space": free is None or not need or free >= need, "job": job,
                     "covered": covered_n, "covered_size": covered_size,
                     "complete": bool(items) and all(i["state"] == "present" or i["covered"] for i in items)})

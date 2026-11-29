@@ -62,7 +62,7 @@ def installed(settings: Any) -> bool:
     try:
         py = finder_python(settings)
         models = finder_models(settings)
-        if not py.is_file():
+        if not py.is_file() or (models.parent / ".vgac-making").exists():  # half made by the app (extras.py)
             return False
         hub = models / "hub"
         names = [p.name for p in hub.iterdir()] if hub.is_dir() else []

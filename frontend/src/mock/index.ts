@@ -8,6 +8,7 @@ import type { AddonEntry, AddonPrefill, LoraFolderState, LoraFolders, MadeFor, S
 import { mockAddItem, mockApplied, mockDetect, mockFit, mockItemsOnCreate, mockNudge, mockPanel, mockRemove, mockUpdate, PLACES } from './items'
 import { addMyHair, changeMyHair, hairCatalogue, hairPanel, myHairListing, OwnHairError, removeMyHair } from './hair'
 import { mockCredits } from './credits'
+import { extraDownloads } from './extras'
 import { addedOf, changeMoves, characterMoves, moveLibrary, mockReadMoveFile, myMoveFiles, removedOf } from './moves'
 
 type Handler = (m: RegExpMatchArray, body: Record<string, unknown>, query: URLSearchParams) => unknown
@@ -368,6 +369,10 @@ on('GET', '/api/health', () => ({
 }))
 on('GET', '/api/gpus', () => gpuList())
 on('GET', '/api/setup', () => setupReport())
+on('GET', '/api/extras', () => ({ items: extraDownloads }))
+on('POST', '/api/extras/:id/start', () => ({ items: extraDownloads }))
+on('POST', '/api/extras/:id/stop', () => ({ items: extraDownloads }))
+on('POST', '/api/extras/:id/zip', () => ({ items: extraDownloads }))
 on('PUT', '/api/setup/settings', (_m, body) => {
   const b = body as { key: string; value: string | null }
   return { key: b.key, label: b.key, changed: true, from: null, to: b.value, applies: 'now', message: 'Saved (demo: nothing was written).', restart_needed: [], missing: [] }

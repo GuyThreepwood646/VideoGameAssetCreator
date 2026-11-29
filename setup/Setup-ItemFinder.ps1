@@ -43,7 +43,9 @@ $reqFile = Join-Path $root 'setup\finder-requirements.txt'
 $backend = Join-Path $root 'backend'
 $backendPy = Join-Path $backend '.venv\Scripts\python.exe'
 
-$haveEnv = Test-Path $venvPy
+# The app (Extra downloads) leaves this file while it builds the environment; with it there, the environment is not complete.
+$making = Join-Path $finder '.vgac-making'
+$haveEnv = (Test-Path $venvPy) -and -not (Test-Path $making)
 
 # Runs the app's finder file step (backend\vgac\finder_setup.py) with the backend's Python. Returns its exit code:
 # 0 present and matching (or fetched), 1 missing (check only), 2 a file does not match its pin, 3 failed or no backend.
@@ -108,4 +110,5 @@ Sam2Model.from_pretrained('facebook/sam2.1-hiera-small', local_files_only=True)
 print('models ok')
 "@
 & $venvPy -c $code
+if ($LASTEXITCODE -eq 0 -and (Test-Path $making)) { Remove-Item -LiteralPath $making -Confirm:$false }
 Write-Host 'Item finder set up. Restart the backend so it finds the environment.'
