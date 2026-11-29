@@ -190,15 +190,16 @@ class DeclaredPartIn(BaseModel):
 
 
 class HoverIn(BaseModel):
-    """The four Hover sliders (declared_parts.HOVER_MOTIONS), each 0 (off) to 1 (a lot)."""
-    bob: float = Field(default=0.0, ge=0.0, le=1.0)
-    sway: float = Field(default=0.0, ge=0.0, le=1.0)
+    """The Hover settings (declared_parts.HOVER_OFF): each slider 0 (off) to 1 (a lot), and the circle tick."""
+    bob_x: float = Field(default=0.0, ge=0.0, le=1.0)  # side to side
+    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down
+    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
     tilt: float = Field(default=0.0, ge=0.0, le=1.0)
-    circle: float = Field(default=0.0, ge=0.0, le=1.0)
+    circle: bool = False  # bob_x and bob_z take turns, so the object goes round
 
 
 def _hover_values(body: HoverIn) -> dict[str, float] | None:
-    """The stored Hover values: None when all four are at 0 (no hover, no clip)."""
+    """The stored Hover values: None when every slider is at 0 (no hover, no clip)."""
     from . import declared_parts
 
     values = declared_parts.clean_hover(body.model_dump())
@@ -225,7 +226,7 @@ class AssetIn(BaseModel):
     face_matters: bool | None = None
     # "Make it move" on or off (db.Asset.make_it_move); None = the category's default (off for a solid object or building).
     make_it_move: bool | None = None
-    # Hover (db.Asset.hover): the four sliders (bob, sway, tilt, circle), each 0 to 1; None = the description
+    # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, and circle; None = the description
     # decides (declared_parts.default_hover).
     hover: HoverIn | None = None
     # What the character is made of (db.Asset.wears_armour / body_is_metal): the person's own answer; None = not stated.
@@ -253,7 +254,7 @@ class AssetPatch(BaseModel):
     style_preset: str | None = None
     face_matters: bool | None = None
     make_it_move: bool | None = None
-    hover: HoverIn | None = None  # the four Hover sliders; all at 0 turns it off
+    hover: HoverIn | None = None  # the Hover settings; every slider at 0 turns it off
     wears_armour: bool | None = None
     body_is_metal: bool | None = None
     show_on_project: bool | None = None

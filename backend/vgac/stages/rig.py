@@ -204,17 +204,17 @@ def _moving_parts(sc: StageContext) -> list[str]:
 MOVING_PARAM = "moving_points"
 # The Blender pass's reason when it ran and found nothing to cut (blender/moving_parts.py).
 NO_PIECE = "no piece found at the points"
-# the four Hover values this run applies (declared_parts.HOVER_MOTIONS), or absent when Hover is off.
+# the Hover settings this run applies (declared_parts.HOVER_MOTIONS), or absent when Hover is off.
 HOVER_PARAM = "hover_values"
 
 
-def hover_for(sc: StageContext) -> dict[str, float]:
-    """The Hover values this run uses: the version's own (or the rig it came from) parts file, else the asset's setup
+def hover_for(sc: StageContext) -> dict[str, float | bool]:
+    """The Hover settings this run uses: the version's own (or the rig it came from) parts file, else the asset's setup
     values (db.Asset.hover). All zero = no hover."""
     stored = declared_parts.read_hover(stiff_parts_path(sc))
     if stored is not None:
         return stored
-    return {m: float((getattr(sc.asset, "hover", None) or {}).get(m, 0.0)) for m in declared_parts.HOVER_MOTIONS}
+    return declared_parts.hover_values(getattr(sc.asset, "hover", None))
 
 
 def moving_points_for(sc: StageContext) -> list[dict[str, Any]]:

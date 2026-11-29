@@ -230,7 +230,7 @@ Sets the real-world size, puts the pivot at the feet, fixes holes, sharpens the 
 **5. Make it move**<br>
 Adds a skeleton, tests that the joints bend cleanly, fits hit boxes, and attaches moves (idle, walk, run, attack and more). Use **Add a move** to pick more. If the skeleton misses a body part, the step makes a second one and keeps the better; a part left without a hit box is named on the page with a fix. Solid objects and buildings skip this step unless **Make it move** is on.
 
-An object that floats (a craft, an orb, a drone or a boat) can **hover**: four sliders mix a loop of the whole object, Bob (up and down), Sway (side to side), Tilt (rocking in place, leaning into the motion) and Circle (a slow drift). Set them on the setup form or on this step. A floating description starts with a gentle bob, a boat with bob and tilt. Turning Hover on also turns Make it move on.
+An object that floats (a craft, an orb, a drone or a boat) can **hover**: a loop of the whole object. On this step press **Make it hover**, then mix Bob X (side to side), Bob Y (up and down), Bob Z (forward and back) and Tilt (rocking in place, leaning the way it travels); the axes are Unity's, with Y pointing up. With Bob X and Bob Z both up, **Move in a circle** makes them take turns, so the object goes round. **Turn hover off** removes it. You can also set it on the setup form. A floating description starts with a gentle bob up and down, a boat with tilt as well. Turning Hover on also turns Make it move on.
 
 </td>
 <td width="50%" valign="top">

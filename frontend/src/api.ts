@@ -175,8 +175,8 @@ export type PlacedPart = {
   angle?: number
   distance?: number
 }
-// hover: the four Hover sliders saved on this version, null when none is set.
-export type HoverValues = { bob: number; sway: number; tilt: number; circle: number }
+// hover: the Hover settings this version runs with (its own, else the asset's), null when none is set.
+export type HoverValues = { bob_x: number; bob_y: number; bob_z: number; tilt: number; circle: boolean }
 export type VersionParts = { version_id: string; category: string; parts: PlacedPart[]; placed: PlacedPart[]; applies_to_rig: boolean; hover?: HoverValues | null }
 // The suggested worn item on a rig version (WP-69 follow-up, item_suggest.py): what the rig page reads. `state` is null
 // when nothing is to be shown; `installed` false means the finder is not set up (the page says nothing then).
@@ -287,7 +287,7 @@ export type Asset = {
   face_matters?: boolean
   // "Make it move" (the rig step): false skips it, so the clean-up leads straight to Hand off. Absent counts as on.
   make_it_move?: boolean
-  // Hover: the four sliders (bob, sway, tilt, circle), each 0 to 1; null or absent, or all 0, is off. Any on turns Make it move on.
+  // Hover: sliders bob_x, bob_y, bob_z and tilt, each 0 to 1, and circle; null or absent, or every slider 0, is off. Any on turns Make it move on.
   hover?: HoverValues | null
   // "Show on the project tile" (true unless turned off): off keeps this asset's picture off the project's cover.
   show_on_project?: boolean

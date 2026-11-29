@@ -82,23 +82,25 @@ class PartError(ValueError):
 
 
 # Hover: a whole-object loop on an object with no skeleton, made in code (blender/moving_parts.py). Four
-# motions, one slider each (0 = off, 1 = a lot); they mix freely, and all four at 0 makes no clip:
-#   bob     up and down
-#   sway    side to side
-#   tilt    rocking in place (roll and pitch), like a boat at anchor
-#   circle  a slow horizontal circular drift
-# Tilt also leans the object into the motion while sway or circle moves it. Each motion's period is a whole fraction of
-# the shared loop length, so any mix loops cleanly.
-HOVER_MOTIONS = ("bob", "sway", "tilt", "circle")
+# motions, one slider each (0 = off, 1 = a lot); they mix freely, and all four at 0 makes no clip. Axes are Unity's
+# (y up):
+#   bob_x  side to side
+#   bob_y  up and down
+#   bob_z  forward and back
+#   tilt   rocking in place (roll and pitch), like a boat at anchor, and leaning the way it travels on the level
+# and one tick, circle: bob_x and bob_z take turns, so the object goes round (it needs both above 0).
+HOVER_MOTIONS = ("bob_x", "bob_y", "bob_z", "tilt")
+HOVER_CIRCLE = "circle"
+HOVER_NAMES = {"bob_x": "Bob X", "bob_y": "Bob Y", "bob_z": "Bob Z", "tilt": "Tilt"}
 HOVER_RANGE = (0.0, 1.0)
-HOVER_OFF = {m: 0.0 for m in HOVER_MOTIONS}
-# A floating word starts a gentle bob; a boat word starts bob plus tilt (the slider values the person sets win).
+HOVER_OFF: dict[str, float | bool] = {**{m: 0.0 for m in HOVER_MOTIONS}, HOVER_CIRCLE: False}
+# A floating word starts a gentle up-and-down bob; a boat word adds tilt (the values the person sets win).
 HOVER_WORDS = ("hover", "hovers", "hovering", "hovercraft", "float", "floats", "floating", "levitate", "levitates",
                "levitating", "boat", "boats", "drone", "drones")
 HOVER_BOAT_WORDS = ("boat", "boats")
-HOVER_START = {"float": {"bob": 0.3}, "boat": {"bob": 0.3, "tilt": 0.3}}
+HOVER_START = {"float": {"bob_y": 0.3}, "boat": {"bob_y": 0.3, "tilt": 0.3}}
 HOVER_CATEGORIES = ("prop_rigid", "prop_articulated", "vehicle", "environment")
-FILE_HOVER = "hover"  # the key in parts.json that holds the four values
+FILE_HOVER = "hover"  # the key in parts.json that holds the hover settings
 
 
 def kinds_for(category: str | None) -> tuple[str, ...]:
@@ -168,21 +170,31 @@ def default_hover(category: str | None, name: Any, prompt: Any) -> dict[str, flo
     return dict(HOVER_START["boat" if words.intersection(HOVER_BOAT_WORDS) else "float"])
 
 
-def hover_on(values: dict[str, float] | None) -> bool:
+def hover_on(values: dict[str, float | bool] | None) -> bool:
     """True when any motion has a value above zero (all at zero is no hover)."""
     return bool(values) and any(float(values.get(m, 0.0)) > 0 for m in HOVER_MOTIONS)
 
 
-def clean_hover(v: Any) -> dict[str, float] | None:
-    """Four slider values, each 0 to 1. None when not given. Missing motions count as 0."""
+def hover_values(v: dict[str, Any] | None) -> dict[str, float | bool]:
+    """Stored hover settings with every key present: a missing slider is 0, a missing circle is off."""
+    v = v or {}
+    return {**{m: float(v.get(m, 0.0)) for m in HOVER_MOTIONS}, HOVER_CIRCLE: bool(v.get(HOVER_CIRCLE, False))}
+
+
+def clean_hover(v: Any) -> dict[str, float | bool] | None:
+    """The four slider values, each 0 to 1, and the circle tick. None when not given. Missing values count as off."""
     if v is None:
         return None
     if not isinstance(v, dict):
-        raise PartError("Hover is four numbers: bob, sway, tilt and circle, each from 0 to 1.")
-    unknown = set(v) - set(HOVER_MOTIONS)
+        raise PartError("Hover is Bob X, Bob Y, Bob Z and Tilt, each a number from 0 to 1, and circle, true or false.")
+    unknown = set(v) - set(HOVER_OFF)
     if unknown:
-        raise PartError(f"Unknown hover motion '{sorted(unknown)[0]}'. Use bob, sway, tilt or circle.")
-    return {m: _number(v.get(m, 0.0), *HOVER_RANGE, f"The {m} slider") for m in HOVER_MOTIONS}
+        raise PartError(f"Unknown hover setting '{sorted(unknown)[0]}'. Use bob_x, bob_y, bob_z, tilt or circle.")
+    circle = v.get(HOVER_CIRCLE, False)
+    if not isinstance(circle, bool):
+        raise PartError("Move in a circle is true or false.")
+    sliders = {m: _number(v.get(m, 0.0), *HOVER_RANGE, f"The {HOVER_NAMES[m]} slider") for m in HOVER_MOTIONS}
+    return {**sliders, HOVER_CIRCLE: circle}
 
 
 def default_angle(name: str) -> float:
@@ -325,7 +337,7 @@ def read_placed(path: Path | None) -> list[dict[str, Any]]:
     return [r for r in rows or [] if isinstance(r, dict) and r.get("name")]
 
 
-def read_hover(path: Path | None) -> dict[str, float] | None:
+def read_hover(path: Path | None) -> dict[str, float | bool] | None:
     """The Hover values stored in a version's parts.json (None when the file or the key is missing)."""
     if path is None or not Path(path).is_file():
         return None
@@ -336,10 +348,10 @@ def read_hover(path: Path | None) -> dict[str, float] | None:
     v = doc.get(FILE_HOVER) if isinstance(doc, dict) else None
     if not isinstance(v, dict):
         return None
-    return {m: float(v.get(m, 0.0)) for m in HOVER_MOTIONS}
+    return hover_values(v)
 
 
-def write_placed(path: Path, parts: list[dict[str, Any]], hover: dict[str, float] | None = None) -> Path:
+def write_placed(path: Path, parts: list[dict[str, Any]], hover: dict[str, float | bool] | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc: dict[str, Any] = {"parts": parts}
     if hover is not None:

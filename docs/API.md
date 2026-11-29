@@ -138,11 +138,12 @@ Behaviour notes (2026-11-04 audit)
 - A cancelled or rejected queued or running version ends as status "rejected" (never "error"), and a reject taken while the job runs stands when the job finishes.
 - A server stop while a job runs puts the job back to "queued" ("re-queued after restart"); autopilots in state "running" resume at startup.
 - GET /api/declared-parts/moving?category=&name=... -> {moving: bool}: whether any named part is a moving one for the category (declared_parts.kind_from_name). The setup form ticks Make it move for it; nothing is saved. 400 for an unknown category.
-- Hover: asset create and update take `hover` ({bob, sway, tilt, circle}, each 0 to 1; all 0 or null is off).
-  Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,
-  levitate, drone) starts at bob 0.3, and a boat at bob 0.3 plus tilt 0.3, for a category with no skeleton (prop_rigid,
+- Hover: asset create and update take `hover` ({bob_x, bob_y, bob_z, tilt, circle}): `bob_x` side to side, `bob_y` up and
+  down, `bob_z` forward and back (Unity's axes, Y up) and `tilt`, each 0 to 1, and `circle` true or false (`bob_x` and
+  `bob_z` take turns, so the object goes round; needs both above 0). All sliders 0 or null is off. Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,
+  levitate, drone) starts at bob_y 0.3, and a boat at bob_y 0.3 plus tilt 0.3, for a category with no skeleton (prop_rigid,
   prop_articulated, vehicle, environment). Asset JSON shows `hover`. The rig step reads the version's `hover` first, else
-  the asset's; the clip is one whole-object loop named `hover` (2 seconds: bob, sway and tilt repeat twice in it, circle once).
+  the asset's; the clip is one whole-object loop named `hover` (2 seconds: each motion repeats twice in it; in a circle, `bob_x` and `bob_z` once).
 - Stage run parents: the kept version of the previous stage, walking back only over stages the category lists in `skips` (material skips turnaround) and the rig step ("rig", Make it move) when the asset's `make_it_move` is false (asset create takes `make_it_move` bool; else on when a typed part is a moving one, else the category default; PUT /api/assets/{id} takes it too; a variant copies its base asset's; asset JSON shows it, true for assets made before it existed). Missing a stage the category needs gives 409 naming that stage.
 - Stage params are validated against the Adjust schema (400 with a plain message); mask_png must be base64 PNG data; unity_project_path must be an existing Unity project folder.
 - The API refuses foreign Origin headers on state-changing requests, unknown Host headers, and foreign-origin websocket connections. The SQLite database is never served from /api/library.
@@ -352,9 +353,9 @@ create and update calls take the same list. The asset's parts are shown as `part
 where a row is still in the old label form.
 
 - `GET /api/versions/{vid}/parts`: `{version_id, category, parts [{name, kind, location (x, y, z in metres, rig GLB rest
-  pose, y up) or null}], placed [...], applies_to_rig, hover ({bob, sway, tilt, circle}, each 0 to 1, or null)}`. Any version; `applies_to_rig` is true on a rig version.
+  pose, y up) or null}], placed [...], applies_to_rig, hover ({bob_x, bob_y, bob_z, tilt, circle} or null)}`. `hover` is the version's own, else the asset's. Any version; `applies_to_rig` is true on a rig version.
 - `PUT /api/versions/{vid}/parts` with `{parts: [{name, kind?, location?}], hover?}`: replaces this version's placed parts. `hover` holds
-  the four Hover sliders (`bob`, `sway`, `tilt`, `circle`, each 0 to 1; 0 is off) stored with the parts in
+  the Hover settings (`bob_x`, `bob_y`, `bob_z`, `tilt`, each 0 to 1, 0 is off; `circle` true or false) stored with the parts in
   `parts.json`; left out, the version keeps its current values. Rig versions only (409 when not done, 400 otherwise). Each name must be a declared part of the asset with the same kind;
   a location is three numbers within 5 metres of the model's centre. The rig step reads `parts.json` when it runs the
   spring bones: a sway part with a location gets a chain at its region even where the search found none, and
