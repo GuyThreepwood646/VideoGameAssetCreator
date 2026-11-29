@@ -81,7 +81,8 @@ prefab and no test import.
 
 ### Hair library (optional)
 
-Press **Get the hair library** and choose the packs. Details in [Optional content packs](#optional-content-packs-hair-and-animation).
+A copy of the 26 hairstyles comes with the project and works straight away. Press **Get the hair library** to download the
+packs and build your own copy, which the app then uses instead. Details in [Optional content packs](#optional-content-packs-hair-and-animation).
 
 ### Animation packs
 
@@ -177,8 +178,9 @@ heavy for a game character (see `CREDITS.txt` in the library folder, "Left out")
 
 ### Hair packs
 
-The hair library is not stored in the project's source. It is built on your PC from the packs you keep, so the packs are
-the only download and the credits follow what you took.
+The project includes a built copy of the library (`backend/vgac/data/hairlib`), so the hairstyles work on a new install
+with nothing to download. "Get the hair library" builds your own copy on your PC from the packs you keep, in
+`library/hairlib`, outside the project's files; the app then uses that one.
 
 In the app (the way for most people): open the System page and, under "Is everything ready?", press "Get the hair library"
 (the hair panel of a character offers the same link while the library is missing). A short panel says what it is, what is
@@ -187,10 +189,9 @@ them with a progress bar (you can stop and carry on later), asks you for the itc
 then choose or drop the zip), builds the library, and the hairstyles appear without a restart. It can then remove the downloaded
 packs to free the space. The code is `backend/vgac/packs.py` (routes under `/api/packs`) and `backend/vgac/hairlib_builder.py`.
 
-Where the app reads it: the backend (`hairstyles.library_dir()`) uses `library/hairlib` first and falls back to the copy in
-`backend/vgac/data/hairlib` while that still exists. `library/` is not part of the source tree, so a project update leaves
-it alone. With neither present the hair panel says the library is not installed and how to get it; your own hairstyles
-(`library/my_hair`) work with or without it.
+Where the app reads it: `library/hairlib` when you have built it, else the copy that came with the project. `library/` is
+not part of the project's files, so an update leaves it alone. Your own hairstyles (`library/my_hair`) work with or
+without it.
 
 Not guaranteed: the MakeHuman links belong to a community site that announced services shutting down in October 2026. If
 a link stops working, the zips can be given to the manual script (see below).
@@ -218,8 +219,8 @@ values you want in `local/machine.json` (see [ADVANCED.md](ADVANCED.md#settings-
 suggestion over `backend/config.yaml` or `desktop/config.json` also works, but those files are part of the project, so
 a changed one can stop a later update.
 
-**Starting.** `VGAC.exe` works after a manual setup too. To run from source use `backend\run.ps1`
-(see [ADVANCED.md](ADVANCED.md#running-from-source)). To build the older, optional Electron launcher see
+**Starting.** `VGAC.exe` works after a manual setup too (it manages the same `backend/.venv`). To run from source use `backend\run.ps1`
+(see [ADVANCED.md](ADVANCED.md#running-from-source)). To build `VGAC.exe` yourself see
 [BUILD-THE-EXE.md](BUILD-THE-EXE.md).
 
 **Hair packs by script.** `Setup-Extras.ps1 -Packs -Install` asks which hair packs to keep, downloads the MakeHuman zips,

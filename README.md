@@ -97,7 +97,7 @@ Open **System** in the top bar. The **"Is everything ready?"** box shows what is
 | Extra | How you get it |
 |---|---|
 | **Unity** (6000.0 or newer), for a ready-made prefab and a test import. FBX and GLB files are made without it | Install Unity Hub and an Editor yourself from [unity.com/download](https://unity.com/download) (needs a free Unity account), then **Find or set up Unity** |
-| **Hair library**, 26 ready-made hairstyles | **Get the hair library** in the same box. One of the free packs you download by hand from itch.io when it asks |
+| **Hair library**, 26 ready-made hairstyles | A copy comes with the project and works straight away. **Get the hair library** in the same box downloads the free packs and builds your own copy, kept apart from the app's files; one pack you download by hand from itch.io when it asks |
 | **Animation packs**, the shared walk, run and idle moves for human characters | Download by hand; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
 | **Four-view 3D builder** (Pixal3D) for people | Download its three files by hand; see the [model list](docs/FIRST-TIME-SETUP.md#model-files) |
 
@@ -154,7 +154,7 @@ Under every result is a **"Happy with this?"** bar:
 
 | Button | What it does |
 |---|---|
-| **Keep** | Use this version. Later steps build on it |
+| **Yes, keep it** | Use this version. Later steps build on it |
 | **Try again** | Make new versions from scratch (pick how many) |
 | **Change something** | Describe a change in words, such as *"make the helmet open-faced"*, or fine-tune the settings |
 | **Thumbs up / down** | Tell the app what you liked, so it can suggest better settings later. Stays on your PC |
@@ -176,16 +176,16 @@ When the last step finishes, the page shows **Your asset is ready** with a movin
 
 - Click **FBX** or **GLB** to download, or use the **Download FBX** (or **Download GLB**) button on the asset page.
 - Every finished asset is also saved to `exports\<project>\<asset>\` inside the project folder, with its textures, a `manifest.json`, and a `provenance.json` that lists every AI model the steps used, with its version, licence and source. A `README.txt` is added when the asset has hair or spring bones.
-- The **Gallery** page lists every finished asset, with a **Copy** button for its folder.
+- The **Finished** page (in the top bar) lists every finished asset, with a **Copy** button for its folder.
 - On the project page, each asset card's **...** menu has **Show in folder** (the asset's own folder, with every step's files) and, once it is finished, **Export to Unity** (sends it to the project's Unity project again).
 
-<p align="center"><img src="docs/images/gallery.png" alt="The Gallery page with finished characters" width="100%"></p>
+<p align="center"><img src="docs/images/gallery.png" alt="The Finished assets page with finished characters" width="100%"></p>
 
 ---
 
 ## The six steps
 
-Click any step on the left of the asset page to open it. Each one shows its result, the checks it ran, and the same Keep / Try again / Change something bar.
+Click any step on the left of the asset page to open it. Each one shows its result, the checks it ran, and the same Yes, keep it / Try again / Change something bar.
 
 <table>
 <tr>
@@ -256,7 +256,7 @@ Builds lower-detail copies, a collision shape and the final FBX and GLB, imports
 - **Make a variant** (top of the asset page) makes a copy with one change, such as *"winter cloak with fur trim"*, that still looks like the same character.
 - **Add an item** makes a sword, shield, bow or backpack as its own asset and attaches it to the character, so it can really hold it in your game.
 - **Show the guide again** (the **?** menu in the top bar) reopens the three-step introduction.
-- **The dots in the top bar** show whether each engine (the two graphics cards and the host PC) is reachable. Green means ready.
+- **The status label in the top bar** reads Ready, Working, Needs you, Low memory or Every card is off. Click it for each graphics card and the free memory.
 - **A step says "needs attention"?** Open it: the checks say what failed and usually offer a one-click fix.
 - **Something slow or stuck?** Open **System**. It shows each graphics card, what it is doing, and lets you switch a card off.
 - **Making a figure of a real person?** Read the [use note on photos of real people](docs/PHOTOS-OF-PEOPLE.md) first.
@@ -281,7 +281,7 @@ Selling what you make? Read [what you can do with your assets](docs/USING-YOUR-A
 
 Want to help with the code? Read [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Other documents: [ARCHITECTURE.md](ARCHITECTURE.md) (how the application is built), [docs/API.md](docs/API.md) (the full API contract), [docs/BACKEND.md](docs/BACKEND.md) (backend code map), [starter/README.md](starter/README.md) (what VGAC.exe does), [docs/BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) (the older, optional launcher).
+Other documents: [ARCHITECTURE.md](ARCHITECTURE.md) (how the application is built), [docs/API.md](docs/API.md) (the full API contract), [docs/BACKEND.md](docs/BACKEND.md) (backend code map), [starter/README.md](starter/README.md) (what VGAC.exe does), [docs/BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) (building VGAC.exe yourself).
 
 ## Support the project
 
