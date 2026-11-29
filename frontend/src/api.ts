@@ -642,6 +642,8 @@ export type Gpu = {
   // Something other than the app is using the card now (the driver's view of the whole card).
   busy_outside?: boolean
   queued: number
+  // No working NVIDIA card on this computer, so this card's steps cannot run.
+  no_card?: boolean
   can_run: string[]
   note: string
   allowed_kinds: GpuKind[]
@@ -936,6 +938,8 @@ export type HealthInstance = {
   // What the card is doing when working: "Drawing: Build the 3D model" or "Lent to Clean up for the game".
   activity?: string | null
   busy_outside?: boolean
+  // No working NVIDIA card on this computer, so this card's steps cannot run.
+  no_card?: boolean
   // The computer's own row ("host") only: each program's path, or null when it is not set up.
   blender?: string | null
   unity?: string | null

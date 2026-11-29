@@ -529,6 +529,7 @@ async def health() -> dict[str, Any]:
     clients = {name: (queue.clients.get(name) if queue else None) or _health_client(name, inst.url) for name, inst in settings.instances.items()}
     summaries, cards = await asyncio.gather(asyncio.gather(*(c.health_vram_summary(HEALTH_STATS_MAX_AGE) for c in clients.values())),
                                             _health_cards())
+    await asyncio.to_thread(hardware_setup.see_cards, cards)
     st = queue.status() if queue else {}
     instances = {}
     for (name, inst), summary in zip(settings.instances.items(), summaries):
@@ -542,7 +543,8 @@ async def health() -> dict[str, Any]:
                            "enabled": queue.is_enabled(name) if queue else True,
                            "memory": cardmem.describe(card, summary), "working": working,
                            "activity": estimates.activity(s) if working else None,
-                           "busy_outside": cardmem.outside_use(summary, card, working)}
+                           "busy_outside": cardmem.outside_use(summary, card, working),
+                           "no_card": not summary.get("reachable") and hardware_setup.card_missing()}
     # blender and unity: the program's path when the file is there, else None (not set up).
     instances[HOST] = {"role": "blender, unity", "reachable": True,
                        **{k: str(p) if p and Path(p).is_file() else None
@@ -1780,6 +1782,7 @@ async def _gpu_list(q: JobQueue) -> list[dict[str, Any]]:
         cards = await asyncio.to_thread(cardmem.read)
     except Exception:  # noqa: BLE001
         cards = None
+    await asyncio.to_thread(hardware_setup.see_cards, cards)
     return q.gpus(dict(zip(names, summaries)), cards)
 
 

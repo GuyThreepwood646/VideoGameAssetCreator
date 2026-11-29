@@ -23,6 +23,7 @@ import logging
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -179,6 +180,33 @@ def no_card_note(runner: Runner | None = None) -> str:
     except OSError:
         return NO_CARD_NOTE
     return "" if found else NO_CARD_NOTE
+
+
+# Whether this computer was last seen with no working NVIDIA card, for the card tiles. `card_check` is replaced in tests.
+CARD_CHECK_SECONDS = 60.0
+card_check: Callable[[], str] = no_card_note
+_card_seen: tuple[float, bool] | None = None
+
+
+def see_cards(cards: list[Any] | None) -> None:
+    """Called with each reading of the cards (cardmem.read). Cards listed: there is one. None listed: ask again, at most once
+    a minute, because that reading is also empty when the driver was only slow. Blocking, so call it in a thread."""
+    global _card_seen
+    now = time.monotonic()
+    if cards:
+        _card_seen = (now, False)
+    elif _card_seen is None or now - _card_seen[0] >= CARD_CHECK_SECONDS:
+        _card_seen = (now, bool(card_check()))
+
+
+def card_missing() -> bool:
+    """The last answer of see_cards, without running anything."""
+    return _card_seen is not None and _card_seen[1]
+
+
+def forget_cards() -> None:
+    global _card_seen
+    _card_seen = None
 
 
 def read_hardware(runner: Runner | None = None, memory: MemoryReader | None = None) -> Hardware:

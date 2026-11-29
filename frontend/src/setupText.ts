@@ -17,3 +17,12 @@ export function hostState(inst: Pick<HealthInstance, 'blender' | 'unity'>): stri
   if (inst.blender) return inst.unity ? 'Ready' : 'Only Blender is set up (Unity is optional)'
   return inst.unity ? 'Not set up: Blender is missing' : 'Not set up'
 }
+
+export const NO_CARD_STATUS = 'No graphics card'
+export const NO_CARD_DETAIL = 'No working NVIDIA graphics card or driver was found on this computer, so its steps cannot run.'
+
+// Whether no card is there at all: the computer's own row ("host") is not a card.
+export function allCardless(instances: Record<string, Pick<HealthInstance, 'no_card'>>): boolean {
+  const cards = Object.entries(instances).filter(([name]) => name !== 'host')
+  return cards.length > 0 && cards.every(([, i]) => i.no_card)
+}

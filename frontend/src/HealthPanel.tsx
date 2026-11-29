@@ -4,7 +4,7 @@ import { RESTART_TEXT } from './help'
 import { Link } from 'react-router'
 import GpuCards from './GpuCards'
 import SetupCheck from './SetupCheck'
-import { hostState } from './setupText'
+import { allCardless, hostState, NO_CARD_DETAIL, NO_CARD_STATUS } from './setupText'
 import YourLibrary from './YourLibrary'
 import { useEvents } from './events'
 import { desktopBridge } from './desktop'
@@ -20,6 +20,7 @@ function gb(bytes: number | null | undefined): string {
 // One word for a card: off, not running, working for the app, busy with another program, or ready. The computer's own row
 // ("host") says whether Blender and Unity are set up.
 function cardState(name: string, inst: HealthInstance): string {
+  if (inst.no_card) return NO_CARD_STATUS
   if (inst.enabled === false) return 'Turned off'
   // A card with a job on it (or lent to one) is working even when its engine is slow to answer while a model loads.
   if (inst.working) return inst.activity || 'Working'
@@ -31,7 +32,7 @@ function cardState(name: string, inst: HealthInstance): string {
 
 // The host lane (Blender and Unity) is not a graphics card: it has no card name, so name it as the computer.
 function dot(name: string, inst: HealthInstance): string {
-  const off = inst.enabled === false || !inst.reachable || (name === 'host' && !inst.blender)
+  const off = inst.enabled === false || !inst.reachable || inst.no_card || (name === 'host' && !inst.blender)
   return 'dot ' + (off ? 'off' : 'ok')
 }
 
@@ -139,8 +140,9 @@ export function HealthBadge() {
   const anyReady = Object.values(health.instances).some((i) => i.enabled !== false)
   // One chip (UI-19). An engine that starts when a step needs it is normal, so it is never red.
   const working = Object.values(health.queue ?? {}).some((q) => q.current_job_id != null)
-  const label = needsId ? 'Needs you' : !anyReady ? 'Every card is off' : lowRam ? 'Low memory' : working ? 'Working' : 'Ready'
-  const tone = needsId || !anyReady || lowRam ? 'chip-warn' : working ? 'chip-accent' : 'chip-ok'
+  const noCard = allCardless(health.instances)
+  const label = needsId ? 'Needs you' : noCard ? NO_CARD_STATUS : !anyReady ? 'Every card is off' : lowRam ? 'Low memory' : working ? 'Working' : 'Ready'
+  const tone = needsId || noCard || !anyReady || lowRam ? 'chip-warn' : working ? 'chip-accent' : 'chip-ok'
   return (
     <details className="status-chip health-badge">
       <summary className={'chip ' + tone} title="Click for details about your graphics cards and memory">
@@ -266,6 +268,8 @@ export default function HealthPanel() {
                 {inst.memory.others_gb != null && inst.memory.others_gb >= 1.5 ? `, ${inst.memory.others_gb.toFixed(1)} GB of it by other programs` : ''}
                 {inst.memory.util != null ? ` / ${inst.memory.util}% busy` : ''}
               </div>
+            ) : inst.no_card ? (
+              <div className="device muted">{NO_CARD_DETAIL}</div>
             ) : inst.reachable ? (
               (inst.devices ?? []).map((d, i) => (
                 <div className="device" key={i}>
@@ -275,7 +279,7 @@ export default function HealthPanel() {
             ) : (
               <div className="device muted">{inst.enabled === false ? 'Turned off in the app.' : 'Not running right now. It starts by itself when a step needs it.'}</div>
             )}
-            {health.queue[name] && (
+            {health.queue[name] && !inst.no_card && (
               <div className="device">
                 Work queue: {health.queue[name].paused ? 'paused' : 'taking work'}
                 {health.queue[name].current_job_id != null && ', busy with a job'}

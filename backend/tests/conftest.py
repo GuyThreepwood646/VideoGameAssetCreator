@@ -116,12 +116,15 @@ def _never_touch_live_comfy(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def _no_real_card_figures(monkeypatch: pytest.MonkeyPatch):
     """Tests never read this machine's cards (nvidia-smi): cardmem answers "no figures" unless a test says otherwise."""
-    from vgac import cardmem
+    from vgac import cardmem, hardware_setup
 
     cardmem.forget()
+    hardware_setup.forget_cards()
     monkeypatch.setattr(cardmem, "runner", lambda: None)
+    monkeypatch.setattr(hardware_setup, "card_check", lambda: "")
     yield
     cardmem.forget()
+    hardware_setup.forget_cards()
 
 
 @pytest.fixture(autouse=True)

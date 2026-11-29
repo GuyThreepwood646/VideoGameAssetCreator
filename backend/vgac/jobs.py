@@ -2377,6 +2377,8 @@ class JobQueue:
              cards: list[cardmem.Card] | None = None) -> list[dict[str, Any]]:
         """One entry per graphics card for GET /api/gpus and the "gpus" event. `summaries` are vram_summary() answers
         by instance; without them the last cached answer is used (no request)."""
+        from . import hardware_setup  # late import: hardware_setup reaches back here
+
         st = self.status()
         # A card lent to another card's job shows that job as its current one.
         current_ids = [st[n]["current_job_id"] or st[n].get("lent_to") for n in self.settings.instances
@@ -2424,6 +2426,8 @@ class JobQueue:
                 "keep_loaded": self.keep_loaded.get(name, True), **self.keep_loaded_info(name),
                 "is_default": self.default_instance == name,
                 "share_when_busy": self.share_when_busy,
+                # No working NVIDIA card on this computer, and no engine answering that would prove otherwise.
+                "no_card": not reachable and hardware_setup.card_missing(),
             }
             state = self.engine_state(name, reachable)
             owned = bool(sup is not None and sup.owned(name))
