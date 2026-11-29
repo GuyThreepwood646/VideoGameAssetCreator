@@ -89,7 +89,7 @@ export function EngineBanner() {
     <div className="engine-banner" role="alert">
       <span>
         <strong>VGAC's engine is not running.</strong> Your work is safe.
-        {desk ? ' Start it again and this page carries on.' : ' If you opened VGAC from the desktop launcher, use its tray menu to restart the engine, then reload this page.'}
+        {desk ? ' Start it again and this page carries on.' : ' If you opened VGAC with VGAC.exe, right-click its tray icon, choose Services, then Restart backend, and reload this page.'}
       </span>
       {desk && (
         <button type="button" className="primary" disabled={starting} onClick={start}>

@@ -611,11 +611,11 @@ class Supervisor:
                         argv, cwd, env = engine_command(self.settings, name,
                                                         bool(self.keep_loaded is not None and self.keep_loaded(name)))
                         if not cwd.is_dir():
-                            raise StartFailed(f"its ComfyUI folder {cwd} was not found (instances.{name}.engine."
-                                              "comfy_dir in local/machine.json)")
+                            raise StartFailed(f"its ComfyUI folder {cwd} was not found (on the System page, open Find or "
+                                              "use my ComfyUI and choose it again)")
                         if not Path(argv[0]).is_file():
-                            raise StartFailed(f"its ComfyUI Python {argv[0]} was not found (instances.{name}.engine."
-                                              "python in local/machine.json)")
+                            raise StartFailed(f"its ComfyUI Python {argv[0]} was not found (on the System page, open Find "
+                                              "or use my ComfyUI and choose it again)")
                         try:
                             for folder in engine_folders(self.settings, name):
                                 folder.mkdir(parents=True, exist_ok=True)

@@ -90,7 +90,7 @@ namespace Vgac.Starter
             else res.Add(new CheckLine("uv", "fix", "The package tool (uv) is missing or does not start. It can be fetched again.", "uv"));
             string node = ProbeReader.FindNode(l, host);
             if (node != null) res.Add(new CheckLine("node", "ok", "Node.js is available for building the screens.", null));
-            else res.Add(new CheckLine("node", "fix", "Node.js (used only to build the screens) is missing. It can be fetched again.", "node"));
+            else res.Add(new CheckLine("node", "fix", "Node.js (used only to build the screens) is missing or too old. VGAC can fetch its own copy.", "node"));
             // the screens
             List<string> missing = DistSwap.MissingAssets(Path.Combine(l.FrontendDir, "dist"));
             if (missing.Count == 0) res.Add(new CheckLine("screens", "ok", "The screens are built and complete.", null));

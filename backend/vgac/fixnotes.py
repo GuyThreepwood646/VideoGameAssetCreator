@@ -90,7 +90,7 @@ NOTES: dict[str, tuple[str, str]] = {
                                       "or accept the 3D builder's own colours."),
     "tiles_cleanly": ("by_hand", "Make the picture again, asking for a seamless, evenly lit texture with nothing large near the edges."),
     # step 5 (skeleton)
-    "library_missing": ("by_hand", "Open the Health page (the Setup needs attention link at the top) and read the Shared animation library line, "
+    "library_missing": ("by_hand", "Open the System page (the Setup needs attention link at the top) and read the Shared animation library line, "
                                    "which says how to put the library back. Then make the moves again on the Make it move step."),
     "bones": ("by_hand", "Run the skeleton step again with the other skeleton template; if it fails twice, this model cannot be rigged automatically. "
                          "Use your own 3D model, build the 3D model again, or edit the parts by hand."),

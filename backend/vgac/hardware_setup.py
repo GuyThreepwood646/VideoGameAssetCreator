@@ -295,8 +295,8 @@ def propose(hw: Hardware, use: list[int] | None = None, three_d: int | None = No
             say("warn", f"You gave the 3D step to the smaller card ({short_name(first.name)}). It is the step most likely to run out of memory.")
         for c in (first, second):
             if c.gb < TESTED_GB - CARD_TOLERANCE_GB:
-                say("warn", f"{short_name(c.name)} has {_gb(c.gb)} GB, which is below what VGAC was tried on (10 GB and 12 GB cards). "
-                    "The largest steps may stop with an out-of-memory error. Nothing is harmed if one does.")
+                say("warn", f"{short_name(c.name)} has {_gb(c.gb)} GB. Under 10 GB of graphics memory is untested and may fail: "
+                    "the largest steps may stop with an out-of-memory error. Nothing is harmed if one does.")
     else:
         only = chosen[0]
         engines = [("a", only, "3d")]
@@ -306,8 +306,8 @@ def propose(hw: Hardware, use: list[int] | None = None, three_d: int | None = No
             "Slower than two cards, otherwise the same.")
         explain.append("With one card there is one engine, and jobs wait in line for it.")
         if only.gb < TESTED_GB - CARD_TOLERANCE_GB:
-            say("warn", f"{_gb(only.gb)} GB of graphics memory is below what VGAC was tested with. The side views and the 3D model "
-                "are the largest steps and may stop with an out-of-memory error. You can try it; nothing is harmed if it fails.")
+            say("warn", f"{_gb(only.gb)} GB of graphics memory: under 10 GB is untested and may fail. The side views and the 3D "
+                "model are the largest steps and may stop with an out-of-memory error. You can try it; nothing is harmed if it fails.")
         else:
             say("info", "VGAC was built and tested on 10 GB and 12 GB cards, and not yet on a single card, so a step on one card "
                 "has not been tried here. If one stops with an out-of-memory error, tell the app which step.")

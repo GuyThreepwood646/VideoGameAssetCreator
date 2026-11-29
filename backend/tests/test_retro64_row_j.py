@@ -91,7 +91,7 @@ def test_step_one_finds_the_missing_add_on_before_drawing_and_says_how_to_get_it
     assert [a["id"] for a in missing] == ["retro_lowpoly"]
     msg = concept.missing_look_addons_message(missing, "Retro 64")
     assert "Retro 64 look needs an add-on that is not installed" in msg and "zit_ps1_redmond.safetensors" in msg
-    assert "Starter set" in msg and "Setup-Extras.ps1 -Models -Install" in msg and "restart ComfyUI" in msg
+    assert "Starter set" in msg and "Get or check the models" in msg and "restart ComfyUI" in msg
     # installed (any subfolder, any case), an engine that cannot be asked, or a look with no add-on: nothing to say
     assert asyncio.run(concept.missing_look_addons(_sc(Engine(["VGAC\\ZIT_PS1_REDMOND.safetensors"])), _applied())) == []
     assert asyncio.run(concept.missing_look_addons(_sc(Engine(None, fail=True)), _applied())) == []
@@ -140,7 +140,7 @@ def test_setup_check_warns_for_the_missing_add_on_and_says_which_look(settings):
     row = ids["addon.b.retro_lowpoly"]
     assert row["state"] == "warn" and row["needed_for"] == ["concept"]
     assert "pictures in the Retro 64 look cannot be made" in row["detail"] and "Every other look works" in row["detail"]
-    assert "Starter set" in row["fix"] and "Setup-Extras.ps1 -Models -Install" in row["fix"]
+    assert "Starter set" in row["fix"] and "Get or check the models" in row["fix"]
     ok = by_id(asyncio.run(preflight.check_instance(settings, "b", NodeClient("http://127.0.0.1:10", DEV_3080, files=all_model_files()), set())))
     assert ok["addon.b.retro_lowpoly"]["state"] == "ok"
     # the 3D engine runs no pictures: no row there

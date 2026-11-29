@@ -228,8 +228,7 @@ def missing_look_addons_message(missing: list[dict[str, Any]], look: str) -> str
     one = len(missing) == 1
     return (f"The {look} look needs {'an add-on that is' if one else 'add-ons that are'} not installed in ComfyUI: {names}. "
             "It is part of the Starter set: on the System page choose 'Get or check the models' and get the Starter set "
-            "again (files you have are skipped), or run setup\\Setup-Extras.ps1 -Models -Install. Then restart ComfyUI "
-            "and run this step again.")
+            "again (files you have are skipped). Then restart ComfyUI and run this step again.")
 
 
 async def missing_look_addons(sc: StageContext, applied: list[dict[str, Any]]) -> list[dict[str, Any]]:

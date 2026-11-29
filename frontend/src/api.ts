@@ -772,7 +772,7 @@ export type HardwarePlan = {
 export type HardwareChoice = { use?: number[]; three_d?: number; min_free_ram_gb?: number }
 export type ComfyCheck = { ok: boolean; problems: string[]; torch: string }
 export type ComfyPacksReport = {
-  packs: { id: string; name: string; present: boolean; outdated?: boolean; requirements?: string[] }[]
+  packs: { id: string; name: string; present: boolean; outdated?: boolean; bone_fix?: '' | 'needed' | 'unknown'; requirements?: string[] }[]
   python: { checked: boolean; adds: { name: string; to: string }[]; changes: { name: string; from: string; to: string }[]; note: string }
 }
 export type ComfyInstallStep = { id: string; label: string; download_bytes: number; done: boolean }

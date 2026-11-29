@@ -15,7 +15,9 @@ namespace Vgac.Starter
         public const string NodeUrl = "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip";
         public const string NodeSha256 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3";
         public const string PythonVersion = "3.13";
-        public const int MinNodeMajor = 20;
+        // The oldest Node that builds the screens; the same figure as backend\vgac\data\minimum_versions.json.
+        public const int MinNodeMajor = 22;
+        public const int MinNodeMinor = 12;
         // Rough room the first run needs on the data folder's drive: Python and packages, Node, and the screens' packages.
         public const long NeedBytes = 3L * 1024 * 1024 * 1024;
         public const string Hosts = "github.com (the package tool), pypi.org and files.pythonhosted.org (the app's Python packages), nodejs.org and registry.npmjs.org (to build the screens)";
@@ -94,7 +96,7 @@ namespace Vgac.Starter
         public bool UvPresent;
         public bool VenvPythonPresent;
         public bool DistPresent;
-        public string NodeFound;       // path of a usable node.exe (Node 20 or newer), or null
+        public string NodeFound;       // path of a usable node.exe (Node 22.12 or newer), or null
         public string RequirementsHash;
         public string LockHash;
         public string SourceHash;
@@ -199,7 +201,8 @@ namespace Vgac.Starter
             return Hashing.Sha256Text(sb.ToString());
         }
 
-        // The private Node first (a person's own Node is not relied on to stay), then any Node 20 or newer on the PATH.
+        // The private Node first (a person's own Node is not relied on to stay), then any Node 22.12 or newer on the PATH.
+        // An older one is passed over, so setup fetches the pinned Node instead.
         public static string FindNode(Layout l, IHost host)
         {
             string mine = Path.Combine(l.NodeDir, "node.exe");
@@ -211,21 +214,21 @@ namespace Vgac.Starter
                 string exe;
                 try { exe = Path.Combine(dir.Trim('"'), "node.exe"); } catch (ArgumentException) { continue; }
                 if (!File.Exists(exe)) continue;
-                int major = MajorVersion(host.Capture(exe, "--version"));
-                if (major >= Pins.MinNodeMajor) return exe;
+                if (NodeNewEnough(host.Capture(exe, "--version"))) return exe;
             }
             return null;
         }
 
-        // "v22.23.5" -> 22; anything else -> 0.
-        public static int MajorVersion(string text)
+        // "v22.23.5" -> true. Anything that does not read as major.minor.patch is not used.
+        public static bool NodeNewEnough(string text)
         {
-            if (text == null) return 0;
+            if (text == null) return false;
             text = text.Trim();
             if (text.StartsWith("v")) text = text.Substring(1);
-            int dot = text.IndexOf('.');
-            int n;
-            return int.TryParse(dot > 0 ? text.Substring(0, dot) : text, out n) ? n : 0;
+            string[] parts = text.Split('.');
+            int major, minor;
+            if (parts.Length < 2 || !int.TryParse(parts[0], out major) || !int.TryParse(parts[1], out minor)) return false;
+            return major > Pins.MinNodeMajor || (major == Pins.MinNodeMajor && minor >= Pins.MinNodeMinor);
         }
     }
 
@@ -352,7 +355,7 @@ namespace Vgac.Starter
                     break;
                 case "screens":
                     string node = ProbeReader.FindNode(l, host);
-                    if (node == null) throw new StarterError("Node.js is not available to build the screens.", "Try again; if it keeps failing, install Node.js 20 or newer from nodejs.org.");
+                    if (node == null) throw new StarterError("Node.js is not available to build the screens.", "Try again; if it keeps failing, install Node.js 22.12 or newer from nodejs.org.");
                     var env = new Dictionary<string, string>();
                     env["PATH"] = Path.GetDirectoryName(node) + ";" + Environment.GetEnvironmentVariable("PATH");
                     Exec("cmd.exe", "/d /c npm ci --no-audit --no-fund", l.FrontendDir, env, "screens-install",

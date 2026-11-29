@@ -759,7 +759,7 @@ if ($Settings) {
         [void]$changes.Add("engine B on card [$($cardB.Index)] $($cardB.Name)")
     }
     if ($oneCard) {
-        $new = $new.TrimEnd() + "`r`n`r`n# One graphics card (written by setup\Setup-Extras.ps1): everything that wants a card runs on b.`r`n# In the app (Health page, Graphics cards) switch card A off. One graphics step at a time. Untested below 10 GB.`r`nstage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`nmaterial_stage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`njudge_instance: b`r`n"
+        $new = $new.TrimEnd() + "`r`n`r`n# One graphics card (written by setup\Setup-Extras.ps1): everything that wants a card runs on b.`r`n# In the app (System page, Graphics cards) switch card A off. One graphics step at a time. Untested below 10 GB.`r`nstage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`nmaterial_stage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`njudge_instance: b`r`n"
         [void]$changes.Add('one card: stage_instances, material_stage_instances and judge_instance all on b')
     }
 

@@ -1,4 +1,4 @@
-// "Is everything ready?" card at the top of the Health page, and the "Setup needs attention" header link. Both read
+// "Is everything ready?" card at the top of the System page, and the "Setup needs attention" header link. Both read
 // GET /api/setup (backend/vgac/preflight.py; the backend keeps a result for a minute, Check again asks afresh).
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
@@ -408,7 +408,7 @@ export function SetupBadge() {
   if (!report || report.summary.fails === 0) return null
   return (
     <span className="setup-badge">
-      <Link to="/health" className="chip chip-bad" title="Open the Health page to see what is missing and how to fix it">
+      <Link to="/health" className="chip chip-bad" title="Open the System page to see what is missing and how to fix it">
         Setup needs attention
       </Link>
       <Info term="setup_needs_attention" />

@@ -12,7 +12,7 @@ that kind of work, else the first card that is on, allowed, and capable (Setting
 nothing, in which case the job waits on the preferred card with a "Waiting for ..." message. JobQueue.configure
 moves queued jobs (and, when a card is turned off, its running job) to where route() sends them.
 
-Default card and sharing (prefs.json default_instance, share_when_busy; Health page, "Graphics cards"): with a default
+Default card and sharing (prefs.json default_instance, share_when_busy; System page, "Graphics cards"): with a default
 card, every new job whose step that card can run goes there first, instead of the step's usual card (a rig that
 skips rigging goes to the host and needs no card). With sharing on, a card with nothing to do takes the oldest waiting job from a card that
 is busy, when it can run that step and is allowed to (JobQueue.take_shared). A job is never split across cards, and a
@@ -481,9 +481,9 @@ def engine_lost_message(instance: str, settings: Settings | None = None) -> str:
     if inst is not None and inst.engine is None and inst.start_script is None:
         return (f"The graphics engine on {gpu_name(instance, settings)} stopped answering, and the app does not know where "
                 "ComfyUI is, so it cannot start it again. Start ComfyUI yourself, or give its folder in the setup card on "
-                "the Health page, then run the step again.")
+                "the System page, then run the step again.")
     return (f"The graphics engine on {gpu_name(instance, settings)} stopped twice while working on this step. Check that "
-            f"it starts (the Health page shows it), then run the step again.")
+            f"it starts (the System page shows it), then run the step again.")
 
 
 def free_ram_gb() -> float:
@@ -2219,7 +2219,7 @@ class JobQueue:
         if instance in self.disabled:
             raise ValueError(f"{gpu} is turned off. Turn it on first; the app never starts a card that is off.")
         if not sup.can_start(instance):
-            raise ValueError(f"The app does not know where ComfyUI for {gpu} is, so it cannot start it. On the Health page, "
+            raise ValueError(f"The app does not know where ComfyUI for {gpu} is, so it cannot start it. On the System page, "
                              "in the setup card, give its ComfyUI folder.")
         sup.clear_failed(instance)
         sup.touch(instance)

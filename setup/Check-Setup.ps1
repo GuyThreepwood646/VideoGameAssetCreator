@@ -175,7 +175,7 @@ if ($gpus.Count -eq 0) {
     $maxGb = ($gpus | ForEach-Object { [double](($_ -split ',\s*')[1]) / 1024 } | Measure-Object -Maximum).Maximum
     if ($gpus.Count -ge 2) { Add-Row 'Graphics cards' 'Ready' "$($gpus.Count) cards: $desc" }
     elseif ($maxGb -ge 10) {
-        Add-Row 'Graphics card (one)' 'Ready' "1 card: $desc. Fine for one card. The app was built on two cards, so with one it runs one graphics step at a time." 'In the app (Health page, "Graphics cards") switch off the card you do not have, so its work moves to the one you do. See docs\FIRST-TIME-SETUP.md, "One graphics card".'
+        Add-Row 'Graphics card (one)' 'Ready' "1 card: $desc. Fine for one card. The app was built on two cards, so with one it runs one graphics step at a time." 'In the app (System page, "Graphics cards") switch off the card you do not have, so its work moves to the one you do. See docs\FIRST-TIME-SETUP.md, "One graphics card".'
     } else {
         Add-Row 'Graphics card (one)' 'Needs you' "1 card: $desc. Under 10 GB of graphics memory: untested; the largest steps (the 3D model, the side views) may run out of memory." 'Try it and read the app''s error messages; see docs\FIRST-TIME-SETUP.md, "One graphics card".'
     }

@@ -106,7 +106,7 @@ def test_one_card_12gb():
 def test_one_card_8gb_warns_plainly():
     p = hs.propose(machine([card(0, "RTX 3070", 8)]))
     assert p.status == "warn" and p.engines
-    assert "8 GB of graphics memory is below what VGAC was tested with" in texts(p, "warn")
+    assert "8 GB of graphics memory: under 10 GB is untested and may fail" in texts(p, "warn")
     assert "nothing is harmed" in texts(p, "warn")
     # A card that reports a little under 8 GB (8188 MiB is common) still counts as an 8 GB card.
     q = hs.propose(machine([hs.Card(0, "NVIDIA GeForce RTX 3070", 8188, "b")]))
