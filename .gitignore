@@ -24,6 +24,9 @@ unity-sandbox/UserSettings/
 unity-sandbox/Assets/VGAC/
 unity-sandbox/Assets/VGAC.meta
 
+# Local tool settings (AI assistant and editor configuration)
+/.claude/
+
 # Local experiments and scratch: test results, renders, models, scratch libraries and throwaway scripts.
 /bakeoff/
 tools/e2e_report.json
