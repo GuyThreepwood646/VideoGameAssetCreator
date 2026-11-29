@@ -1,0 +1,33 @@
+name: Bug report
+description: Something broke or did not do what it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report a problem. Use the **Copy report** button in VGAC (on the System page, or on a failed job in the Activity list) and paste the text into the last box. The text lists the app version, this computer and the end of the log. Read it first: the home folder and user name are already replaced, and lines that looked like keys or tokens were left out.
+  - type: textarea
+    id: what-you-did
+    attributes:
+      label: What you did
+      description: The steps, in order, from opening the app.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: report
+    attributes:
+      label: Copied report
+      description: Paste the text from the Copy report button here.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,351 @@
+# Style presets. `model` picks the concept engine (docs/API.md style_lock.model values);
+# `prompt_block` is appended to the asset prompt. The project style lock can override both.
+# `delight_default` (G07): remove strips shadows and highlights painted into the colours in prep; keep leaves them,
+# because painted shading is part of a stylised look (only the realistic style removes them).
+# `pbr_fix_default` (G08): bring colours, metal and shine into physically based ranges in prep (realistic only;
+# other styles are measured and reported).
+#
+# Recipes (reference.recipe): how the look carries through every step after the concept picture.
+#   look         the style word in the recipe's plain sentence ("Low-poly character: ...")
+#   plain        the rest of that sentence, in plain words
+#   recipe       per-step settings; anything left out keeps today's behaviour (reference.RECIPE_DEFAULTS):
+#     concept    {steps, negative}         steps empty: the model's own default
+#     addons     [{id, strength}]          add-ons from data/addons.yaml, strength subtle | normal | strong
+#     turnaround {lora_strength, prompt_suffix}
+#     mesh       {triangle_scale, triangle_floor, texture_cap, normal_map, triangle_cap, bake_texture}
+#                triangle_scale times the platform budget, never under triangle_floor, never over the budget nor over
+#                triangle_cap (optional, a fixed ceiling); texture_cap is the largest texture size shipped, under the
+#                platform's own; bake_texture (optional) is the size the 3D step bakes and the clean-up paints at, the
+#                colour then shrunk to texture_cap at the end of the clean-up
+#                floor_error_px, floor_picture_px (optional): clean-up cuts to at least the triangle count where the surface
+#                moves more than floor_error_px pixels of a picture floor_picture_px wide (trifloor.py), up to the platform's maximum
+#     surface    {shading: smooth | flat, face_layout, colour_per_face, face_keeps_texture}
+#                face_layout: the face gets more of the texture before the pictures are painted (no face paint pass);
+#                colour_per_face: every triangle one colour after the painting; face_keeps_texture: except the front
+#                of a character's head
+#   by_category  {category id: {plain, recipe}} overrides for one kind of asset, merged over the style's own
+styles:
+  - id: painted
+    delight_default: keep
+    pbr_fix_default: false
+    label: Painted
+    model: zturbo
+    look: Painted
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Painted fantasy"
+    look_description: "Rich oil-and-airbrush painting, warm light, readable shapes. Good for RPGs and adventure games."
+    example_prompt: "A weathered dwarven blacksmith with a braided beard, leather apron and heavy hammer."
+    lock:
+      model: zturbo
+      prompt_block: "A realistic acrylic and airbrush painting with visible confident brushstrokes and soft painted edges, forms modelled by light and value, rich colour, one warm key light. Painted illustration. No outlines, no line art, no comic or cartoon styling, no lettering."
+      loras: []
+      palette: ["#5b3a1e", "#c9a35c", "#2e4a6b", "#8a1c1c", "#e8dcc3"]
+      negative: "comic and cartoon styling, outlines, cel shading, flat colours, anime, vector, text, logos, borders"
+    plain: smooth painted colours and full detail for your platform.
+    prompt_block: >-
+      A full-body painted concept art reference for a video game, a real digital painting with
+      smooth painterly shading, clean readable shapes, slightly exaggerated proportions, muted
+      colours with one bright accent.
+    # Hair-friendly pictures (vgac/hairpic.py, docs/HAIR-RESEARCH.md 3.2 h): the clauses are joined into one sentence
+    # after the style block, `head` for characters and `fur` for creatures (the category's `hair` key). A clause is
+    # left out when the description asks for one of its `drop` wishes, and reworded by the first `swap` wish it asks
+    # for (long_loose, short, fringe, over_eye, locs, wild, curly, styled, long_fur), so the description always wins.
+    # `negative` is added for painters that take a negative prompt.
+    # Tested 2026-11-05 (runtime/tmp/hairpics, round 2): "a few large, clearly separated clumps" made saw-tooth lock
+    # ends in the 3D model and changed a cel character; a smooth simple shape kept the painted knight the same with a
+    # tidier bob. Any hair words blew long loose hair out to the side, so long loose hair gets no sentence.
+    hair:
+      head:
+        - text: hair as one smooth, simple shape with a clean outline and no loose strands
+          drop: [long_loose, locs, curly, wild]
+        - {text: both eyes clearly visible, drop: [long_loose, over_eye]}
+      fur:
+        - text: short dense fur lying flat in clear clumps
+          swap: {long_fur: "long fur in a few thick, clearly separated clumps"}
+        - the mane and tail as a few thick locks
+      negative:
+        head:
+          - {text: "wispy hair, flyaway strands", drop: [wild, long_loose]}
+          - {text: hair over the eyes, drop: [over_eye, long_loose]}
+          - {text: transparent hair, drop: [long_loose]}
+        fur: &fur_negative
+          - "wispy fur, transparent fur"
+          - {text: loose tufts, drop: [long_fur]}
+  - id: cel
+    delight_default: keep
+    pbr_fix_default: false
+    label: Cel shaded
+    model: zturbo
+    look: Cel-shaded
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Clean cartoon"
+    look_description: "Smooth shapes, bold simple colours, friendly proportions. Good for casual and family games."
+    example_prompt: "A round cheerful robot helper with a single big eye and stubby arms."
+    lock:
+      model: zturbo
+      prompt_block: "Clean cel-shaded cartoon illustration with smooth simple shapes, bold flat colours, soft two-tone shading, friendly rounded proportions, plain background. No texture noise, no realism, no lettering."
+      loras: []
+      palette: ["#ff8a5b", "#ffd166", "#06d6a0", "#118ab2", "#f7f7f2"]
+      negative: "realistic, photographic, gritty, noisy texture, text, logos"
+    plain: flat colour regions and two-tone shading, full detail for your platform.
+    prompt_block: >-
+      Anime cel-shaded style with flat colour regions, clean thin outlines, two-tone shading and
+      simple readable shapes, suitable for a stylized video game character.
+    # How this look words the project palette: as accents, so a described thing keeps its own colours (a plain
+    # "mostly these colours" sentence repainted wood and paintwork).
+    palette_wording: "Everything keeps its own natural colours, with small {colours} accents on trim and details."
+    # Z-Image Turbo only (an add-on is applied only to a model it works with).
+    recipe:
+      addons: [{id: stylized_illustration, strength: normal}]
+    # The face sentence (vgac/hairpic.face_sentence), added at the end of the prompt for the categories named: this
+    # painter sometimes leaves a character's face empty or draws the figure from behind when nothing asks for a face
+    # (docs/KNOWN-FAULTS-RESEARCH.md section 2). Left out when the description hides the face. Tested 2026-11-05
+    # (runtime/tmp/celface, 4 characters x 3 seeds): without it 8 of 12 had a face; five wordings and places all gave
+    # 12 of 12, and this one, last in the prompt, changed the characters least (after the style block, "two eyes,
+    # eyebrows, a nose and a mouth" turned the red-haired knight's bob into short spiky hair on two seeds).
+    # check: the readiness check face_drawn (hairpic.face_check) asks the local vision model whether the head has
+    # eyes or is seen from behind; on the test pictures it caught 22 of 22 blank or turned-away faces with no false
+    # alarm on 69 drawn faces, at about 30 to 60 seconds a picture while the engine was shared.
+    face:
+      sentence: The face is clearly drawn, with both eyes and a mouth.
+      categories: [humanoid]
+      check: true
+    # No hair sentence for characters: every wording tried changed the character on one of four pictures (a bob became
+    # short spiky hair) or blew long hair out to the side (runtime/tmp/hairpics, round 2). Fur for creatures stays.
+    hair: &hair_fur_only
+      head: []
+      fur:
+        - text: short dense fur lying flat in clear clumps
+          swap: {long_fur: "long fur in a few thick, clearly separated clumps"}
+        - the mane and tail as a few thick locks
+      negative:
+        head: []
+        fur: *fur_negative
+  - id: retro64
+    delight_default: keep
+    pbr_fix_default: false
+    label: Retro 64
+    model: zturbo
+    look: Retro 64
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Retro 64"
+    look_description: "Chunky low-polygon shapes and soft blurry textures, like a late-1990s console game. Good for nostalgic 3D games."
+    example_prompt: "A stout adventurer in a green tunic with a short sword and a wooden shield."
+    lock:
+      model: zturbo
+      # The same words as the look's own prompt_block below (a project takes its words from this lock). The picture model
+      # (Z-Image Turbo) takes no negative prompt, so words like "not built from cubes, no voxels" were read as what to draw;
+      # they are left out, as is "soft glossy specular highlights" (no effect on the look). The look itself comes from the
+      # late-90s add-on in the recipe below. palette is empty on purpose: with the add-on, the palette sentence ("mostly
+      # dark blue, red, yellow, green and white") painted yellow legs and gloves, green arm bands and yellow beards; without
+      # it 24 of 24 pictures kept the described colours and 24 of 24 were rounded low-poly figures, not block figures (three
+      # characters, eight seeds each; look research 2026-11-16, row K). Sentences asking to keep the described colours and
+      # for a plain backdrop were tested too (row J) and had no measurable effect, so they are left out: the colours come
+      # right by leaving out the palette, and the lit backdrop comes with the add-on whatever the words say.
+      prompt_block: "An in-game real-time 3D model from a late-1990s 64-bit home console game, a low-polygon mesh rendered in real time, not a drawing or illustration. Smooth gouraud vertex shading, slightly angular silhouettes, chunky simplified hands and details, blurry low-resolution bilinear-filtered textures, bold saturated colours, bright ambient light with one warm key light from the upper left, a soft round blob shadow underneath, the whole image slightly soft like a low-resolution frame upscaled."
+      loras: []
+      palette: []
+      negative: "photographic, realistic skin, pixel art, voxels, cubes, text, logos"
+    plain: chunky shapes with fewer triangles, small soft textures, no surface bumps.
+    # Bake-off 6: starting with the medium (a real-time 3D game model) stops the voxel figures of the old block; cubes and
+    # voxels are never named (no negative prompt on the picture model). Keep it equal to lock.prompt_block above.
+    prompt_block: >-
+      An in-game real-time 3D model from a late-1990s 64-bit home console game, a low-polygon mesh rendered in
+      real time, not a drawing or illustration. Smooth gouraud vertex shading, slightly angular silhouettes,
+      chunky simplified hands and details, blurry low-resolution bilinear-filtered textures, bold saturated
+      colours, bright ambient light with one warm key light from the upper left, a soft round blob shadow
+      underneath, the whole image slightly soft like a low-resolution frame upscaled.
+    # Plain looks want a plain shape (docs/HAIR-RESEARCH.md 5.2).
+    hair: &hair_simple
+      head: [hair as one simple solid shape]
+      fur: [fur as one simple solid shape]
+      negative:
+        head: [{text: "wispy hair, flyaway strands", drop: [wild]}]
+        fur: ["wispy fur"]
+    recipe:
+      # triangle_cap: a fixed ceiling whatever the platform (0.4 of a High budget was 24,000). bake_texture: the 3D step
+      # bakes and the clean-up paints at 1024, then the colour is shrunk to texture_cap (eyes about 2 texels at 256).
+      mesh: {triangle_scale: 0.4, triangle_floor: 300, texture_cap: 256, normal_map: false, triangle_cap: 3000, bake_texture: 1024}
+      # face_layout: the face gets more of the texture (blender/faceuv.py) before the pictures are painted on.
+      surface: {face_layout: true}
+      # The late-90s low-poly add-on at normal strength (0.6) gives the intended look: faceted, period shading
+      # (row B of the look research). It is in the required downloads (setup/downloads.json starter set).
+      addons: [{id: retro_lowpoly, strength: normal}]
+  - id: lowpoly_flat
+    delight_default: keep
+    pbr_fix_default: false
+    label: Low-poly flat
+    model: zturbo
+    look: Low-poly
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Low-poly flat"
+    look_description: "Faceted shapes with one flat colour per face and soft pastel colours. Good for stylised and mobile games."
+    example_prompt: "A friendly low-poly fox with a long tail and a small scarf."
+    lock:
+      model: zturbo
+      prompt_block: "A low-poly 3D model with flat shading, built from large flat triangular facets, every facet one solid colour, sharp angular edges, soft pastel palette, plain background. No textures, no smooth surfaces."
+      loras: []
+      palette: ["#8ecae6", "#ffb703", "#fb8500", "#bde0a8", "#f1faee"]
+      negative: "photographic, smooth gradients, fine texture, pixel art, text, logos"
+    plain: faceted shapes with one flat colour per face, at most 1,500 triangles, simple textures.
+    # Bake-off 6: the old block stayed smooth; this one names the facets.
+    prompt_block: >-
+      A low-poly 3D model rendered in real time with flat shading, built from a few hundred large flat
+      triangular facets, every facet one solid colour so each plane shows as a separate tone, sharp
+      angular edges everywhere including the face, hair, cloth and wood, no textures and no smooth or
+      rounded surfaces. Clean readable silhouette, soft pastel palette, simple soft ambient light.
+      No pixel art, no voxels, no fine surface detail.
+    hair: *hair_simple
+    recipe:
+      mesh: {triangle_scale: 0.25, triangle_floor: 300, texture_cap: 512, normal_map: false, triangle_cap: 1500}
+      # colour_per_face: after the pictures are painted on, every triangle takes one colour (the median of its texels);
+      # face_keeps_texture: the front of a character's head keeps its painted texture, so the eyes stay.
+      surface: {shading: flat, colour_per_face: true, face_keeps_texture: true}
+    by_category:
+      material:
+        plain: a simple flat-coloured tile with little texture detail.
+      # Scenery holds signs, awnings and window frames that 1,500 triangles and 512 px cut away or blur: 3,000 triangles
+      # and 1,024 px keep them. A smaller platform's own budget still caps both.
+      environment:
+        plain: faceted shapes with one flat colour per face, at most 3,000 triangles, simple textures.
+        recipe:
+          mesh: {texture_cap: 1024, triangle_cap: 3000, floor_error_px: 1.5, floor_picture_px: 1024}
+  - id: realistic_pbr
+    delight_default: remove
+    pbr_fix_default: true
+    label: Photoreal
+    model: zbase
+    look: Photoreal
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Realistic"
+    look_description: "Photographic materials and lighting with physically based surfaces. Good for PC and console showcase assets."
+    example_prompt: "A battle-worn steel longsword with a leather-wrapped grip and a bronze pommel."
+    lock:
+      model: zbase
+      prompt_block: "Photorealistic studio photograph of the subject, physically accurate materials, soft even studio lighting, neutral grey backdrop, sharp focus, true-to-life proportions. No stylisation, no lettering."
+      loras: []
+      palette: ["#3a3a3a", "#8c7b6b", "#b5b5b5", "#5a6b4a", "#d9d2c5"]
+      negative: "cartoon, anime, painting, illustration, outlines, text, logos, watermark"
+    plain: the most detail your platform allows, lit evenly so it reacts to your game's lights, with real-world colours, metal and shine.
+    # Shown with the recipe when the platform is not one of these: the look needs detail to read as real.
+    recommend_platforms: [pc_mid, high]
+    platform_note: Photoreal shows best on PC or Showcase; with Phone budgets it will look softer.
+    prompt_block: >-
+      A sharp studio product photograph taken for a 3D scanning reference, the real physical subject
+      with true materials, fine surface detail, natural wear and accurate real-world proportions.
+      Flat, even, shadowless lighting from a large soft light tent, with no cast shadows, no strong
+      highlights and no coloured light. Everything in sharp focus from front to back. Neutral,
+      unsaturated true-to-life colours.
+    hair:
+      head:
+        - text: hair neatly tied back, braided or cut short and combed in clear locks
+          swap:
+            locs: hair in thick, clearly separated locks
+            wild: hair in a few clear locks
+            long_loose: hair combed in clear locks
+            styled: hair combed in clear locks
+            curly: hair neatly tied back or cut short, in clear, defined curls
+            short: hair cut short and combed in clear locks
+        - {text: no flyaway hairs, drop: [wild]}
+        - text: nothing over the face
+          drop: [over_eye]
+          swap: {fringe: nothing over the eyes}
+      fur:
+        - text: short dense fur lying flat in clear clumps
+          swap: {long_fur: "long fur in a few thick, clearly separated clumps"}
+        - the mane and tail as a few thick locks
+      negative:
+        head:
+          - {text: "wispy hair, flyaway strands", drop: [wild]}
+          - {text: hair over the eyes, drop: [over_eye]}
+          - {text: messy loose hair, drop: [long_loose, wild]}
+          - transparent hair
+          - {text: hair covering the collar, drop: [long_loose]}
+        fur:
+          - "wispy fur, transparent fur"
+          - {text: loose tufts, drop: [long_fur]}
+    recipe:
+      concept:
+        negative: >-
+          painting, illustration, drawing, sketch, cartoon, anime, stylised, cel shading, 3D render,
+          video game screenshot, hard shadows, cast shadow, dramatic lighting, rim light, coloured
+          lighting, lens flare, depth of field, blurry background, motion blur, text, logo, watermark,
+          softbox, light stand, umbrella light, studio equipment, lamp, tripod
+      mesh:
+        upsample: 1536
+    # Honest notes per category: one generated shell with one painted skin cannot hold everything a photograph
+    # shows. These are shown on the asset form under the recipe.
+    by_category:
+      humanoid:
+        caveat: >-
+          Photoreal people are the hardest case: eyes, teeth and hair are painted onto the surface
+          rather than made separately, and hair becomes a solid shape, so faces look less real than
+          armour, cloth and gear. Check the face in the side views before building the model.
+      quadruped:
+        caveat: >-
+          Fur is painted onto a smooth surface rather than made of strands, and eyes are painted
+          on, so it looks real at a distance and less so up close.
+      winged:
+        caveat: >-
+          Feathers and wing membranes are painted onto a solid surface, so wings look thicker and
+          less delicate than real ones.
+      multileg:
+        caveat: >-
+          Fine hairs, thin legs and glossy eyes are painted on or thickened, so it reads best at a
+          distance.
+      serpent:
+        caveat: >-
+          Scales come out well; eyes and the inside of the mouth are painted on.
+      prop_rigid:
+        caveat: >-
+          Glass, flames and anything that glows are painted as solid colour for now, and thin parts
+          like chains or rope come out thick. Solid objects in wood, metal, stone and leather look best.
+      prop_articulated:
+        caveat: >-
+          Glass and glowing parts are painted as solid colour for now. Solid objects in wood, metal,
+          stone and leather look best.
+      vehicle:
+        caveat: >-
+          Windows, lights and glossy paint are painted as solid colour for now, so vehicles look
+          best from a distance.
+      environment:
+        caveat: >-
+          Looks real at a few steps away; right up close the surface is softer than a photograph.
+      foliage:
+        caveat: >-
+          Leaves are painted onto a solid shape rather than made one by one, so plants look best
+          far away. This is the weakest category for Photoreal.
+      material:
+        caveat: >-
+          Height and shine are worked out from the colours, so deep cracks and wet surfaces are
+          approximate.
+  - id: clay
+    delight_default: keep
+    pbr_fix_default: false
+    label: Clay
+    # Bake-off 6: Klein left the arms at the sides in every clay character; Z-Image Turbo keeps the pose.
+    # Never add "puppet" or "figure" to the block: a second clay figure then appears beside the subject.
+    model: zturbo
+    look: Clay
+    # One list of looks: this style is also the look the person picks. The fields below are the look's painting part
+    # (what a project's look carries); everything above is its pipeline part. Old look ids: see db.LOOK_ID_MIGRATION.
+    look_label: "Clay toy"
+    look_description: "Soft matte clay and plastic look with chunky forms, like a stop-motion toy. Good for cosy and puzzle games."
+    example_prompt: "A chunky clay fox with button eyes and a stubby tail."
+    lock:
+      model: klein
+      prompt_block: "Stylised 3D render of a handmade clay and plastic toy, soft matte materials, chunky rounded forms, fingerprint-smooth surfaces, soft studio light, plain pastel background. No lettering."
+      loras: []
+      palette: ["#f4a261", "#e76f51", "#2a9d8f", "#e9c46a", "#f1faee"]
+      negative: "realistic skin, photographic, gritty, sharp metal, text, logos"
+    plain: soft sculpted shapes and matte colours, full detail for your platform.
+    prompt_block: >-
+      Clay animation, Clay. Stop-motion clay style, soft matte sculpted surfaces with fingerprint
+      texture, rounded simplified shapes, warm muted colours, as if photographed on a tabletop set.
+    # No hair sentence for characters: both wordings tried changed the knight's armour (round 2).
+    hair: *hair_fur_only

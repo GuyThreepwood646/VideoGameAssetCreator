@@ -1,0 +1,24 @@
+id: material
+label: Repeating surface
+rig_engine: none
+skips: [turnaround]
+symmetric: false
+size_m: 1.0
+# Size along this axis (G12): height is the up extent, horizontal the larger ground-plane extent, longest the
+# largest of all three. size_word is the axis word in sentences; size_label and size_hint label the prep knob.
+size_axis: none
+parts_default: []
+topology: none
+input_view_default: concept
+motion: none
+clips: []
+lod_ratios: []
+views: [front]
+pose_block: >-
+  A flat, seamless, tileable texture swatch seen straight on, filling the whole frame edge to edge,
+  evenly lit with no visible light direction, no shadows, no vignette, no perspective, no objects,
+  no border, no text, no logos.
+budgets:
+  mobile_low: {triangles: 0, texture: 1024}
+  pc_mid: {triangles: 0, texture: 2048}
+  high: {triangles: 0, texture: 4096}

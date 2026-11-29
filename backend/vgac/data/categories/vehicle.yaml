@@ -1,0 +1,31 @@
+id: vehicle
+label: Vehicle or mech
+rig_engine: none
+silhouette_min: 0.55
+symmetric: true
+size_m: 4.5
+# Size along this axis (G12): height is the up extent, horizontal the larger ground-plane extent, longest the
+# largest of all three. size_word is the axis word in sentences; size_label and size_hint label the prep knob.
+size_axis: horizontal
+size_word: long
+size_label: "How long is it?"
+size_hint: "In metres, front to back. A car is about 4.5 m; a tank about 7 m."
+parts_default: [wheels]  # a door is named from the item (declared_parts.item_defaults)
+topology: triangle
+input_view_default: quarter
+motion: none
+clips: []
+lod_ratios: [0.5, 0.25]
+views: [front, left, back, right, quarter]
+pose_block: >-
+  The vehicle sits at rest on a plain flat light grey surface against a plain flat light grey
+  background, moving parts in their resting positions, openings closed, seen from a three-quarter
+  front angle slightly above so the front, one side and the roof are visible, whole vehicle visible
+  with margin around it, centred in frame. Soft even studio lighting with no hard shadows. No text, no logos,
+  no people, no scenery, no motion blur, no cropping.
+budgets:
+  mobile_low: {triangles: 6000, texture: 1024}
+  pc_mid: {triangles: 30000, texture: 2048}
+  high: {triangles: 100000, texture: 4096}
+# Lit parts (lamps, screens, thrusters, glowing magic) become a glow map, emission.png (vgac/glow.py); the base colour is not changed.
+emission_map: true
