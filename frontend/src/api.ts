@@ -809,7 +809,7 @@ export type FolderScan = {
 }
 export type ModelJob = { state: string; text: string; fraction: number; bytes_done: number; bytes_total: number; error: { code: string; message: string; fix: string } | null }
 export type ModelSet = {
-  id: string; name: string; what: string; required: boolean; gate: string; licence?: string; items: ModelItem[]; total: number; remaining: number
+  id: string; name: string; what: string; required: boolean; gate: string; items: ModelItem[]; total: number; remaining: number
   need: number; free: number | null; enough_space: boolean; job: ModelJob | null; complete: boolean
   covered: number; covered_size: number // files an earlier copy stands in for (optional, not counted in `remaining`)
 }

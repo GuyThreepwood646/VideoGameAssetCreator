@@ -28,10 +28,11 @@ SHA = re.compile(r"[0-9a-f]{64}")
 # --- the shipped list ------------------------------------------------------------------------------------------------
 
 
-def test_the_four_view_builder_set_holds_the_three_files_with_pins_sizes_and_licences():
-    s = next(s for s in REAL["sets"] if s["id"] == "pixal3d")
-    assert s["required"] is False and s["licence"] and not s.get("gate")
-    entries = [REAL["models"][i.removeprefix("model:")] for i in s["items"]]
+def test_the_starter_set_holds_the_four_view_builder_with_pins_sizes_and_licences():
+    s = next(s for s in REAL["sets"] if s["id"] == extras.PIXAL3D_SET)
+    assert s["required"] is True and not s.get("gate") and set(extras.PIXAL3D_ITEMS) <= set(s["items"])
+    assert not any(x["id"] == "pixal3d" for x in REAL["sets"]) and extras.PIXAL3D_LICENCE
+    entries = [REAL["models"][i.removeprefix("model:")] for i in extras.PIXAL3D_ITEMS]
     assert {e["save_as"] for e in entries} == set(pixal3d.FILES.values())
     for e in entries:
         assert SHA.fullmatch(e["sha256"]) and e["size"] > 0 and e["licence"] and e["url"].startswith("https://huggingface.co/Comfy-Org/")
@@ -248,6 +249,13 @@ def test_unknown_downloads_and_the_unlinked_comfyui_are_refused(world):
     r = c.post("/api/extras/pixal3d/start")
     assert r.status_code == 400 and "ComfyUI" in r.json()["detail"]
     assert c.post("/api/extras/creature_clips/stop").status_code == 200
+
+
+def test_adding_the_four_view_builder_fetches_only_its_files_of_the_starter_set(world, monkeypatch):
+    got: list = []
+    monkeypatch.setattr(extras.models_setup, "start_set", lambda set_id, typed, only=None: got.append((set_id, only)))
+    assert app().post("/api/extras/pixal3d/start").status_code == 200
+    assert got == [("starter", ["model:pixal3d_mv", "model:pixal3d_dino", "model:moge2"])]
 
 
 # --- the item finder -------------------------------------------------------------------------------------------------

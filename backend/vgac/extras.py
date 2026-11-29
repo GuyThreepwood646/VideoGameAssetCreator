@@ -1,6 +1,7 @@
 """The extra downloads the "Is everything ready?" box offers, each behind its own button.
 
-    pixal3d            the four-view 3D builder: the `pixal3d` set of setup/downloads.json (models_setup.start_set)
+    pixal3d            "add the four-view builder": its three files of the Starter set alone, for someone who has the
+                       rest of it (models_setup.start_set on that set, limited to them)
     animation_<id>     an animation pack (`animation_packs`): itch.io hands the file over only after a click, so the person
                        downloads the zip and gives it to the app, which takes out the pinned files only
     item_finder        the item finder: its Python packages (setup/finder-lock.json) and model files (finder_setup.py)
@@ -41,7 +42,9 @@ log = logging.getLogger("vgac.extras")
 router = APIRouter()
 
 MB = 1024**2
-PIXAL3D_SET = "pixal3d"
+PIXAL3D_SET = "starter"  # the set that holds the four-view builder's files
+PIXAL3D_ITEMS = ["model:pixal3d_mv", "model:pixal3d_dino", "model:moge2"]
+PIXAL3D_LICENCE = "MIT (Pixal3D and MoGe-2). The image encoder is under Meta's DINOv3 License; its NAF code is Apache-2.0."
 FINDER_LOCK = "setup/finder-lock.json"
 FINDER_PYTHON = (3, 13)  # the wheels in the lock are built for this one
 MAKING_MARK = ".vgac-making"  # in local/finder while the app builds the environment: a half-made one is not "installed"
@@ -66,25 +69,23 @@ def _row(id: str, name: str, what: str, licence: str, page: str, size: int, inst
 
 
 def pixal3d_row() -> dict[str, Any]:
-    st = next((s for s in models_setup.sets_list() if s["id"] == PIXAL3D_SET), None)
-    job_id = "set-" + PIXAL3D_SET
+    job_id = "set-" + PIXAL3D_SET  # the Starter set's own job, so the two never write the same file at once
     job = downloader.job_status(job_id)
     installed = pixal3d.available(fresh=bool(job and job["state"] == "done"))
     root = downloader.models_root()
-    by_id = models_setup.all_specs_by_id(root) if root else {s.id: s for s in downloader.specs_for(downloader.project_dir())}
-    specs = [by_id[i] for i in (st or {}).get("items", []) if i in by_id]
     catalogue = downloader.catalogue().get("models") or {}
-    size = sum(int((catalogue.get(i.partition(":")[2]) or {}).get("size") or 0) for i in (st or {}).get("items", []))
+    size = sum(int((catalogue.get(i.partition(":")[2]) or {}).get("size") or 0) for i in PIXAL3D_ITEMS)
     blocked = ""
     if root is None:
         blocked = "No ComfyUI is linked yet, so there is nowhere to put the files. Use Find or use my ComfyUI first."
     elif not installed:
+        by_id = models_setup.all_specs_by_id(root)
         roots = models_setup.read_roots(root)
-        size = sum(s.size for s in specs if models_setup.item_state(s, root, roots)["state"] == "missing")
+        size = sum(by_id[i].size for i in PIXAL3D_ITEMS if i in by_id and models_setup.item_state(by_id[i], root, roots)["state"] == "missing")
     what = ("Installed: people are built from all four side pictures." if installed else
             "Not installed, so people are built from one picture (TRELLIS.2) instead of from all four side pictures. "
-            "It also needs the Starter set.")
-    return _row("pixal3d", (st or {}).get("name", "Four-view 3D builder (Pixal3D)"), what, (st or {}).get("licence", ""),
+            "It is part of the Starter set; this gets only its files.")
+    return _row("pixal3d", "Add the four-view builder (Pixal3D)", what, PIXAL3D_LICENCE,
                 "https://huggingface.co/Comfy-Org/Pixal3D", size, installed, job_id, blocked=blocked)
 
 
@@ -382,7 +383,7 @@ def get_extras() -> dict[str, Any]:
 def post_start(item_id: str) -> dict[str, Any]:
     try:
         if item_id == "pixal3d":
-            models_setup.start_set(PIXAL3D_SET, {})
+            models_setup.start_set(PIXAL3D_SET, {}, only=PIXAL3D_ITEMS)
         elif item_id == "item_finder":
             start_finder()
         elif item_id == "creature_clips":

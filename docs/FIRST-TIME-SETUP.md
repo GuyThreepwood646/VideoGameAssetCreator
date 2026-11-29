@@ -64,7 +64,7 @@ Open **System** in the top bar. Work in this order.
 | 1 | Blender 5.0 or newer (tested with 5.2.3) | **Find or get Blender** or **Look at my Blender** | Uses a copy you have; if there is none, downloads 5.2.3 portable into the project | about 400 MB |
 | 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.34.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
 | 3 | Restart | **Restart the app's engine** | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
-| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 64 GB; about 91 GB free needed |
+| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 71 GB; about 100 GB free needed |
 | 5 | Check it works | **Make one test character** | Setup is proven when it reaches the end | |
 
 Other model sets are optional. Anima and the Gemma picture judge ask you to type a sentence before they download; the
@@ -101,7 +101,7 @@ Without them, human characters are handed off without the shared walk, run and i
 
 ## Model files
 
-These are the files the app looks for, by exact name. The model panel in the app fetches them; the three Pixal3D files are their own set, **Four-view 3D builder (Pixal3D)** (7.5 GB), also offered under **Extra downloads**.
+These are the files the app looks for, by exact name. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) are part of the Starter set; **Add the four-view builder** under **Extra downloads** gets only them.
 
 | File | Used for | Engine | Licence | Required |
 |------|----------|--------|---------|----------|
@@ -118,7 +118,7 @@ These are the files the app looks for, by exact name. The model panel in the app
 | `birefnet.safetensors` | Cutting the picture out | B | MIT | Yes |
 | `trellis_2_int8_convrot.safetensors` | TRELLIS.2, builds the 3D model | A | MIT | Yes |
 | `Hunyuan3D-2mv.fp16.safetensors` | Hunyuan3D, the other 3D route | A | Tencent Hunyuan Community Licence | Optional |
-| `pixal3d_multiview_int8_convrot.safetensors` (in `diffusion_models`) | Pixal3D, the four-view 3D builder people use by default | A | MIT | Optional |
+| `pixal3d_multiview_int8_convrot.safetensors` (in `diffusion_models`) | Pixal3D, the four-view 3D builder people use by default | A | MIT | Yes, for people |
 | `dino_v3_L_naf_fp32.safetensors` (in `clip_vision`) | Pixal3D's picture encoder | A | DINOv3 License (Meta); NAF code Apache-2.0 | With Pixal3D |
 | `moge_2_vitl_normal_fp16.safetensors` (in `geometry_estimation`) | MoGe-2, the camera angle for Pixal3D | A | MIT | With Pixal3D |
 | `grpo_1400.ckpt` | SkinToken rigging weights | B | MIT | Yes |

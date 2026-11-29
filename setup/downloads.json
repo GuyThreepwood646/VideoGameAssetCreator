@@ -908,7 +908,7 @@
    "id": "starter",
    "name": "Starter set",
    "required": true,
-   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model and the rig.",
+   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D) and the rig.",
    "items": [
     "model:zturbo",
     "model:zimage_te",
@@ -926,23 +926,14 @@
     "model:trellis2_shape_vae",
     "model:trellis2_texture_vae",
     "model:trellis2_dino",
+    "model:pixal3d_mv",
+    "model:pixal3d_dino",
+    "model:moge2",
     "model:skintoken",
     "model:skintoken_vae",
     "project_file:face_landmarker",
     "project_file:pose_landmarker",
     "project_file:hand_landmarker"
-   ]
-  },
-  {
-   "id": "pixal3d",
-   "name": "Four-view 3D builder (Pixal3D)",
-   "required": false,
-   "what": "Builds people from all four side pictures; this is the default for people. Without it the app builds them from one picture (TRELLIS.2). It uses the Starter set too.",
-   "licence": "MIT (Pixal3D and MoGe-2). The image encoder is under Meta's DINOv3 License; its NAF code is Apache-2.0.",
-   "items": [
-    "model:pixal3d_mv",
-    "model:pixal3d_dino",
-    "model:moge2"
    ]
   },
   {

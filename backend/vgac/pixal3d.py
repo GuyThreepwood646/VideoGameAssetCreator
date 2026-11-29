@@ -2,7 +2,7 @@
 
 It is offered only when the three files its graph loads are in a folder the linked ComfyUI reads: the multi-view model
 (diffusion_models), the DINOv3 encoder with NAF's weights (clip_vision) and MoGe-2 (geometry_estimation), in any
-subfolder, as the engine lists them. They are the `pixal3d` set of setup/downloads.json, which the person gets from the
+subfolder, as the engine lists them. They are part of the Starter set of setup/downloads.json, which the person gets from the
 setup box. The answer is kept for CACHE_SECONDS so the step list does not walk the folders each time.
 """
 

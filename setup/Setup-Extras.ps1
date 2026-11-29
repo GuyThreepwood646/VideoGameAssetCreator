@@ -213,7 +213,7 @@ $OptIn = @{
         Notice = @("Gemma 3 is under Google's Gemma Terms of Use and Prohibited Use Policy: https://ai.google.dev/gemma/terms",
                    'This helper never accepts terms for you. Read them, and accept only if you agree.') }
 }
-$requiredModels = @('zturbo', 'zimage_te', 'flux_ae', 'qwen_edit', 'birefnet', 'trellis2', 'skintoken', 'trellis2_dino')
+$requiredModels = @('zturbo', 'zimage_te', 'flux_ae', 'qwen_edit', 'birefnet', 'trellis2', 'skintoken', 'trellis2_dino', 'pixal3d_mv', 'pixal3d_dino', 'moge2')
 # Add-ons in a required set of downloads.json (the starter set) are required too: the Retro 64 look loads retro_lowpoly.
 $requiredAddons = @(); if ($dl -and $dl.sets) { foreach ($st in $dl.sets) { if ($st.required) { $requiredAddons += @($st.items | Where-Object { $_ -like 'addon:*' } | ForEach-Object { $_.Substring(6) }) } } }
 $loraAsAddon = @{ qwen_angles_lora = 'qwen_angles'; qwen_lightning_lora = 'qwen_lightning' }

@@ -103,7 +103,6 @@ export default function ModelsPanel({ onChanged, onClose }: { onChanged?: () => 
           </span>
         </div>
         <div className="small">{s.what}</div>
-        {s.licence && <div className="muted small">Licence: {s.licence}</div>}
         {!s.complete && s.need > 0 && (
           <div className={s.enough_space ? 'muted small' : 'error small'}>
             This needs {size(s.need)}{s.free != null ? `; there is ${size(s.free)} free` : ''}.
