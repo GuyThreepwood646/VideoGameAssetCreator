@@ -1,4 +1,4 @@
-// "Graphics cards" card on the Health page: one row per card with its memory, what it is doing, whether its graphics
+// "Graphics cards" card on the System page: one row per card with its memory, what it is doing, whether its graphics
 // engine (ComfyUI) is running, an On/Off switch and an Advanced disclosure (what the card may do, free memory after
 // each step, shut down when idle, Start and Stop). Live through the "gpus" WebSocket event, a re-read after job
 // events, and a slow poll.

@@ -168,6 +168,7 @@ public static partial class T
             BackendWaitAndReuse();
             ProjectRootFound();
             VersionParsing();
+            TooOldNodeOnThePathIsReplacedByThePinnedOne();
             ZipSlipRefused();
             DownloadChecksumAndResume();
             BridgeAnswersOnlyItsList();
@@ -457,10 +458,29 @@ public static partial class T
 
     static void VersionParsing()
     {
-        Eq(ProbeReader.MajorVersion("v22.23.5\n"), 22, "node 22");
-        Eq(ProbeReader.MajorVersion("v18.0.0"), 18, "node 18");
-        Eq(ProbeReader.MajorVersion("junk"), 0, "junk");
-        Eq(ProbeReader.MajorVersion(null), 0, "null");
+        Check(ProbeReader.NodeNewEnough("v22.23.5\n") && ProbeReader.NodeNewEnough("v22.12.0") && ProbeReader.NodeNewEnough("v24.0.0"), "node 22.12 and newer are used");
+        Check(!ProbeReader.NodeNewEnough("v22.11.9") && !ProbeReader.NodeNewEnough("v20.19.0") && !ProbeReader.NodeNewEnough("v18.0.0"), "older node is not used");
+        Check(!ProbeReader.NodeNewEnough("junk") && !ProbeReader.NodeNewEnough("v22") && !ProbeReader.NodeNewEnough(null), "unreadable node is not used");
+        string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "backend", "vgac", "data", "minimum_versions.json");
+        var node = (Dictionary<string, object>)Json.ParseObject(File.ReadAllText(file))["node"];
+        Eq(node["min"], Pins.MinNodeMajor + "." + Pins.MinNodeMinor + ".0", "the starter's Node floor matches minimum_versions.json");
+    }
+
+    static void TooOldNodeOnThePathIsReplacedByThePinnedOne()
+    {
+        string root = NewProject();
+        string bin = Path.Combine(root, "oldnode");
+        Directory.CreateDirectory(bin);
+        File.WriteAllText(Path.Combine(bin, "node.exe"), "n");
+        var l = Layout.From(root, MachineFile.Load(root));
+        string path = Environment.GetEnvironmentVariable("PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH", bin);
+            Check(PlanOf(l, new FakeHost { NodeVersion = "v22.11.0" }).Contains("node"), "a node below the floor leaves the pinned download in the plan");
+            Check(!PlanOf(l, new FakeHost { NodeVersion = "v22.12.0" }).Contains("node"), "a node at the floor is used");
+        }
+        finally { Environment.SetEnvironmentVariable("PATH", path); }
     }
 
     static void ZipSlipRefused()

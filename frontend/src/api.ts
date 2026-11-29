@@ -772,7 +772,7 @@ export type HardwarePlan = {
 export type HardwareChoice = { use?: number[]; three_d?: number; min_free_ram_gb?: number }
 export type ComfyCheck = { ok: boolean; problems: string[]; torch: string }
 export type ComfyPacksReport = {
-  packs: { id: string; name: string; present: boolean; outdated?: boolean; requirements?: string[] }[]
+  packs: { id: string; name: string; present: boolean; outdated?: boolean; bone_fix?: '' | 'needed' | 'unknown'; requirements?: string[] }[]
   python: { checked: boolean; adds: { name: string; to: string }[]; changes: { name: string; from: string; to: string }[]; note: string }
 }
 export type ComfyInstallStep = { id: string; label: string; download_bytes: number; done: boolean }
@@ -1171,7 +1171,31 @@ export const api = {
   packCancel: (kit: string) => post<PackKit>(`/api/packs/${encodeURIComponent(kit)}/cancel`),
   packClean: (kit: string) => post<PackKit>(`/api/packs/${encodeURIComponent(kit)}/clean`),
   packZip: (kit: string, source: string, file: File, onProgress?: (fraction: number) => void) => uploadPackZipFile(kit, source, file, onProgress),
+  extras: () => get<Extras>('/api/extras'),
+  extraStart: (id: string) => post<Extras>(`/api/extras/${encodeURIComponent(id)}/start`),
+  extraStop: (id: string) => post<Extras>(`/api/extras/${encodeURIComponent(id)}/stop`),
+  extraZip: (id: string, file: File, onProgress?: (fraction: number) => void) => uploadZipFile<Extras>(`/api/extras/${encodeURIComponent(id)}/zip`, file, onProgress),
 }
+
+// GET /api/extras: the extra downloads of the setup box, one row each (backend/vgac/extras.py).
+export type ExtraItem = {
+  id: string
+  name: string
+  what: string
+  licence: string
+  page: string
+  size: number
+  size_about: boolean
+  installed: boolean
+  how: 'download' | 'zip'
+  blocked: string
+  note: string
+  state: 'idle' | 'working' | 'done' | 'failed' | 'stopped'
+  text: string
+  fraction: number
+  error: { code: string; message: string; fix: string } | null
+}
+export type Extras = { items: ExtraItem[] }
 
 // GET /api/packs: the optional content packs the app can get for the person (backend/vgac/packs.py).
 export type PackSource = { id: string; name: string; size: number; page: string; direct: boolean; needs: string[]; what: string; click_text: string; state: 'missing' | 'downloaded' | 'unpacked' }
@@ -1207,9 +1231,12 @@ export type PackKit = {
 
 // POST /api/packs/{kit}/zip/{source}: the zip is the body, streamed from disk by the browser (as uploadAddonFile does).
 function uploadPackZipFile(kit: string, source: string, file: File, onProgress?: (fraction: number) => void): Promise<PackKit> {
-  const path = `/api/packs/${encodeURIComponent(kit)}/zip/${encodeURIComponent(source)}`
-  if (isMock()) return request<PackKit>('POST', path)
-  return new Promise((resolve, reject) => {
+  return uploadZipFile<PackKit>(`/api/packs/${encodeURIComponent(kit)}/zip/${encodeURIComponent(source)}`, file, onProgress)
+}
+
+function uploadZipFile<T>(path: string, file: File, onProgress?: (fraction: number) => void): Promise<T> {
+  if (isMock()) return request<T>('POST', path)
+  return new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', path)
     xhr.setRequestHeader('content-type', 'application/octet-stream')
@@ -1224,7 +1251,7 @@ function uploadPackZipFile(kit: string, source: string, file: File, onProgress?:
       } catch {
         // not JSON
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(body as PackKit)
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T)
       else {
         const d = (body as { detail?: unknown } | null)?.detail
         reject(new ApiError(xhr.status, typeof d === 'string' ? d : `The file could not be used (HTTP ${xhr.status}).`, body))

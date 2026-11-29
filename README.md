@@ -87,7 +87,7 @@ Open **System** in the top bar. The **"Is everything ready?"** box shows what is
 1. **Blender** (cleans up and exports the models). Press **Find or get Blender** (or **Look at my Blender**) to use a copy you have; if you have none, the app can download one (about 400 MB).
 2. **ComfyUI** (runs the AI models). Press **Find or use my ComfyUI**. The app can install its own copy (about 2.7 GB to download, about 8.4 GB of free space needed, 10 to 20 minutes), either on its own or sharing the models of a ComfyUI you already have. It can also use your own ComfyUI as it is (0.34.0 or newer).
 3. **Restart** with **Restart the app's engine** on the same page. If you used your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan**.
-4. **Models**. Press **Get or check the models**, then **Download this set** on the **Starter set** (about 64 GB; have about 91 GB free). Other sets are optional. Models with their own terms ask you to type a sentence; the app never accepts terms for you.
+4. **Models**. Press **Get or check the models**, then **Download this set** on the **Starter set** (about 71 GB; have about 100 GB free). It includes the four-view 3D builder (Pixal3D) used for people; if you got the set before that was added, **Add the four-view builder** under **Extra downloads** gets just those files (7.5 GB). Other sets are optional. Models with their own terms ask you to type a sentence; the app never accepts terms for you.
 5. **Test character.** Press **Make one test character**. When it reaches the end, your setup works.
 
 <p align="center"><img src="docs/images/health.png" alt="The System page: Is everything ready, and the graphics cards" width="620"></p>
@@ -98,8 +98,8 @@ Open **System** in the top bar. The **"Is everything ready?"** box shows what is
 |---|---|
 | **Unity** (6000.0 or newer), for a ready-made prefab and a test import. FBX and GLB files are made without it | Install Unity Hub and an Editor yourself from [unity.com/download](https://unity.com/download) (needs a free Unity account), then **Find or set up Unity** |
 | **Hair library**, 26 ready-made hairstyles | A copy comes with the project and works straight away. **Get the hair library** in the same box downloads the free packs and builds your own copy, kept apart from the app's files; one pack you download by hand from itch.io when it asks |
-| **Animation packs**, the shared walk, run and idle moves for human characters | Download by hand; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
-| **Four-view 3D builder** (Pixal3D) for people | Download its three files by hand; see the [model list](docs/FIRST-TIME-SETUP.md#model-files) |
+| **Animation packs**, the shared walk, run and idle moves for human characters | **Extra downloads** in the same box: download the free zip from itch.io and give it to the app; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
+| **Animal clips** (walk, run, attack and more for four-legged creatures) and the **item finder** (suggests worn items, about 1.1 GB) | **Extra downloads** in the same box |
 
 ### Updating
 

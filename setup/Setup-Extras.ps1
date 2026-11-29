@@ -213,7 +213,7 @@ $OptIn = @{
         Notice = @("Gemma 3 is under Google's Gemma Terms of Use and Prohibited Use Policy: https://ai.google.dev/gemma/terms",
                    'This helper never accepts terms for you. Read them, and accept only if you agree.') }
 }
-$requiredModels = @('zturbo', 'zimage_te', 'flux_ae', 'qwen_edit', 'birefnet', 'trellis2', 'skintoken', 'trellis2_dino')
+$requiredModels = @('zturbo', 'zimage_te', 'flux_ae', 'qwen_edit', 'birefnet', 'trellis2', 'skintoken', 'trellis2_dino', 'pixal3d_mv', 'pixal3d_dino', 'moge2')
 # Add-ons in a required set of downloads.json (the starter set) are required too: the Retro 64 look loads retro_lowpoly.
 $requiredAddons = @(); if ($dl -and $dl.sets) { foreach ($st in $dl.sets) { if ($st.required) { $requiredAddons += @($st.items | Where-Object { $_ -like 'addon:*' } | ForEach-Object { $_.Substring(6) }) } } }
 $loraAsAddon = @{ qwen_angles_lora = 'qwen_angles'; qwen_lightning_lora = 'qwen_lightning' }
@@ -759,7 +759,7 @@ if ($Settings) {
         [void]$changes.Add("engine B on card [$($cardB.Index)] $($cardB.Name)")
     }
     if ($oneCard) {
-        $new = $new.TrimEnd() + "`r`n`r`n# One graphics card (written by setup\Setup-Extras.ps1): everything that wants a card runs on b.`r`n# In the app (Health page, Graphics cards) switch card A off. One graphics step at a time. Untested below 10 GB.`r`nstage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`nmaterial_stage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`njudge_instance: b`r`n"
+        $new = $new.TrimEnd() + "`r`n`r`n# One graphics card (written by setup\Setup-Extras.ps1): everything that wants a card runs on b.`r`n# In the app (System page, Graphics cards) switch card A off. One graphics step at a time. Untested below 10 GB.`r`nstage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`nmaterial_stage_instances: {concept: b, turnaround: b, mesh: b, prep: host, rig: b, export: host}`r`njudge_instance: b`r`n"
         [void]$changes.Add('one card: stage_instances, material_stage_instances and judge_instance all on b')
     }
 

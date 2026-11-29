@@ -1,6 +1,6 @@
 """Preferences the person sets in the app that must survive a restart, kept as JSON at <library_path>/prefs.json.
 
-Today these are the graphics card settings (Health page, "Graphics cards"):
+Today these are the graphics card settings (System page, "Graphics cards"):
 
     {"disabled_instances": ["b"],                                  cards turned off (default: none)
      "allowed_kinds": {"a": ["pictures", "model", "review"]},       what each card may do (default: every kind)

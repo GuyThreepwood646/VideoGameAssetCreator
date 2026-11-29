@@ -50,7 +50,7 @@ export default function ComfyPanel({ onChanged, onClose }: { onChanged?: () => v
   const go = (id: string) =>
     run(async () => {
       const r = await api.comfyPacksApply(id)
-      setAnswer({ ok: true, text: r.added.length ? `Added: ${r.added.join(', ')}.` : 'Nothing needed adding.' })
+      setAnswer({ ok: true, text: r.added.length ? `Done: ${r.added.join(', ')}.` : 'Nothing needed adding.' })
       setReport(null)
       onChanged?.()
     })
@@ -129,6 +129,8 @@ export default function ComfyPanel({ onChanged, onClose }: { onChanged?: () => v
           {report.r.packs.map((p) => (
             <div key={p.id} className="small">
               {p.name}: {p.present ? (p.outdated ? 'out of date, will be updated' : 'already there') : 'missing'}
+              {p.bone_fix === 'needed' ? ', needs a small bone fix, Go ahead applies it' : ''}
+              {p.bone_fix === 'unknown' ? ', not the copy VGAC knows, so its bone fix is not applied' : ''}
             </div>
           ))}
           {report.r.python.note && <div className="muted small">{report.r.python.note}</div>}
@@ -136,7 +138,7 @@ export default function ComfyPanel({ onChanged, onClose }: { onChanged?: () => v
             <div className="warn small">Would change in your Python: {report.r.python.changes.map((x) => `${x.name} ${x.from} to ${x.to}`).join(', ')}.</div>
           )}
           {report.r.python.adds.length > 0 && <div className="small">Would add: {report.r.python.adds.map((x) => x.name).join(', ')}.</div>}
-          {report.r.packs.some((p) => !p.present || p.outdated) && (
+          {report.r.packs.some((p) => !p.present || p.outdated || p.bone_fix === 'needed') && (
             <button type="button" className="small-btn" disabled={busy} onClick={() => void go(report.id)}>
               Go ahead
             </button>

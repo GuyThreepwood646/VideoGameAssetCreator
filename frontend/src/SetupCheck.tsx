@@ -1,10 +1,11 @@
-// "Is everything ready?" card at the top of the Health page, and the "Setup needs attention" header link. Both read
+// "Is everything ready?" card at the top of the System page, and the "Setup needs attention" header link. Both read
 // GET /api/setup (backend/vgac/preflight.py; the backend keeps a result for a minute, Check again asks afresh).
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
 import { api, type FirstRun, type TestCharacter, type SetupGroup, type SetupItem, type SetupReport, type SetupState } from './api'
 import { Info, Term } from './components/Info'
 import PackInstall from './components/PackInstall'
+import ExtraDownloads from './components/ExtraDownloads'
 import ComfyPanel from './components/ComfyPanel'
 import HardwarePanel from './components/HardwarePanel'
 import LoraFolders from './components/LoraFolders'
@@ -258,6 +259,7 @@ export default function SetupCheck() {
   useEffect(() => {
     if (openKit && hash === '#get-' + openKit) document.getElementById('get-' + openKit)?.scrollIntoView({ block: 'center' })
   }, [openKit, hash, report])
+  const extraArrived = useCallback(() => void reload(true), [reload])
   const panel = openKit ? <PackInstall kit={openKit} onChanged={() => void reload(true)} onClose={() => setOpenKit(null)} /> : null
   return (
     <div className="card setup-card">
@@ -292,6 +294,12 @@ export default function SetupCheck() {
             </button>
           )}
           {modelsOpen && <ModelsPanel onChanged={() => void reload(true)} onClose={() => setModelsOpen(false)} />}
+        </div>
+      )}
+      {report && (
+        <div className="setup-extras">
+          <div className="field-label">Extra downloads</div>
+          <ExtraDownloads checked={report.checked_at} onChanged={extraArrived} />
         </div>
       )}
       {report && (
@@ -408,7 +416,7 @@ export function SetupBadge() {
   if (!report || report.summary.fails === 0) return null
   return (
     <span className="setup-badge">
-      <Link to="/health" className="chip chip-bad" title="Open the Health page to see what is missing and how to fix it">
+      <Link to="/health" className="chip chip-bad" title="Open the System page to see what is missing and how to fix it">
         Setup needs attention
       </Link>
       <Info term="setup_needs_attention" />

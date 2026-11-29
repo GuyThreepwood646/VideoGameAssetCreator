@@ -8,7 +8,7 @@ Choose: B ("use my ComfyUI as the engine") is linked here: the engine settings o
 the models, separate engine) and C (a fresh VGAC copy) need VGAC's own ComfyUI install, which is a later step; they are
 listed with that said plainly.
 
-Node packs and Python packages: VGAC needs three node packs in the linked ComfyUI. Before anything is changed,
+Node packs and Python packages: VGAC needs two node packs in the linked ComfyUI. Before anything is changed,
 `pip install --dry-run` reports which of the person's installed Python packages the packs' requirements would change.
 Nothing is changed until `apply_packs` is called with the person's go-ahead.
 """
@@ -32,7 +32,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from . import config, downloader, pack_update, setup_settings
+from . import config, downloader, pack_update, setup_settings, skintoken_fix
 from .downloader import DownloadError
 
 log = logging.getLogger("vgac.comfy_find")
@@ -45,7 +45,7 @@ CHOICES = [
      "text": "VGAC installs its own ComfyUI (about 5 to 6 GB) and points it at your models folder, so the large model files are not copied. "
              "Your ComfyUI and its models folder are only read, never changed."},
     {"id": "B", "name": "Use my ComfyUI as the engine", "available": True, "recommended": False,
-     "text": "VGAC starts your ComfyUI itself. It needs three node packs in your custom_nodes folder and their Python packages in your Python; "
+     "text": "VGAC starts your ComfyUI itself. It needs two node packs in your custom_nodes folder and their Python packages in your Python; "
              "that can change package versions your other workflows rely on. VGAC shows what would change first and changes nothing until you press Go ahead."},
     {"id": "C", "name": "A fresh VGAC ComfyUI, nothing shared", "available": True, "recommended": False,
      "text": "VGAC installs its own ComfyUI (about 5 to 6 GB). Everything separate, and every model downloaded again."},
@@ -312,7 +312,11 @@ def link_comfy(c: dict[str, Any], cards: dict[str, int] | None = None, runner: C
     res = check_candidate(c, runner)
     if not res["ok"]:
         raise setup_settings.SettingError("That ComfyUI cannot be used yet: " + " ".join(res["problems"]))
-    return setup_settings.set_engines(c["folder"], c["python"], c["main"], c.get("extra_model_paths") or None, cards or {})
+    out = setup_settings.set_engines(c["folder"], c["python"], c["main"], c.get("extra_model_paths") or None, cards or {})
+    app = (Path(c["folder"]) / c["main"]).parent
+    if any(bone_fix_state(app, p) == "needed" for p in pack_list()):
+        out["message"] = f"{out.get('message', '')} Its SkinToken node pack needs a small bone fix: press Node packs, then Go ahead.".strip()
+    return out
 
 
 def link_choice(choice: str) -> None:
@@ -344,6 +348,31 @@ def pack_present(app_dir: Path, pack: dict[str, Any]) -> str:
     except OSError:
         pass
     return ""
+
+
+def bone_fix_state(app: Path, p: dict[str, Any]) -> str:
+    """For the SkinToken pack already in this ComfyUI: 'needed' (the bone-tail fix can be applied), 'unknown' (not the
+    copy the fix knows, so it is left alone) or '' (fixed, absent or another pack)."""
+    folder = pack_present(app, p)
+    if p.get("id") != "skintoken" or not folder:
+        return ""
+    return {"original": "needed", "unknown": "unknown"}.get(skintoken_fix.status(app / "custom_nodes" / folder), "")
+
+
+def _fix_bones(target: Path, name: str) -> str:
+    """Apply the bone-tail fix to the SkinToken pack in the person's ComfyUI, keeping the original file under the project's
+    local folder. Returns the words for the answer."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = downloader.project_dir() / "local" / "pack-backups" / f"skintoken-{stamp}" / skintoken_fix.PACK_FILE.name
+    try:
+        skintoken_fix.apply(target, backup_to=backup)
+    except skintoken_fix.PatchRefused as e:
+        log.warning("SkinToken bone-tail fix not applied: %s", e)
+        return f"{name} (bone fix not applied: this copy is not the one VGAC knows)"
+    except OSError as e:
+        raise DownloadError("bone_fix", f"{name} could not be fixed ({e}).", "Close ComfyUI, then press Go ahead again.") from None
+    downloader.record(f"node pack {name}", target, "updated", 0)
+    return f"{name} (bone fix applied: restart ComfyUI)"
 
 
 def packs_state(c: dict[str, Any]) -> list[dict[str, Any]]:
@@ -449,7 +478,8 @@ def packs_report(c: dict[str, Any], opener: Callable[[str, int], Any] | None = N
     app = (Path(c["folder"]) / c["main"]).parent
     for p in pack_list():
         present = bool(pack_present(app, p))
-        item = {"id": p["id"], "name": p.get("name", p["id"]), "present": present, "outdated": bool(p.get("local") and _pack_outdated(app, p))}
+        item = {"id": p["id"], "name": p.get("name", p["id"]), "present": present, "outdated": bool(p.get("local") and _pack_outdated(app, p)),
+                "bone_fix": bone_fix_state(app, p)}
         if not present:
             z = fetch_pack(p, opener)
             req = pack_requirements(p, z)
@@ -457,7 +487,7 @@ def packs_report(c: dict[str, Any], opener: Callable[[str, int], Any] | None = N
             all_req.append(req)
         out.append(item)
     combined = "\n".join(all_req)
-    report = dry_run(py, combined, pip) if py and any(not i["present"] for i in out) else {"checked": True, "adds": [], "changes": [], "note": "Nothing to add."}
+    report = dry_run(py, combined, pip) if py and any(not i["present"] for i in out) else {"checked": True, "adds": [], "changes": [], "note": "No Python packages to add."}
     return {"packs": out, "python": report}
 
 
@@ -476,6 +506,8 @@ def apply_packs(c: dict[str, Any], opener: Callable[[str, int], Any] | None = No
             if p.get("local") and _pack_outdated(app, p):
                 _replace_local_pack(app, p)
                 added.append(str(p.get("name", p["id"])) + " (updated: restart ComfyUI)")
+            elif bone_fix_state(app, p) == "needed":
+                added.append(_fix_bones(app / "custom_nodes" / pack_present(app, p), str(p.get("name", p["id"]))))
             continue
         target = app / "custom_nodes" / str(p.get("folder") or p["id"])
         if target.exists():
@@ -494,6 +526,11 @@ def apply_packs(c: dict[str, Any], opener: Callable[[str, int], Any] | None = No
             kids = [k for k in tmp.iterdir() if k.is_dir()]
             shutil.move(str(kids[0] if len(kids) == 1 else tmp), str(target))
             shutil.rmtree(tmp, ignore_errors=True)
+        if p["id"] == "skintoken":
+            try:
+                skintoken_fix.apply(target)   # a fresh copy of the pinned zip
+            except skintoken_fix.PatchRefused as e:
+                log.warning("SkinToken bone-tail fix not applied: %s", e)
         req = pack_requirements(p, z) if not p.get("local") else pack_requirements(p, None)
         if req.strip():
             rq = target / "requirements.txt"

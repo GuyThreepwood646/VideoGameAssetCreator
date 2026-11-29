@@ -182,4 +182,4 @@ def test_the_packs_report_says_an_outdated_copy_is_there_but_will_be_updated(tmp
     c = {"folder": str(tmp_path / "linked"), "main": "ComfyUI/main.py", "python": str(tmp_path / "linked" / "python.exe")}
     (tmp_path / "linked" / "python.exe").write_bytes(b"MZ")
     rep = comfy_find.packs_report(c, pip=lambda argv: (0, ""))
-    assert rep["packs"] == [{"id": "vgac", "name": "vgac-nodes (this project)", "present": True, "outdated": True}]
+    assert rep["packs"] == [{"id": "vgac", "name": "vgac-nodes (this project)", "present": True, "outdated": True, "bone_fix": ""}]

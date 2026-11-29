@@ -300,7 +300,9 @@ def check_unity(settings: Settings) -> list[dict[str, Any]]:
         out.append(item("unity", "tools", "Unity editor", "warn",
                         "The Unity editor was not found, so the app cannot try the asset in Unity for you. Everything "
                         "else works; the hand-off still makes the files.",
-                        "Install the Unity editor, then press Check again. If it is installed somewhere unusual, give the path to its Unity.exe in the setup card.", ["export"], tech, "unity_exe"))
+                        "Install the Unity editor, then press Find or get Unity: it looks again, and you choose the copy it "
+                        "finds. If it is installed somewhere unusual, give the path to its Unity.exe there.",
+                        ["export"], tech, "unity_exe"))
     else:
         uv = unity_version_of(exe)
         state = minimums.check("unity", uv)
@@ -343,7 +345,7 @@ def check_clips(settings: Settings) -> list[dict[str, Any]]:
             out.append(item(f"clips.{lib_id}", "tools", label, "warn",
                             "The shared animation file was not found, so characters are handed off without the shared "
                             "walk, run and idle moves.",
-                            f"Put the animation library back, or correct clips_libraries.{lib_id} in local/machine.json.",
+                            "Get the animation library from the Is everything ready? box on the System page.",
                             ["export"], tech))
     return out
 
@@ -423,19 +425,19 @@ def check_skintoken_blender(settings: Settings, project_dir: Path = PROJECT_DIR)
         tech = f"instances.{rigger}.engine: SKINTOKEN_BLENDER_BIN = blender_exe"
         if exe is None:
             return item("skintoken_blender", "tools", label, "fail", "The rigging engine is not told where Blender is, "
-                        "so rigging fails.", "Set blender_exe in local/machine.json, then restart that graphics engine.",
-                        ["rig"], f"{tech} (not set)")
+                        "so rigging fails.", "On the System page, press Find or get Blender and choose it, then restart that "
+                        "graphics engine.", ["rig"], f"{tech} (not set)", "blender_exe")
         if not Path(exe).is_file():
             return item("skintoken_blender", "tools", label, "fail", "The rigging engine is told to use a Blender that "
-                        "is not there, so rigging fails.", "Correct blender_exe in local/machine.json, then restart "
-                        "that graphics engine.", ["rig"], f"{tech}: {exe}")
+                        "is not there, so rigging fails.", "On the System page, press Find or get Blender and choose it, "
+                        "then restart that graphics engine.", ["rig"], f"{tech}: {exe}", "blender_exe")
         return item("skintoken_blender", "tools", label, "ok", "The rigging engine knows where Blender is.", "", ["rig"],
                     f"{tech}: {exe} (when the app starts it; a copy started outside the app keeps its own setting)")
     if inst.start_script is None:
         return item("skintoken_blender", "tools", label, "warn",
                     f"The app cannot tell whether the rigging engine on the {gpu} can find Blender.",
-                    "Give that card engine settings in local/machine.json, so the app starts it with Blender set, or "
-                    "start that ComfyUI with SKINTOKEN_BLENDER_BIN pointing at blender.exe.", ["rig"],
+                    "On the System page, open Find or use my ComfyUI and press Use this one, so the app starts it with "
+                    "Blender set, or start that ComfyUI with SKINTOKEN_BLENDER_BIN pointing at blender.exe.", ["rig"],
                     f"instance {rigger} has no engine and no start_script; SKINTOKEN_BLENDER_BIN unknown")
     script = Path(inst.start_script)
     script = script if script.is_absolute() else project_dir / script
@@ -444,8 +446,8 @@ def check_skintoken_blender(settings: Settings, project_dir: Path = PROJECT_DIR)
         text = script.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return item("skintoken_blender", "tools", label, "fail", f"The start script of the rigging engine on the {gpu} "
-                    "was not found.", f"Put the start script back, or correct instances.{rigger}.start_script in "
-                    "local/machine.json.", ["rig"], tech)
+                    "was not found.", "Put the start script back, or on the System page open Find or use my ComfyUI "
+                    "and press Use this one.", ["rig"], tech)
     m = _SKINTOKEN_RE.search(text)
     if not m:
         return item("skintoken_blender", "tools", label, "fail", "The rigging engine is not told where Blender is, so "
@@ -569,8 +571,8 @@ def check_memory(settings: Settings, free_gb: Callable[[], float] | None = None)
     if free < need:
         return item("memory", "storage", "Free memory", "warn",
                     f"{free:.1f} GB of memory is free; steps wait until {need:g} GB is free.",
-                    "Close programs you do not need (games, browsers with many tabs), or lower min_free_ram_gb in "
-                    "local/machine.json.", gpu_stages, tech)
+                    "Close programs you do not need (games, browsers with many tabs), or on the System page press Look "
+                    "at my graphics cards, lower the memory kept free and press Use this plan.", gpu_stages, tech)
     return item("memory", "storage", "Free memory", "ok", f"{free:.0f} GB of memory is free.", "", [], tech)
 
 
@@ -799,9 +801,9 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
                 out.append(item(f"addon.{name}.{a['id']}", "models", f"Add-on: {a['label']}", "warn",
                                 f"The add-on file is not installed on the {gpu}, so pictures in the {looks} look cannot be "
                                 "made. Every other look works.",
-                                f"It is part of the Starter set: choose 'Get or check the models' below and get the Starter "
-                                "set again (files you have are skipped), or run setup\\Setup-Extras.ps1 -Models -Install "
-                                f"({leaf} goes in ComfyUI's models\\loras\\VGAC folder). Then restart ComfyUI.",
+                                "It is part of the Starter set: on the System page choose 'Get or check the models' and get "
+                                f"the Starter set again (files you have are skipped; {leaf} goes in ComfyUI's "
+                                "models\\loras\\VGAC folder). Then restart ComfyUI.",
                                 ["concept"], atech))
             del choices
     # Each model row says which entry of the download list it is and which file is in use (the same as the models panel shows),

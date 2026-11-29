@@ -368,7 +368,8 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     from .. import pixal3d
 
     if pixal3d.missing_files(fresh=True):
-        return DEFAULT_BUILDER, "The four-sides 3D builder is not installed, so the 3D model was built from one picture."
+        return DEFAULT_BUILDER, ("The four-sides 3D builder is not installed, so the 3D model was built from one picture. "
+                                 "You can get it in the \"Is everything ready?\" box.")
     turn = sc.stage_version("turnaround")
     flagged = [v for v in PIXAL3D_VIEWS if v in ((turn.metrics or {}).get("flagged_views") or [])] if turn is not None else []
     if flagged:

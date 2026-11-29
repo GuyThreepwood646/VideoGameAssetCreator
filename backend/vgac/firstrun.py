@@ -20,7 +20,7 @@ from typing import Any, Callable
 from . import config, minimums
 from .config import Settings
 
-WHERE = "On the Health page, in the setup card"
+WHERE = "On the System page, in the setup card"
 
 PortOpen = Callable[[str], bool]
 
