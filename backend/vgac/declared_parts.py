@@ -54,6 +54,9 @@ ITEM_PARTS = (
     (("wheel", "wheels", "wheelbarrow", "tyre", "tyres", "cart", "handcart", "bicycle", "bike", "trolley"), "wheel", "spin"),
     (("drawer", "drawers"), "drawer", "slide"),
 )
+# Words that name the same piece, for a description that says the item has none of it (said_none).
+NONE_WORDS = (("wheel", "wheels", "tyre", "tyres", "tire", "tires"), ("door", "doors"), ("lid", "lids"), ("drawer", "drawers"),
+              ("hatch", "hatches"), ("gate", "gates"))
 # The kind a part named without one takes, where its category allows it: the first rule with a word of its name.
 NAME_KINDS = (("spin", ("wheel", "wheels", "tyre", "tyres", "tire", "tires", "propeller", "fan", "rotor", "gear", "cog")),
               ("slide", ("drawer", "drawers", "tray")),
@@ -117,6 +120,18 @@ def kind_from_name(name: str, category: str | None) -> str:
     return DEFAULT_KIND
 
 
+def said_none(part_name: Any, prompt: Any) -> bool:
+    """True when the description says the item has none of this part ("no wheels", "without any doors"), so the app
+    neither adds it by itself nor looks for it by shape."""
+    names = _words(part_name)
+    if not names:
+        return False
+    group = next((g for g in NONE_WORDS if names[-1] in g), (names[-1], names[-1] + "s"))
+    words = _words(prompt or "")
+    return any(w in group and (words[max(i - 1, 0):i] in (["no"], ["without"])
+                               or words[max(i - 2, 0):i] in (["no", "any"], ["without", "any"])) for i, w in enumerate(words))
+
+
 def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str]) -> list[dict[str, str]]:
     """The parts a new asset starts with when the person named none: the moving part the item's own name names (a
     gate gets a gate leaf, a chest a lid, a wheelbarrow a wheel), else the description's, else the category's fallback
@@ -125,10 +140,10 @@ def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[s
     for text in (name, prompt):
         words = set(_words(text or ""))
         for names, label, kind in ITEM_PARTS:
-            if kind in allowed and words.intersection(names):
+            if kind in allowed and words.intersection(names) and not said_none(label, prompt):
                 return [{"name": label, "kind": kind}]
     # Rows from the category's fallback carry "from": "category": the picture is not asked to draw them (concept.py).
-    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"} for n in fallback]
+    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"} for n in fallback if not said_none(n, prompt)]
 
 
 def default_hover(category: str | None, name: Any, prompt: Any) -> dict[str, float] | None:

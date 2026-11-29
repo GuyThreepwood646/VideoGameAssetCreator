@@ -137,3 +137,27 @@ def test_a_declared_door_or_a_hinge_on_a_building_stays_unplaced_and_never_reach
                             ([{"name": "lid", "kind": "hinge"}], "environment")):
         checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, parts, blender, category), tmp_path / "m.glb"))
         assert [c["name"] for c in checks] == ["moving_parts"] and checks[0]["vars"]["unplaced"] == [parts[0]["name"]]
+
+
+def test_a_part_the_description_says_there_is_none_of_is_not_looked_for(tmp_path, monkeypatch):
+    async def blender(script, args, **kwargs):
+        raise AssertionError("the pass must not run")
+
+    monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
+    sc = _sc(tmp_path, [{"name": "wheel", "kind": "spin"}], blender, "vehicle")
+    sc.asset.prompt = "A hovering noodle cart with no wheels, floating on two skids"
+    checks = asyncio.run(rig._cut_moving_parts(sc, tmp_path / "m.glb"))
+    assert [(c["name"], c["passed"]) for c in checks] == [("moving_parts", True)]
+    text = guidance.describe_check(checks[0])["help"]
+    assert "wheel" in text and "has none" in text and "Nothing was cut" in text
+
+
+def test_a_search_that_finds_nothing_says_what_to_do_not_that_the_pass_failed(tmp_path, monkeypatch):
+    async def blender(script, args, **kwargs):
+        Path(args[args.index("--report") + 1]).write_text(json.dumps({"ok": False, "reason": rig.NO_PIECE, "parts": []}), encoding="utf-8")
+
+    monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
+    checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, [{"name": "wheel", "kind": "spin"}], blender, "vehicle"), tmp_path / "m.glb"))
+    assert [c["name"] for c in checks] == ["moving_parts"]
+    text = guidance.describe_check(checks[0])["help"]
+    assert "not found" in text and "If it has none" in text and "retry" not in text

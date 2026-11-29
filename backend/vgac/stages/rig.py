@@ -188,6 +188,8 @@ async def _skip(sc: StageContext, reason: str, src: Path | None) -> None:
     cut = await _cut_moving_parts(sc, src)
     if cut is not None:
         checks.extend(cut)
+    # after the cut, which replaces rig.glb and writes anim.glb
+    _carry_glow(sc, [sc.file("glb"), sc.file("anim_glb")])
     sc.set_metrics(**quality.summarise(checks))
 
 
@@ -200,6 +202,8 @@ def _moving_parts(sc: StageContext) -> list[str]:
 # The run's moving-part points (WP-29), recorded in the version's params like STIFF_PARAM: [{name, kind, locations,
 # side, open_at_rest, angle or distance}] in the parts file's order, or absent when none are placed.
 MOVING_PARAM = "moving_points"
+# The Blender pass's reason when it ran and found nothing to cut (blender/moving_parts.py).
+NO_PIECE = "no piece found at the points"
 # the four Hover values this run applies (declared_parts.HOVER_MOTIONS), or absent when Hover is off.
 HOVER_PARAM = "hover_values"
 
@@ -227,16 +231,23 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     nothing here touches the version: no param, no metric, no file). metrics.moving_cut: the pass's report."""
     declared = [p for p in (sc.asset.parts or []) if p.get("kind") in declared_parts.MOVING_KINDS]
     points = moving_points_for(sc)
+    # a part the description says the item has none of is left alone unless the person placed points for it
+    placed = {p["name"].lower() for p in points}
+    none_said = [p["name"] for p in declared
+                 if p["name"].lower() not in placed and declared_parts.said_none(p["name"], getattr(sc.asset, "prompt", None))]
+    declared = [p for p in declared if p["name"] not in none_said]
+    note = [quality.check("moving_parts", True, 0, 0, vars={"moved": [], "none_said": none_said})] if none_said else []
     hover = hover_for(sc)
     on = declared_parts.hover_on(hover)
     if not declared and not points and not on:
-        return None
+        return note or None
     # UNTESTED (the real pack stage and a full export with a shape-found part were not run): wheels and lids with no
     # points are found by shape on props and vehicles (declared_parts.for_shape); every other part waits for points.
-    by_shape = declared_parts.for_shape(sc.asset.parts or [], points, sc.asset.category)
+    by_shape = declared_parts.for_shape(declared, points, sc.asset.category)
     run = points + by_shape
     sc.set_params(**{MOVING_PARAM: run or None, HOVER_PARAM: hover if on else None})
-    unplaced = declared_parts.unplaced_moving(sc.asset.parts or [], points)
+    unplaced = declared_parts.unplaced_moving(declared, points)
+    searched: list[str] = []  # parts looked for by shape and not found
     done: list[str] = []
     pass_failed: str | None = None  # why the Blender pass could not run (moving_cut), when it could not
     if (run or on) and src is not None:
@@ -272,6 +283,8 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
         if rep.get("ok"):
             done = sorted({r["name"] for r in rep.get("parts", [])})
             unplaced = [n for n in unplaced if n not in done]  # a part the shape search found needs no click
+        if rep.get("ok") or (rep.get("reason") == NO_PIECE and not on):  # the search ran: finding nothing is its answer
+            searched = [x["name"] for x in by_shape if x["name"] in unplaced]
         else:
             pass_failed = str(rep.get("reason") or "the Blender pass did not finish")
     elif run or on:
@@ -282,7 +295,9 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     checks: list[dict[str, Any]] = []
     if unplaced or (run and not pass_failed):  # a hover-only object has no part to check
         checks.append(quality.check("moving_parts", not unplaced and not missing, len(done), len(declared) or len(points),
-                                    vars={"moved": done, "unplaced": unplaced, "not_found": missing}))
+                                    vars={"moved": done, "unplaced": unplaced, "not_found": missing, "searched": searched}))
+    else:
+        checks += note
     if pass_failed:
         checks.append(quality.check("moving_cut", False, 0, len(run), vars={"reason": pass_failed}))
     return checks

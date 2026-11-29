@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from vgac import declared_parts as dp
 from vgac import reference
 from vgac.stages import concept
@@ -70,3 +72,14 @@ def test_rigging_reads_the_same_parts_with_or_without_the_mark():
     marked = SimpleNamespace(asset=SimpleNamespace(parts=[{"name": "wheels", "kind": "separate", "from": "category"}]))
     plain = SimpleNamespace(asset=SimpleNamespace(parts=[{"name": "wheels", "kind": "separate"}]))
     assert rig._moving_parts(marked) == rig._moving_parts(plain) == ["wheels"]
+
+
+@pytest.mark.parametrize("prompt", ["A hovering noodle cart with no wheels", "A sled without any wheels"])
+def test_a_description_that_says_no_wheels_adds_none(prompt):
+    assert dp.item_defaults("vehicle", "Noodle Cart", prompt, ["wheels"]) == []
+
+
+def test_said_none_needs_the_no_right_before_the_part():
+    assert dp.said_none("wheels", "a truck with no wheels")
+    assert not dp.said_none("wheel", "a cart with no handle, wheels at the back")
+    assert not dp.said_none("door", "a truck with no wheels")
