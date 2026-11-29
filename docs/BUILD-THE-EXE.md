@@ -2,9 +2,11 @@
 
 Written 2026-11-06. Checked against the launcher code in `desktop\` on 2026-11-24.
 
+**You do not need this page to use the app.** Double-click `VGAC.exe` in the project folder (see [Install](../README.md#install)). This page is about the older, optional Electron launcher in `desktop/`, which you build yourself. To build `VGAC.exe` itself, see [starter/README.md](../starter/README.md).
+
 ## The short version
 
-You already have it. The file is
+On the PC where it has been built, the file is
 
     <project folder>\desktop\dist\VGAC-portable.exe
 

@@ -38,8 +38,7 @@ You stay in charge at every step: keep a result, try again, or describe a change
 
 ## Install
 
-> **Short version:** install the four free tools below, run the setup helper, then double-click the VGAC shortcut.
-> The full checklist, with every model file and licence, is in [docs/FIRST-TIME-SETUP.md](docs/FIRST-TIME-SETUP.md).
+> **Short version:** install Git and the NVIDIA driver, clone the project, double-click **VGAC.exe**, then follow the **"Is everything ready?"** box in the app.
 
 ### What you need
 
@@ -47,98 +46,66 @@ You stay in charge at every step: keep a result, try again, or describe a change
 |---|---|---|
 | **Windows** | 10 (2004) or 11, 64-bit | |
 | **Graphics card** | NVIDIA, 10 GB of graphics memory | Built and tested on 10 GB and 12 GB NVIDIA cards. Less than 10 GB is untested and may fail. Two cards is faster; one card works ([see Advanced](docs/ADVANCED.md#one-graphics-card)) |
-| **Memory (RAM)** | 32 GB or more | With less than 64 GB, lower `min_free_ram_gb` ([see Advanced](docs/ADVANCED.md#settings-files)) |
+| **Memory (RAM)** | 32 GB or more | With less than 64 GB, the app should keep less memory free: it proposes a figure under **Look at my graphics cards** on the System page |
 | **Disk space** | About 150 GB free | The AI models are most of it |
 | **Internet** | For the downloads only | After setup, the app works offline |
 
-### Step 1. Install the basic tools
+### Step 1. Install two things first
 
-Install these four, each with its default options:
+1. **NVIDIA graphics driver**, a current one, from [nvidia.com/drivers](https://www.nvidia.com/drivers)
+2. **Git** (the tool that downloads the project and later its updates) from [git-scm.com](https://git-scm.com/download/win), with its default options
 
-1. **NVIDIA graphics driver** from [nvidia.com/drivers](https://www.nvidia.com/drivers)
-2. **Python 3.13 or newer** (tested with 3.13.7) from [python.org](https://www.python.org/downloads/) (tick **"Add python.exe to PATH"** on the first screen)
-3. **Node.js 22.12 or newer** (tested with 22.18.0; the LTS version from [nodejs.org](https://nodejs.org/) is fine, npm comes with it)
-4. **Git** from [git-scm.com](https://git-scm.com/download/win)
+You do not need to install Python or Node.js (the programming tools the app runs on). VGAC fetches its own copies and does not add them to Windows.
 
-### Step 2. Download the project
+### Step 2. Get the project
 
-Open PowerShell in the folder where you want it and run:
+Pick a folder with room and a short path, because the AI engine will not install into a very long one. Open a terminal there (right-click inside the folder, **Open in Terminal**) and run:
 
-```bash
+```powershell
 git clone --branch release https://github.com/GuyThreepwood646/VideoGameAssetCreator.git
 ```
 
-Then move into the new folder:
+Use Git rather than GitHub's ZIP download: the built-in updater only works on a Git clone.
 
-```bash
-cd VideoGameAssetCreator
-```
+### Step 3. Double-click VGAC.exe
 
-### Step 3. Run the setup check
+It is in the new `VideoGameAssetCreator` folder. Leave it there; it will not run from anywhere else.
 
-This looks at your PC and prints a table of what is **Ready**, **Missing**, or **Needs you**. It changes nothing.
+The first time, it lists what it is about to do, where, and which websites it will contact. Press **Start**. It then makes the app's private Python, installs the app's packages, builds the screens and opens the app in its own window.
 
-```bash
-powershell -ExecutionPolicy Bypass -File setup\Check-Setup.ps1
-```
+- It needs about 3 GB of disk space and takes a few minutes, mostly depending on your internet speed.
+- No administrator rights are needed, and Windows settings are not changed.
+- **Choose another folder** puts the big files on a different drive.
+- Later starts skip all of this and open the app. VGAC stays as an icon in the tray (by the clock); closing the app window quits it.
 
-Now let it set up the parts that live inside the project folder (the app's own Python and Node packages). It asks before every step.
+VGAC.exe is not signed. If Windows warns you about it, choose **More info**, then **Run anyway**. It makes no desktop shortcut; make one yourself if you like.
 
-```bash
-powershell -ExecutionPolicy Bypass -File setup\Check-Setup.ps1 -Install
-```
+### Step 4. Follow "Is everything ready?" in the app
 
-### Step 4. Install ComfyUI, Blender and Unity
+Open **System** in the top bar. The **"Is everything ready?"** box shows what is missing and fetches most of it for you. Work in this order:
 
-These are the engines the app drives. Install them yourself, or let the app install its own copy of ComfyUI from the **Is everything ready?** box:
-
-| Tool | What it does in the app | Where to get it |
-|---|---|---|
-| **ComfyUI Desktop 0.34.0 or newer** (tested with 0.45.3) | Runs the AI models (pictures, 3D, rigging) | [comfy.org](https://www.comfy.org/download) |
-| **Blender 5.0 or newer** (tested with 5.2.3) | Cleans up models, builds LODs, exports files | Step 5 can download it for you, or [blender.org](https://www.blender.org/download/) |
-| **Unity Hub + Editor 6000.0 (Unity 6) or newer** (tested with 6000.4.3f1) | Builds the ready-made Unity prefab | [unity.com/download](https://unity.com/download) (needs a free Unity account) |
-
-### Step 5. Download the models and add-ons
-
-A second helper offers each AI model, node pack, Blender, the optional animation packs and the hair packs as a pick list, showing the size and licence of each. Nothing downloads without your yes. The hair library (26 free ready-made hairstyles) is not stored in the project: open the System page in the app and press "Get the hair library" under "Is everything ready?". The app downloads the free packs (about 640 MB), asks you for the one file itch.io only hands over after a click, builds the library on your computer and shows the hairstyles without a restart. The script below does the same from a terminal for people who prefer it. Your own hairstyles work either way.
-
-```bash
-powershell -ExecutionPolicy Bypass -File setup\Setup-Extras.ps1 -Install -ComfyRoot "C:\path\to\your\ComfyUI"
-```
-
-`-ComfyRoot` is your ComfyUI folder: the one that holds `models` and `custom_nodes`.
-
-The rigging node (SkinToken) finds Blender through the user setting `SKINTOKEN_BLENDER_BIN`. The helper sets it to the Blender it found (`setup\Set-SkinTokenBlender.ps1`, run from the helper's SkinToken part). Restart ComfyUI after it changes.
-
-> A few models have their own terms (Hunyuan3D, Anima, Gemma). The helper shows them and asks you to type a confirmation; it never accepts terms for you.
-
-### Step 6. Point the app at your tools
-
-The helper wrote suggested settings files next to the real ones, filled in with what it found on your PC. Open each `*.proposed.*` file, check it, and copy it over the real one:
-
-| Suggested file | Copy it to |
-|---|---|
-| `backend\config.proposed.yaml` | `backend\config.yaml` |
-| `desktop\config.proposed.json` | `desktop\config.json` |
-| `runtime\start-comfy-b.proposed.ps1` (optional: only if `desktop.comfyB.startScript` in `local\machine.json` names it) | `runtime\start-comfy-b.ps1` |
-
-The app starts both ComfyUI engines itself, from their `engine` settings, so no card A start script is needed.
-
-What each setting means is in [Advanced: settings files](docs/ADVANCED.md#settings-files).
-
-### Step 7. Start the app
-
-Build the launcher and put a shortcut on your desktop (once):
-
-```bash
-cd desktop; npm run dist; powershell -ExecutionPolicy Bypass -File make-shortcut.ps1
-```
-
-From now on, **double-click VGAC on your desktop**. A small status window starts each service, then the app opens in its own window.
-
-**Last check:** open **System** in the top bar. The **"Is everything ready?"** box checks every model and node pack and tells you, in plain words, anything that is still missing.
+1. **Blender** (cleans up and exports the models). Press **Find or get Blender** (or **Look at my Blender**) to use a copy you have; if you have none, the app can download one (about 400 MB).
+2. **ComfyUI** (runs the AI models). Press **Find or use my ComfyUI**. The app can install its own copy (about 2.7 GB to download, about 8.4 GB of free space needed, 10 to 20 minutes), either on its own or sharing the models of a ComfyUI you already have. It can also use your own ComfyUI as it is (0.34.0 or newer).
+3. **Restart** with **Restart the app's engine** on the same page. If you used your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan**.
+4. **Models**. Press **Get or check the models**, then **Download this set** on the **Starter set** (about 64 GB; have about 91 GB free). Other sets are optional. Models with their own terms ask you to type a sentence; the app never accepts terms for you.
+5. **Test character.** Press **Make one test character**. When it reaches the end, your setup works.
 
 <p align="center"><img src="docs/images/health.png" alt="The System page: Is everything ready, and the graphics cards" width="620"></p>
+
+### Optional extras
+
+| Extra | How you get it |
+|---|---|
+| **Unity** (6000.0 or newer), for a ready-made prefab and a test import. FBX and GLB files are made without it | Install Unity Hub and an Editor yourself from [unity.com/download](https://unity.com/download) (needs a free Unity account), then **Find or set up Unity** |
+| **Hair library**, 26 ready-made hairstyles | **Get the hair library** in the same box. One of the free packs you download by hand from itch.io when it asks |
+| **Animation packs**, the shared walk, run and idle moves for human characters | Download by hand; see [first-time setup](docs/FIRST-TIME-SETUP.md#animation-packs) |
+| **Four-view 3D builder** (Pixal3D) for people | Download its three files by hand; see the [model list](docs/FIRST-TIME-SETUP.md#model-files) |
+
+### Updating
+
+Right-click the VGAC tray icon, choose **Services**, then **Update VGAC...**, and press **Update VGAC now**.
+
+More detail, every model file and licence: [docs/FIRST-TIME-SETUP.md](docs/FIRST-TIME-SETUP.md). Prefer to run the setup scripts yourself? See [Advanced or manual setup](docs/FIRST-TIME-SETUP.md#advanced-or-manual-setup).
 
 ---
 
@@ -314,7 +281,7 @@ Selling what you make? Read [what you can do with your assets](docs/USING-YOUR-A
 
 Want to help with the code? Read [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Other documents: [ARCHITECTURE.md](ARCHITECTURE.md) (how the application is built), [docs/API.md](docs/API.md) (the full API contract), [docs/BACKEND.md](docs/BACKEND.md) (backend code map), [docs/BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) (building the launcher).
+Other documents: [ARCHITECTURE.md](ARCHITECTURE.md) (how the application is built), [docs/API.md](docs/API.md) (the full API contract), [docs/BACKEND.md](docs/BACKEND.md) (backend code map), [starter/README.md](starter/README.md) (what VGAC.exe does), [docs/BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) (the older, optional launcher).
 
 ## Support the project
 

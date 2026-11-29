@@ -18,7 +18,7 @@ Contents:
 
 ## How the app is put together
 
-The app is four services on your own PC. The desktop launcher starts the ones that are not already running and shows their state in a small status window.
+The app is four services on your own PC. The starter (`VGAC.exe`) starts the app's server, which starts ComfyUI when a step needs it; the starter shows their state in a small status window. The older, optional Electron launcher does a similar job.
 
 | Service | Address | What it does |
 |---|---|---|
@@ -95,7 +95,7 @@ The app is set up for two cards, but one card of 10 GB or more is expected to wo
 
 1. Run **one ComfyUI only**: engine B (port 8189, with its `engine` settings). Rigging prefers B; card A takes a rig only when B is off. Set `"a": null` under `instances` in `local/machine.json` to leave engine A out.
 2. On the **System** page, switch off the card you do not have. Pictures and 3D models then run on the one card, one step at a time.
-3. The setup helper's `-Settings` part detects one card and writes `stage_instances`, `material_stage_instances` and `judge_instance` all set to `b`, with no engine A start script.
+3. The app can do this for you: **Look at my graphics cards**, then **Use this plan**, on the System page. By hand, set `stage_instances`, `material_stage_instances` and `judge_instance` all set to `b`.
 4. Do not run two ComfyUIs on one card; it is likely to run out of graphics memory.
 
 ---
@@ -117,7 +117,7 @@ Data files in `backend/vgac/data/` drive these; editing them needs a backend res
 
 A project's **style lock** (its look) fixes the picture model, prompt block, palette and add-ons for every asset in it. Under **Advanced** in the New asset form you can override the model for one asset.
 
-Picture models available: Z-Image Turbo (default, fast painted), Z-Image Base, FLUX.2 Klein 4B, Anima Turbo, Chroma1-HD. Licences differ; see [FIRST-TIME-SETUP.md](FIRST-TIME-SETUP.md#5-comfyui-its-node-packs-and-the-models-by-hand).
+Picture models available: Z-Image Turbo (default, fast painted), Z-Image Base, FLUX.2 Klein 4B, Anima Turbo, Chroma1-HD. Licences differ; see [FIRST-TIME-SETUP.md](FIRST-TIME-SETUP.md#model-files).
 
 ---
 
@@ -217,9 +217,9 @@ npm run dev:mock
 
 The mock store lives in memory and resets on reload. `window.vgacMock.setSpeed(4)` makes simulated jobs run faster. See [frontend/README.md](../frontend/README.md).
 
-### The desktop launcher
+### The older desktop launcher
 
-From `desktop/`: `npm run start` runs it from source, `npm run dist` builds the portable exe in `desktop/dist/`, and `make-shortcut.ps1` puts a VGAC shortcut on the desktop. Close every running VGAC window before rebuilding. Step by step: [BUILD-THE-EXE.md](BUILD-THE-EXE.md).
+Optional: `VGAC.exe` is the normal way to start the app. From `desktop/`: `npm run start` runs it from source, `npm run dist` builds the portable exe in `desktop/dist/`, and `make-shortcut.ps1` puts a VGAC shortcut on the desktop. Close every running VGAC window before rebuilding. Step by step: [BUILD-THE-EXE.md](BUILD-THE-EXE.md).
 
 ### Tests
 
