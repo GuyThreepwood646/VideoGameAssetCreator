@@ -8,11 +8,14 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import struct
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from tests.machine_tools import blender as machine_blender
 from vgac import declared_parts
 from vgac.blender import moving_parts
 from vgac.stages import rig
@@ -255,3 +258,54 @@ def test_part_moves_and_hover_go_to_the_pass_together(tmp_path: Path, monkeypatc
     asyncio.run(rig._cut_moving_parts(sc, tmp_path / "m.glb"))
     assert "--parts" in seen["args"] and "--hover" in seen["args"]
     assert math.isclose(json.loads(seen["args"][seen["args"].index("--hover") + 1])["bob_y"], 0.5)
+
+
+# --- the Blender pass itself: hover with nothing to cut ----------------------------------------------------------------
+
+BLENDER = machine_blender() or Path("blender-not-found")
+# a cube with one face off, so a cap added to a model that nothing was cut from would show
+OPEN_CUBE = """import sys, bmesh, bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_cube_add(size=2)
+bm = bmesh.new()
+bm.from_mesh(bpy.context.object.data)
+bm.faces.ensure_lookup_table()
+bmesh.ops.delete(bm, geom=[bm.faces[0]], context="FACES_ONLY")
+bm.to_mesh(bpy.context.object.data)
+bpy.ops.export_scene.gltf(filepath=sys.argv[-1], export_format="GLB")
+"""
+
+
+def _glb(path: Path):
+    data = path.read_bytes()
+    return json.loads(data[20:20 + struct.unpack_from("<I", data, 12)[0]])
+
+
+def _triangles(doc):
+    return sum(doc["accessors"][p["indices"]]["count"] // 3 for m in doc["meshes"] for p in m["primitives"])
+
+
+def _blender(*args):
+    done = subprocess.run([str(BLENDER), "-b", "--factory-startup", "--python-exit-code", "1", "--python", *map(str, args)],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+@pytest.mark.skipif(not BLENDER.is_file(), reason="needs Blender (VGAC_TEST_BLENDER)")
+@pytest.mark.parametrize("parts", [
+    [],  # nothing declared to move
+    [{"name": "wheel", "kind": "spin", "locations": []}],  # a declared part the shape search does not find
+], ids=["no-parts", "part-not-found"])
+def test_the_pass_makes_the_hover_clip_when_nothing_is_cut(tmp_path: Path, parts):
+    make = tmp_path / "make.py"
+    make.write_text(OPEN_CUBE, encoding="utf-8")
+    cube, rig_glb, anim_glb = tmp_path / "cube.glb", tmp_path / "rig.glb", tmp_path / "anim.glb"
+    _blender(make, "--", cube)
+    (tmp_path / "parts.json").write_text(json.dumps({"parts": parts}), encoding="utf-8")
+    _blender(Path(moving_parts.__file__), "--", cube, rig_glb, anim_glb, "--parts", tmp_path / "parts.json",
+             "--report", tmp_path / "report.json", "--hover", json.dumps(_mix(bob_y=1.0)))
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["ok"] and report["parts"] == [] and [c["name"] for c in report["clips"]] == ["hover"], report
+    assert [a["name"] for a in _glb(anim_glb)["animations"]] == ["hover"]
+    assert _triangles(_glb(rig_glb)) == _triangles(_glb(cube))  # nothing cut, so nothing capped
+
