@@ -28,7 +28,7 @@ namespace Vgac.Starter
         public const string MarkerName = ".vgac-data.json";
 
         // The only names VGAC makes at the top of the data folder.
-        public static readonly string[] FixedNames = { "tools", "python", "uv-cache", "downloads", "webview2", "comfyui" };
+        public static readonly string[] FixedNames = { "tools", "python", "uv-cache", "npm-cache", "downloads", "webview2", "comfyui" };
 
         public static bool IsFixedName(string name)
         {
@@ -208,6 +208,13 @@ namespace Vgac.Starter
                         return File.Exists(tag) && File.ReadAllText(tag).Contains("8a477f597d28d172789f06886806bc55") ? null : "it has no uv cache tag";
                     }
                     catch (IOException) { return "its tag cannot be read"; }
+                case "npm-cache":
+                    foreach (string e in Directory.GetFileSystemEntries(path))
+                    {
+                        string n = Path.GetFileName(e).ToLowerInvariant();
+                        if (n != "_cacache" && n != "_logs" && n != "_npx" && n != "_prebuilds" && n != "_update-notifier-last-checked") return "it holds " + Path.GetFileName(e);
+                    }
+                    return Directory.Exists(Path.Combine(path, "_cacache")) || Directory.Exists(Path.Combine(path, "_logs")) ? null : "it does not look like npm's cache";
                 case "downloads":
                     var allowed = new List<string>();
                     foreach (string url in new[] { Pins.UvUrl, Pins.NodeUrl })

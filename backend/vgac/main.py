@@ -543,8 +543,10 @@ async def health() -> dict[str, Any]:
                            "memory": cardmem.describe(card, summary), "working": working,
                            "activity": estimates.activity(s) if working else None,
                            "busy_outside": cardmem.outside_use(summary, card, working)}
-    instances[HOST] = {"role": "blender, unity", "reachable": True, "blender": str(settings.blender_exe) if settings.blender_exe else None,
-                       "unity": str(settings.unity_exe) if settings.unity_exe else None}
+    # blender and unity: the program's path when the file is there, else None (not set up).
+    instances[HOST] = {"role": "blender, unity", "reachable": True,
+                       **{k: str(p) if p and Path(p).is_file() else None
+                          for k, p in (("blender", settings.blender_exe), ("unity", settings.unity_exe))}}
     vm = psutil.virtual_memory()
     return {
         "ok": True,
@@ -592,6 +594,7 @@ async def setup_check(refresh: bool = False) -> dict[str, Any]:
     rep = preflight.report(items)
     rep["first_run"] = firstrun.first_run(settings, items, queue.supervisor if queue else None,
                                           restart=setup_settings.restart_needed())
+    rep["no_card"] = await asyncio.to_thread(hardware_setup.no_card_note)  # "" when an NVIDIA card answers
     _setup_cache.update(at=_time.monotonic(), report=rep)
     return rep
 

@@ -39,7 +39,7 @@ namespace Vgac.Starter
         // The only things in the data folder that VGAC makes. Each is moved only when it is proven VGAC's.
         public static readonly MoveItem[] Items = {
             new MoveItem("tools\\uv", "uv"), new MoveItem("tools\\node", "node"), new MoveItem("python", "python"),
-            new MoveItem("uv-cache", "uv-cache"), new MoveItem("downloads", "downloads"), new MoveItem("webview2", "webview2"), new MoveItem("comfyui", "comfyui")
+            new MoveItem("uv-cache", "uv-cache"), new MoveItem("npm-cache", "npm-cache"), new MoveItem("downloads", "downloads"), new MoveItem("webview2", "webview2"), new MoveItem("comfyui", "comfyui")
         };
 
         public static bool IsKnownName(string name)

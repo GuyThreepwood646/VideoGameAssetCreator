@@ -721,6 +721,8 @@ export type SetupReport = {
   groups: { id: SetupGroup; label: string }[]
   checked_at: string
   first_run?: FirstRun
+  // Said first when no working NVIDIA card is found; '' or absent when one is.
+  no_card?: string
 }
 // PUT /api/setup/settings: one value checked and saved. `applies`: 'now', or 'next_start' (after the app restarts).
 export type ToolCopy = { path: string; version: string; source: string; usable: boolean; tested: boolean; reason: string; best?: boolean }
@@ -761,7 +763,7 @@ export type HardwareLayout = {
   judge_instance: string; instance_capabilities: Record<string, string[]>; min_free_ram_gb: number
 }
 export type HardwarePlan = {
-  hardware: { cards: HardwareCard[]; ram_total_gb: number; ram_free_gb: number; other_cards: string[]; smi_problem: string }
+  hardware: { cards: HardwareCard[]; ram_total_gb: number; ram_free_gb: number; other_cards: string[]; undriven_nvidia?: string[]; smi_problem: string }
   plan: {
     status: 'ok' | 'warn' | 'cannot'
     engines: { name: string; card: number; gpu: string; memory_gb: number; role: string; steps: string }[]
@@ -934,6 +936,9 @@ export type HealthInstance = {
   // What the card is doing when working: "Drawing: Build the 3D model" or "Lent to Clean up for the game".
   activity?: string | null
   busy_outside?: boolean
+  // The computer's own row ("host") only: each program's path, or null when it is not set up.
+  blender?: string | null
+  unity?: string | null
 }
 export type HealthMemory = {
   source: 'card' | 'engine'

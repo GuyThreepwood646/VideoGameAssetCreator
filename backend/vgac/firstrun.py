@@ -35,7 +35,8 @@ def blender_problem(settings: Settings) -> tuple[str, str] | None:
     """(what is wrong, what to do) when Blender is not set or not where the settings say; None when the file is there.
     Reads no version (preflight.check_blender does)."""
     exe = settings.blender_exe
-    fix = f"{WHERE}, give the path to blender.exe ({minimums.phrase('blender')}, free from blender.org)."
+    fix = (f"{WHERE}, press Find or get Blender: it looks for a copy you have, can download one for you, or takes the path "
+           f"to your blender.exe ({minimums.phrase('blender')}).")
     if not exe:
         return "Blender is not set up, so cleaning up, rigging and handing off cannot run.", fix
     if not Path(exe).is_file():
@@ -71,7 +72,7 @@ def card_problem(settings: Settings, name: str, supervisor: Any = None,
     broken = engine_problem(settings, name)
     if broken:
         return (f"{broken} The app cannot start ComfyUI for {gpu}.",
-                f"{WHERE}, correct the ComfyUI folder for {gpu}.")
+                f"{WHERE}, press Find or use my ComfyUI and choose the ComfyUI for {gpu} again, or correct its folder.")
     if inst.engine is not None or inst.start_script is not None:
         return None
     url = supervisor.current_url(name) if supervisor is not None else inst.url
@@ -79,7 +80,7 @@ def card_problem(settings: Settings, name: str, supervisor: Any = None,
         return None
     return (f"The app does not know where ComfyUI for {gpu} is, and nothing is answering at {url}, so its steps "
             "cannot run.",
-            f"{WHERE}, give the ComfyUI folder for {gpu}, or start ComfyUI yourself at {url}.")
+            f"{WHERE}, press Find or use my ComfyUI: it can install ComfyUI for you, or use one you already have.")
 
 
 def unusable_cards(settings: Settings, supervisor: Any = None, port_open: PortOpen | None = None) -> set[str]:

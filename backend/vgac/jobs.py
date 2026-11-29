@@ -480,8 +480,8 @@ def engine_lost_message(instance: str, settings: Settings | None = None) -> str:
     inst = (settings or get_settings()).instances.get(instance)
     if inst is not None and inst.engine is None and inst.start_script is None:
         return (f"The graphics engine on {gpu_name(instance, settings)} stopped answering, and the app does not know where "
-                "ComfyUI is, so it cannot start it again. Start ComfyUI yourself, or give its folder in the setup card on "
-                "the System page, then run the step again.")
+                "ComfyUI is, so it cannot start it again. Press Find or use my ComfyUI on the System page, then run "
+                "the step again.")
     return (f"The graphics engine on {gpu_name(instance, settings)} stopped twice while working on this step. Check that "
             f"it starts (the System page shows it), then run the step again.")
 

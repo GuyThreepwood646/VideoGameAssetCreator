@@ -38,6 +38,7 @@ namespace Vgac.Starter
         public string NodeDir { get { return Path.Combine(DataFolder, "tools", "node"); } }
         public string PythonDir { get { return Path.Combine(DataFolder, "python"); } }
         public string UvCache { get { return Path.Combine(DataFolder, "uv-cache"); } }
+        public string NpmCache { get { return Path.Combine(DataFolder, "npm-cache"); } }
         public string Venv { get { return Path.Combine(ProjectRoot, "backend", ".venv"); } }
         public string VenvPython { get { return Path.Combine(Venv, "Scripts", "python.exe"); } }
         public string Requirements { get { return Path.Combine(ProjectRoot, "backend", "requirements.txt"); } }
@@ -337,8 +338,7 @@ namespace Vgac.Starter
                     if (hadVenv) SafeFs.MoveDir(l.Venv, venvOld);
                     try
                     {
-                        Exec(l.UvExe, "venv \"" + l.Venv + "\" --python " + Pins.PythonVersion, l.ProjectRoot, UvEnv(), "venv",
-                            "Could not make the app's Python", "Check that this computer is online (github.com and the Python download host), then try again.");
+                        MakeVenv();
                         if (!File.Exists(l.VenvPython)) throw new StarterError("The app's new Python did not come out right.", "Try again.");
                     }
                     catch (Exception)
@@ -358,6 +358,7 @@ namespace Vgac.Starter
                     if (node == null) throw new StarterError("Node.js is not available to build the screens.", "Try again; if it keeps failing, install Node.js 22.12 or newer from nodejs.org.");
                     var env = new Dictionary<string, string>();
                     env["PATH"] = Path.GetDirectoryName(node) + ";" + Environment.GetEnvironmentVariable("PATH");
+                    env["npm_config_cache"] = l.NpmCache;        // npm's cache stays with the other big files, not in the user profile
                     Exec("cmd.exe", "/d /c npm ci --no-audit --no-fund", l.FrontendDir, env, "screens-install",
                         "Could not fetch the screens' packages", "Check that this computer is online (registry.npmjs.org), then try again.");
                     // Built beside the current screens and swapped in with two renames, so a running app never sees a half-built folder.
@@ -369,6 +370,43 @@ namespace Vgac.Starter
                     break;
                 default: throw new StarterError("Unknown setup step: " + step);
             }
+        }
+
+        // uv links the Python it fetched under a second, shorter name. A drive that cannot hold such a link (a network or mapped folder,
+        // for one) fails there, after the download; uv has no setting that skips the link (its copy mode only covers packages).
+        void MakeVenv()
+        {
+            string logFile = StepLog("venv");
+            long before = File.Exists(logFile) ? new FileInfo(logFile).Length : 0;
+            try
+            {
+                Exec(l.UvExe, "venv \"" + l.Venv + "\" --python " + Pins.PythonVersion, l.ProjectRoot, UvEnv(), "venv",
+                    "Could not make the app's Python", "Check that this computer is online (github.com and the Python download host), then try again.");
+            }
+            catch (StarterError)
+            {
+                if (!LinkRefused(TextFrom(logFile, before))) throw;
+                throw new StarterError("Could not make the app's Python: the drive of " + l.DataFolder + " does not allow the folder links the package tool needs.",
+                    "Choose another folder for the big files, on a local drive formatted NTFS (not a network, mapped or shared folder). If the project folder is on such a drive too, move the whole folder to a local one, then start again.");
+            }
+        }
+
+        public static bool LinkRefused(string output)
+        {
+            return output.Contains("minor version link") || output.Contains("Python executable link");
+        }
+
+        static string TextFrom(string file, long offset)
+        {
+            try
+            {
+                using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    f.Seek(Math.Min(offset, f.Length), SeekOrigin.Begin);
+                    using (var r = new StreamReader(f, Encoding.UTF8)) return r.ReadToEnd();
+                }
+            }
+            catch (IOException) { return ""; }
         }
 
         void Exec(string exe, string args, string cwd, Dictionary<string, string> env, string logName, string failure, string fix)

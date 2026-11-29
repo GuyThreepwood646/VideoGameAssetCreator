@@ -143,7 +143,7 @@ def test_missing_nodes_and_models_fail_or_warn(settings):
     chroma = next(i for i in items if "Chroma image model" in i["label"])
     assert chroma["state"] == "warn" and "still works with the other choices" in chroma["detail"]
     assert ids["model.b.qwen_angles_lora"]["state"] == "fail"
-    assert "Download qwen-image-edit-2511-multiple-angles-lora.safetensors" in ids["model.b.qwen_angles_lora"]["fix"]
+    assert "the set that has qwen-image-edit-2511-multiple-angles-lora.safetensors" in ids["model.b.qwen_angles_lora"]["fix"]
     assert ids["model.b.chroma"]["state"] == "warn"
     # The loader node of SkinToken is missing, so its model cannot be checked: unknown, not a second failure.
     assert ids["model.b.skintoken"]["state"] == "unknown"

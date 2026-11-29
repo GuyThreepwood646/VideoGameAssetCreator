@@ -4,6 +4,7 @@ import { RESTART_TEXT } from './help'
 import { Link } from 'react-router'
 import GpuCards from './GpuCards'
 import SetupCheck from './SetupCheck'
+import { hostState } from './setupText'
 import YourLibrary from './YourLibrary'
 import { useEvents } from './events'
 import { desktopBridge } from './desktop'
@@ -16,17 +17,24 @@ function gb(bytes: number | null | undefined): string {
   return (bytes / GB).toFixed(1)
 }
 
-// One word for a card: off, not running, working for the app, busy with another program, or ready.
-function cardState(inst: HealthInstance): string {
+// One word for a card: off, not running, working for the app, busy with another program, or ready. The computer's own row
+// ("host") says whether Blender and Unity are set up.
+function cardState(name: string, inst: HealthInstance): string {
   if (inst.enabled === false) return 'Turned off'
   // A card with a job on it (or lent to one) is working even when its engine is slow to answer while a model loads.
   if (inst.working) return inst.activity || 'Working'
+  if (name === 'host') return hostState(inst)
   if (!inst.reachable) return 'Starts when needed'
   if (inst.busy_outside) return 'In use by another program'
   return 'Ready'
 }
 
 // The host lane (Blender and Unity) is not a graphics card: it has no card name, so name it as the computer.
+function dot(name: string, inst: HealthInstance): string {
+  const off = inst.enabled === false || !inst.reachable || (name === 'host' && !inst.blender)
+  return 'dot ' + (off ? 'off' : 'ok')
+}
+
 function instanceName(name: string, inst: HealthInstance): string {
   return inst.gpu || (name === 'host' ? 'This computer (Blender and Unity)' : `Image card ${name.toUpperCase()}`)
 }
@@ -151,11 +159,11 @@ export function HealthBadge() {
           </Link>
         )}
         {Object.entries(health.instances).map(([name, inst]) => {
-          const state = cardState(inst)
+          const state = cardState(name, inst)
           const free = inst.reachable ? cardFree(inst) : null
           return (
             <div key={name} className="health-inst" title={`${instanceMeta(inst)}${inst.error ? ' / ' + inst.error : ''}`}>
-              <span className={'dot ' + (inst.enabled === false || !inst.reachable ? 'off' : 'ok')} />
+              <span className={dot(name, inst)} />
               {instanceName(name, inst)}: {state.charAt(0).toLowerCase() + state.slice(1)}
               {free ? <span className="muted"> ({free})</span> : null}
             </div>
@@ -246,10 +254,10 @@ export default function HealthPanel() {
           <div className="instance" key={name}>
             <div className="row">
               <span className="name">
-                <span className={'dot ' + (inst.enabled === false || !inst.reachable ? 'off' : 'ok')} />
+                <span className={dot(name, inst)} />
                 {instanceName(name, inst)}
               </span>
-              <span className="meta">{cardState(inst)}</span>
+              <span className="meta">{cardState(name, inst)}</span>
             </div>
             <div className="meta">{instanceMeta(inst)}</div>
             {inst.reachable && inst.memory?.source === 'card' && inst.memory.used_gb != null && inst.memory.total_gb != null ? (

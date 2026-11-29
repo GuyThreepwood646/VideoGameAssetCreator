@@ -273,12 +273,12 @@ def check_blender(settings: Settings, runner: Callable[[Path], str] = _run_versi
     note = _blender_note(exe, runner)
     if ver is None:
         return item("blender", "tools", "Blender", "warn", (note + " " if note else "") + "Blender is there, but it did not say which version it is.",
-                    f"Open Blender once to check it starts. The app needs {minimums.phrase('blender')}; you can give a different "
-                    "blender.exe in the setup card.", HOST_BLENDER_STAGES, tech, "blender_exe")
+                    f"Open Blender once to check it starts. The app needs {minimums.phrase('blender')}; you can choose another "
+                    "copy with Find or get Blender.", HOST_BLENDER_STAGES, tech, "blender_exe")
     v = ".".join(str(x) for x in ver)
     if minimums.check("blender", v) == "old":
         return item("blender", "tools", "Blender", "fail", (note + " " if note else "") + f"Blender {v} is too old: the app needs {minimums.phrase('blender')}.",
-                    f"Install Blender {minimums.entry('blender')['min']} or newer and give the path to its blender.exe in the setup card.",
+                    f"In the setup card, press Find or get Blender to choose a copy at version {minimums.entry('blender')['min']} or newer, or let the app download one.",
                     HOST_BLENDER_STAGES, f"{tech} (version {v}; action slots need 5.0)", "blender_exe")
     return item("blender", "tools", "Blender", "ok", f"Blender {v} is ready ({minimums.phrase('blender')})." + (" " + note if note else ""), "", HOST_BLENDER_STAGES, f"{tech} (version {v})",
                 "blender_exe")
@@ -309,12 +309,12 @@ def check_unity(settings: Settings) -> list[dict[str, Any]]:
         if state == "old":
             out.append(item("unity", "tools", "Unity editor", "warn",
                             f"This Unity editor ({uv}) is older than the app needs: {minimums.phrase('unity')}, so the test import may fail.",
-                            f"Install Unity {minimums.entry('unity')['min']} or newer (Unity 6) from Unity Hub and give the path to its Unity.exe in the setup card.",
+                            f"Install Unity {minimums.entry('unity')['min']} or newer (Unity 6) from Unity Hub, then press Find or get Unity and choose it.",
                             ["export"], f"{tech} (version {uv})", "unity_exe"))
         elif state == "unknown":
             out.append(item("unity", "tools", "Unity editor", "warn",
                             f"The Unity editor is there, but its version could not be read from its folder name. The app needs {minimums.phrase('unity')}.",
-                            "If the test import fails, install a Unity 6 editor from Unity Hub and give the path to its Unity.exe in the setup card.",
+                            "If the test import fails, install a Unity 6 editor from Unity Hub, then press Find or get Unity and choose it.",
                             ["export"], tech, "unity_exe"))
         else:
             out.append(item("unity", "tools", "Unity editor", "ok", f"The Unity editor is ready for the test import ({minimums.phrase('unity')}).", "",
@@ -404,8 +404,8 @@ def check_face_landmarker() -> dict[str, Any]:
         return item("face_landmarker", "models", label, "warn",
                     "The face finder's model file is missing, so the eyes and mouth are not found properly and faces on humanoid "
                     "characters are painted the older, worse way.",
-                    "Download face_landmarker.task (3.8 MB, Apache-2.0) from the link in setup/downloads.json and put it in the "
-                    "project's runtime/models folder; the installer does this.", ["material"], tech)
+                    "It is part of the Starter set: on the System page press Get or check the models and download that set "
+                    "(files you have are skipped). A ComfyUI has to be linked first.", ["material"], tech)
     return item("face_landmarker", "models", label, "warn",
                 "The mediapipe package that reads the face finder's model is not installed, so faces on humanoid characters are "
                 "painted the older, worse way.",
@@ -436,8 +436,8 @@ def check_skintoken_blender(settings: Settings, project_dir: Path = PROJECT_DIR)
     if inst.start_script is None:
         return item("skintoken_blender", "tools", label, "warn",
                     f"The app cannot tell whether the rigging engine on the {gpu} can find Blender.",
-                    "On the System page, open Find or use my ComfyUI and press Use this one, so the app starts it with "
-                    "Blender set, or start that ComfyUI with SKINTOKEN_BLENDER_BIN pointing at blender.exe.", ["rig"],
+                    "On the System page, open Find or use my ComfyUI and press Use this one, so the app starts that "
+                    "ComfyUI itself and tells it where Blender is.", ["rig"],
                     f"instance {rigger} has no engine and no start_script; SKINTOKEN_BLENDER_BIN unknown")
     script = Path(inst.start_script)
     script = script if script.is_absolute() else project_dir / script
@@ -693,7 +693,7 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
             return [item(eng_id, "engines", eng_label, "unknown", "Not running now; it starts when needed.", "",
                          stages_here, tech)] + not_checked("the engine is not running; it starts when needed.")
         return [item(eng_id, "engines", eng_label, "unknown", "Not running now, and the app cannot start it.",
-                     f"Start ComfyUI on the {gpu} yourself (the app has no start script for it).", stages_here,
+                     "On the System page, press Find or use my ComfyUI and press Use this one, so the app can start it.", stages_here,
                      tech)] + not_checked("the engine is not running.")
     where = " (found on another port, by its card)" if url != inst.url.rstrip("/") else ""
     out.append(item(eng_id, "engines", eng_label, "ok", f"Running{where}.", "", stages_here, tech))
@@ -778,8 +778,8 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
             detail = (f"The model file is not installed on the {gpu}, so {what} cannot run." if required else
                       f"The model file is not installed on the {gpu}; {what} works with the others, but not this one.")
             out.append(item(f"model.{name}.{mid}", "models", label, state, detail,
-                            f"Download {expected} and put it in that ComfyUI's models folder (the {cls} loader's "
-                            "folder), then restart it.", [stage], mtech))
+                            f"On the System page press Get or check the models and download the set that has {expected} (files "
+                            "you have are skipped). Then restart ComfyUI.", [stage], mtech))
     # The add-ons a look's recipe loads (reference.look_addons; Retro 64's late-90s add-on): a warning, because only that
     # look's pictures need them. Step 1 on that look stops with the same plain sentence (stages/concept.py).
     if "concept" in stages_here:

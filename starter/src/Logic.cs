@@ -460,6 +460,15 @@ namespace Vgac.Starter
     public static class LauncherRules
     {
         // A setup error whose advice is to choose another folder gets the Choose button, not only Close.
+        public const string NoWebViewNote = "The app opened in your browser because Microsoft's WebView2 runtime is not installed (microsoft.com, search 'WebView2 Runtime').";
+
+        // The line under the status rows. A note about the browser stays; the rows above it already show what is down.
+        public static string HintText(string browserNote, bool allUp, bool backendUp)
+        {
+            if (browserNote != null) return browserNote;
+            return allUp ? "" : (backendUp ? "Some services are still down" : "Waiting for the app's engine");
+        }
+
         public static bool ErrorOffersChoose(StarterError e)
         {
             string fix = e == null ? null : e.Fix;
