@@ -25,13 +25,16 @@ backend\.venv\Scripts\python -m pip install -r backend\requirements.txt
 cd frontend; npm ci; cd ..
 ```
 
+`VGAC.exe` manages this same `backend\.venv`. If you have already started it, the folder exists with the packages in it
+(made without pip), so skip the first two lines.
+
 The Python install is about 1 GB and takes a few minutes. `npm ci` takes under a minute. The launcher in `desktop/` needs no install to run its tests.
 
 ## Run the tests
 
 | What | Command (from the project folder) | Time |
 |---|---|---|
-| Backend, in parallel (quicker) | `cd backend` then `.venv\Scripts\python -m pytest -q -n 3 --dist loadfile tests` | about 3,300 test functions (`def test_` count under `backend/tests`); same results as a serial run (pytest-xdist is pinned in `requirements.txt`) |
+| Backend, in parallel (quicker) | `cd backend` then `.venv\Scripts\python -m pytest -q -n 3 --dist loadfile tests` | about 3,400 test functions (`def test_` count under `backend/tests`); same results as a serial run (pytest-xdist is pinned in `requirements.txt`) |
 | Backend, serial | `cd backend` then `.venv\Scripts\python -m pytest -q tests` | the same tests, one after another |
 | Backend, one file | `.venv\Scripts\python -m pytest -q tests\test_minimums.py` | seconds |
 | Frontend: type check and build | `cd frontend` then `npm run build` | under 10 seconds (it runs the type check first, then builds) |
@@ -71,6 +74,6 @@ To see your change in the real app, `npm run dev:mock` in `frontend/` runs the s
 
 ## Where things are
 
-[ARCHITECTURE.md](ARCHITECTURE.md) is the best place to start: it shows the parts (launcher, backend, frontend, the graphics engines) and how a job flows through them, and its section 7 lists the code conventions. `backend/vgac/` is the server, `frontend/src/` the screens, `starter/` the Windows starter, `desktop/` the Electron launcher, and `setup/` the install helpers. In `docs/`, [BACKEND.md](docs/BACKEND.md) is the code map for the backend, [API.md](docs/API.md) the full API, [ADVANCED.md](docs/ADVANCED.md) the settings and running from source, [FIRST-TIME-SETUP.md](docs/FIRST-TIME-SETUP.md) the complete install checklist, and [BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) how the launcher is built.
+[ARCHITECTURE.md](ARCHITECTURE.md) is the best place to start: it shows the parts (launcher, backend, frontend, the graphics engines) and how a job flows through them, and its section 7 lists the code conventions. `backend/vgac/` is the server, `frontend/src/` the screens, `starter/` the Windows starter, `desktop/` the Electron launcher, and `setup/` the install helpers. In `docs/`, [BACKEND.md](docs/BACKEND.md) is the code map for the backend, [API.md](docs/API.md) the full API, [ADVANCED.md](docs/ADVANCED.md) the settings and running from source, [FIRST-TIME-SETUP.md](docs/FIRST-TIME-SETUP.md) the complete install checklist, and [BUILD-THE-EXE.md](docs/BUILD-THE-EXE.md) how `VGAC.exe` is built. [starter/README.md](starter/README.md) describes what the starter does.
 
 By contributing you agree that your work is released under the project's licence, the GNU General Public License version 3 or later ([LICENSE](LICENSE)).

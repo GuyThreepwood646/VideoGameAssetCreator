@@ -2,7 +2,7 @@
 
 The program you double-click after cloning. It does only what must exist before the app's own server can run, then
 starts the app and opens it in its own window. Everything else (ComfyUI, Blender, Unity, models) is done inside the
-app, on the Health page, in the setup card.
+app, on the System page, in the "Is everything ready?" box.
 
 ## What it does, in order
 

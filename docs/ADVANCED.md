@@ -18,7 +18,7 @@ Contents:
 
 ## How the app is put together
 
-The app is four services on your own PC. The desktop launcher starts the ones that are not already running and shows their state in a small status window.
+The app is four services on your own PC. The starter (`VGAC.exe`) starts one thing itself, the backend, and shows the state of all four in a small status window. The backend starts ComfyUI; once the backend is up, the starter asks it to start engine B if card B is on.
 
 | Service | Address | What it does |
 |---|---|---|
@@ -33,7 +33,7 @@ The **System** page shows each card, lets you switch one off, and picks a defaul
 
 The backend starts either ComfyUI itself, from its `engine` settings, when a step needs it and nothing answers. On quit, the launcher stops only the processes it started, and the backend stops only the ComfyUI copies it started. **Restart backend** in the launcher, for a backend the launcher started, stops the backend's whole process tree, so a ComfyUI the backend started stops too; the app starts it again when a step needs it. If the backend process ends by itself, the app does not stop those copies: they keep running and stay recorded as the app's (`engines.json` in the library folder). A ComfyUI the app did not start is never stopped by the app.
 
-**Restart from the System page.** The button "Restart the app's engine" (and `POST /api/restart`, see `docs/API.md`) asks the launcher to restart the backend, so the new backend is the launcher's own and the tray keeps working. By default the ComfyUI copies the app started keep running and the new backend takes them over; ticking "Also restart the graphics engines" stops them with the backend and the new backend starts them again. It is refused while steps are running or waiting unless you choose "Restart anyway". It needs a `VGAC.exe` built after this was added (`starteruild.cmd`); with an older one the page says so. **Replacing VGAC.exe with nobody at the screen.** (1) `POST /api/quit` with `{}` (add `"force": true` to close even with steps running or waiting; without it a busy app answers 409 and nothing happens). (2) Wait until the `VGAC.exe` process has exited; the app does not answer any more, so the process ending is the confirmation (it takes up to a minute). That also stops the backend and the engines the app started. (3) Replace `VGAC.exe` (for example by rebuilding it with `starteruild.cmd`). (4) Start the new one with `VGAC.exe --start`; the backend comes up by itself when the only thing pending is building the screens, and the launcher waits at its Welcome page when anything else is pending (the log says so). (5) Start the engines you want with `POST /api/gpus/{instance}/start` (the app also starts one by itself when a step needs it). The launcher does not start itself again.
+**Restart from the System page.** The button "Restart the app's engine" (and `POST /api/restart`, see `docs/API.md`) asks the launcher to restart the backend, so the new backend is the launcher's own and the tray keeps working. By default the ComfyUI copies the app started keep running and the new backend takes them over; ticking "Also restart the graphics engines" stops them with the backend and the new backend starts them again. It is refused while steps are running or waiting unless you choose "Restart anyway". It needs a `VGAC.exe` built after this was added (`starter\build.cmd`); with an older one the page says so. **Replacing VGAC.exe with nobody at the screen.** (1) `POST /api/quit` with `{}` (add `"force": true` to close even with steps running or waiting; without it a busy app answers 409 and nothing happens). (2) Wait until the `VGAC.exe` process has exited; the app does not answer any more, so the process ending is the confirmation (it takes up to a minute). That also stops the backend and the engines the app started. (3) Replace `VGAC.exe` (for example by rebuilding it with `starter\build.cmd`). (4) Start the new one with `VGAC.exe --start`; the backend comes up by itself when the only thing pending is building the screens, and the launcher waits at its Welcome page when anything else is pending (the log says so). (5) Start the engines you want with `POST /api/gpus/{instance}/start` (the app also starts one by itself when a step needs it). The launcher does not start itself again.
 
 The launcher reads the request from `local/restart-request.json`, ignores one that is over a minute old or was there before it started, and acts on each request once.
 
@@ -51,28 +51,33 @@ values out of the older tracked files. The previous copy is kept as `machine.jso
 ```json
 {
   "schema": 1,
-  "backend": { "blender_exe": "D:/Tools/blender/blender.exe", "instances": { "b": { "engine": { "comfy_dir": "D:/ComfyUI", "cuda_device": 0 } } } },
-  "desktop": { "comfyB": { "startScript": "runtime/start-comfy-b.ps1" } }
+  "backend": { "blender_exe": "D:/Tools/blender/blender.exe", "instances": { "b": { "engine": { "comfy_dir": "D:/ComfyUI", "cuda_device": 0 } } } }
 }
 ```
 
-`backend` has the same keys as `backend/config.yaml`; `desktop` the same shape as `desktop/config.json`.
+`backend` has the same keys as `backend/config.yaml`. The setup box in the app writes this file for you. `VGAC.exe` also
+reads `desktop.comfyA.url` and `desktop.comfyB.url`, if you moved an engine to another address.
 
 ### `backend/config.yaml` keys
 
 | Key | Meaning |
 |---|---|
 | `instances.a`, `instances.b` | Each ComfyUI: `url`, `gpu` label, `role`, `discover` (find it by its card on other ports), `process_match`, and `engine`, how the backend starts it (below) |
-| `instances.<name>.engine` | `comfy_dir` (the ComfyUI install folder), `python` (relative to it; default `ComfyUI/.venv/Scripts/python.exe`), `main`, `cuda_device` (numbered as `nvidia-smi` numbers the cards), `extra_model_paths`, `user_dir`, `output_dir`, `input_dir`, `extra_args`. The backend sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `SKINTOKEN_BLENDER_BIN` (from `blender_exe`, how the rigging node finds Blender) on every engine it starts |
+| `instances.<name>.engine` | `comfy_dir` (the ComfyUI install folder), `python` (relative to it; default `ComfyUI/.venv/Scripts/python.exe`), `main`, `cuda_device` (numbered as `nvidia-smi` numbers the cards), `extra_model_paths`, `user_dir`, `output_dir`, `input_dir`, `extra_args`, `port` (default: the port in `url`), `listen` (default `127.0.0.1`), `temp_dir` (default `runtime/comfy-<name>-temp`). The backend sets `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `SKINTOKEN_BLENDER_BIN` (from `blender_exe`, how the rigging node finds Blender) on every engine it starts |
 | `instances.b.output_dir` | Engine B's output folder. SkinToken writes its rigged model there |
 | `library_path` | Where projects, assets, every version and the SQLite file `vgac.sqlite` are stored. Default `library` |
 | `blender_exe` | Blender 5.0 or newer (tested with 5.2.3) |
 | `unity_exe`, `unity_project` | The Unity Editor and the sandbox project used to build prefabs (default `unity-sandbox`) |
+| `export_path` | Where finished assets are copied. Default: `exports/` beside the library folder |
 | `comfy_input_dir` | ComfyUI's shared input folder (both engines read pictures from it) |
 | `lora_folders` | The LoRA folders you linked on the setup page. ComfyUI reads them where they are; nothing is copied |
 | `clips_libraries` | Paths to the animation packs (`ual1`, `ual2`) |
 | `min_free_ram_gb` | Hold jobs while free RAM is below this. Default 24; lower it on a PC with less than 64 GB |
 | `job_timeout_seconds` | How long one ComfyUI job may run before it fails |
+| `blender_timeout_seconds` | How long a routine Blender step may run. Default 1800 |
+| `host_cleanup_workers` | How many clean-ups run at once on this PC, 1 to 3. Default 1 |
+| `creature_clips_dir` | The creature animation clips (Mesh2Motion) |
+| `finder_python`, `finder_models` | The item finder's own Python and model cache. Default: under `local/finder` |
 | `stage_instances` | Optional. Which engine runs each step. Default `{concept: b, turnaround: b, mesh: a, prep: host, rig: b, export: host}` |
 | `material_stage_instances` | The same, for the `material` category |
 | `judge_instance` | Which engine runs the local picture judge (Gemma 3, optional) |
@@ -83,9 +88,8 @@ Relative paths are relative to the project folder. Restart the backend after edi
 
 ### `desktop/config.json`
 
-The launcher's defaults: the ports, logs, process matches and window size; `projectRoot` is `..` (the launcher also
-looks upward for the project folder). Your PC's values (card names, a start script for ComfyUI B) go in `local/machine.json` under `desktop`. Without a start script the launcher asks the backend to
-start ComfyUI B. Edit, then restart the launcher.
+Only the older Electron launcher reads this file; `VGAC.exe` does not. It holds that launcher's defaults: the ports, logs, process matches and window size; `projectRoot` is `..` (the launcher also
+looks upward for the project folder). Your PC's values (such as card names) go in `local/machine.json` under `desktop`. Edit, then restart that launcher.
 
 ---
 
@@ -95,7 +99,7 @@ The app is set up for two cards, but one card of 10 GB or more is expected to wo
 
 1. Run **one ComfyUI only**: engine B (port 8189, with its `engine` settings). Rigging prefers B; card A takes a rig only when B is off. Set `"a": null` under `instances` in `local/machine.json` to leave engine A out.
 2. On the **System** page, switch off the card you do not have. Pictures and 3D models then run on the one card, one step at a time.
-3. The setup helper's `-Settings` part detects one card and writes `stage_instances`, `material_stage_instances` and `judge_instance` all set to `b`, with no engine A start script.
+3. The app can do this for you: **Look at my graphics cards**, then **Use this plan**, on the System page. By hand, set `stage_instances`, `material_stage_instances` and `judge_instance` all set to `b`.
 4. Do not run two ComfyUIs on one card; it is likely to run out of graphics memory.
 
 ---
@@ -106,7 +110,7 @@ Data files in `backend/vgac/data/` drive these; editing them needs a backend res
 
 | File | What it holds |
 |---|---|
-| `styles.yaml` | The looks offered in **New project** (Painted, Cel shaded, Retro 64, Low-poly flat, Photoreal, Clay): picture model, prompt block, and the recipe that carries the look through the later steps |
+| `styles.yaml` | The looks offered in **New project** (Painted fantasy, Clean cartoon, Retro 64, Low-poly flat, Realistic, Clay toy): picture model, prompt block, and the recipe that carries the look through the later steps |
 | `models.yaml` | Every model file the app knows, with its exact file name, engine, licence line and whether it is required |
 | `addons.yaml` | LoRA add-ons (the clay, low-poly and stylised 3D finishes, and the ones the side views need) |
 | `platforms.yaml` | Triangle and texture budgets per platform (Phone, PC and console, and so on) |
@@ -117,7 +121,7 @@ Data files in `backend/vgac/data/` drive these; editing them needs a backend res
 
 A project's **style lock** (its look) fixes the picture model, prompt block, palette and add-ons for every asset in it. Under **Advanced** in the New asset form you can override the model for one asset.
 
-Picture models available: Z-Image Turbo (default, fast painted), Z-Image Base, FLUX.2 Klein 4B, Anima Turbo, Chroma1-HD. Licences differ; see [FIRST-TIME-SETUP.md](FIRST-TIME-SETUP.md#5-comfyui-its-node-packs-and-the-models-by-hand).
+Picture models available: Z-Image Turbo (default, fast painted), Z-Image Base, FLUX.2 Klein 4B, Anima Turbo, Chroma1-HD. Licences differ; see [FIRST-TIME-SETUP.md](FIRST-TIME-SETUP.md#model-files).
 
 ---
 
@@ -165,28 +169,16 @@ The files copied into your Unity project (the importer, the spring-bone script a
 
 ## Running from source
 
-### First-time setup by hand
+### Setting up
 
-The setup helper does these, but by hand it is:
-
-Backend (from `backend/`):
-
-```bash
-python -m venv .venv
-```
-
-```bash
-.venv\Scripts\python -m pip install -r requirements.txt
-```
+`VGAC.exe` makes `backend/.venv` (the app's private Python and packages) and builds the screens, so after one start the
+backend can be run from source. To set up with scripts instead, see
+[Advanced or manual setup](FIRST-TIME-SETUP.md#advanced-or-manual-setup); to work on the code, see
+[CONTRIBUTING.md](../CONTRIBUTING.md). Both use that same `backend/.venv`. The frontend dev server needs your own
+Node.js 22.12 or newer and `npm ci` in `frontend/`. For the sample 3D file that mock mode shows, run from `backend/`:
 
 ```bash
 .venv\Scripts\python scripts\make_sample_glb.py
-```
-
-Frontend and launcher (from `frontend/`, then `desktop/`):
-
-```bash
-npm install
 ```
 
 ### Run each part yourself
@@ -205,7 +197,8 @@ npm run dev
 
 Then open http://localhost:5173. For a single-origin build, run `npm run build` in `frontend/`; the backend serves `frontend/dist` at http://127.0.0.1:8765/ (restart the backend after the first build).
 
-Restart a running backend with `backend/restart.ps1`, which also clears stale copies that would otherwise keep serving old code.
+When `VGAC.exe` started the app, restart from the **System** page (**Restart the app's engine**). For a backend you
+started by hand, `backend/restart.ps1` starts a fresh one; it first stops every VGAC backend process on the PC.
 
 ### Mock mode (screens only, no backend or graphics card)
 
@@ -217,9 +210,10 @@ npm run dev:mock
 
 The mock store lives in memory and resets on reload. `window.vgacMock.setSpeed(4)` makes simulated jobs run faster. See [frontend/README.md](../frontend/README.md).
 
-### The desktop launcher
+### The starter
 
-From `desktop/`: `npm run start` runs it from source, `npm run dist` builds the portable exe in `desktop/dist/`, and `make-shortcut.ps1` puts a VGAC shortcut on the desktop. Close every running VGAC window before rebuilding. Step by step: [BUILD-THE-EXE.md](BUILD-THE-EXE.md).
+Build `VGAC.exe` from `starter/` with `starter\build.cmd` (quit VGAC first). The older Electron launcher in `desktop/`
+is optional. Both are covered in [BUILD-THE-EXE.md](BUILD-THE-EXE.md).
 
 ### Tests
 
@@ -260,7 +254,8 @@ The full contract is [API.md](API.md). In short:
 |---|---|
 | `backend/` | Python 3.13 package `vgac`: FastAPI, SQLAlchemy, the ComfyUI client, the job queue, the step modules, Blender scripts and data files. Own venv in `backend/.venv` |
 | `frontend/` | Vite, React 19, TypeScript, Three.js viewer |
-| `desktop/` | The Electron launcher |
+| `VGAC.exe`, `starter/` | The Windows starter you double-click, and its source |
+| `desktop/` | The older, optional Electron launcher |
 | `setup/` | `Check-Setup.ps1`, `Setup-Extras.ps1` and `downloads.json` (links, sizes, checksums) |
 | `comfy-nodes/` | The project's own ComfyUI node pack, `vgac-nodes` |
 | `workflows/` | ComfyUI graphs per engine, generated from the graph builders |
@@ -268,4 +263,5 @@ The full contract is [API.md](API.md). In short:
 | `data/animations/` | The CC0 animation packs |
 | `library/` | Your projects, assets and versions, plus `vgac.sqlite` (not in Git) |
 | `exports/` | Finished deliverables, one folder per project and asset |
+| `local/` | This PC's settings (`machine.json`) and what the starter installed (not in Git) |
 | `runtime/` | ComfyUI start scripts, engine B's folders and logs |
