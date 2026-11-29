@@ -247,7 +247,7 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     run = points + by_shape
     sc.set_params(**{MOVING_PARAM: run or None, HOVER_PARAM: hover if on else None})
     unplaced = declared_parts.unplaced_moving(declared, points)
-    searched: list[str] = []  # parts looked for by shape and not found
+    searched: list[str] = []  # parts the app looked for by shape and did not find: left out, with a note
     done: list[str] = []
     pass_failed: str | None = None  # why the Blender pass could not run (moving_cut), when it could not
     if (run or on) and src is not None:
@@ -285,11 +285,13 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
             unplaced = [n for n in unplaced if n not in done]  # a part the shape search found needs no click
         if rep.get("ok") or (rep.get("reason") == NO_PIECE and not on):  # the search ran: finding nothing is its answer
             searched = [x["name"] for x in by_shape if x["name"] in unplaced]
+            unplaced = [n for n in unplaced if n not in searched]
         else:
             pass_failed = str(rep.get("reason") or "the Blender pass did not finish")
     elif run or on:
         pass_failed = "there is no model to cut the parts from"
-    # moving_parts (likely to show): a declared part with no points, or a point that found no piece when the pass ran.
+    # moving_parts (likely to show): a declared part with no points that is not found by shape, or a placed point that
+    # found no piece when the pass ran. A shape search that finds nothing is only a note on the check.
     # moving_cut (worth a look): the Blender pass itself failed, so the points could not be tried; a retry may fix it.
     missing = [] if pass_failed else [p["name"] for p in points if p["name"] not in done]
     checks: list[dict[str, Any]] = []

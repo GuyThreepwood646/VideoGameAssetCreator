@@ -132,6 +132,17 @@ def said_none(part_name: Any, prompt: Any) -> bool:
                                or words[max(i - 2, 0):i] in (["no", "any"], ["without", "any"])) for i, w in enumerate(words))
 
 
+def _no_wheels(part_name: Any, name: Any, prompt: Any) -> bool:
+    """True for a wheel part the app must not add by itself: the description says there are none, or the item floats
+    (HOVER_WORDS) and neither its name nor its description names a wheel ("a hover cart")."""
+    if said_none(part_name, prompt):
+        return True
+    wheel_words = NONE_WORDS[0]
+    words = set(_words(name or "")) | set(_words(prompt or ""))
+    last = _words(part_name)[-1:]
+    return bool(last) and last[0] in wheel_words and bool(words.intersection(HOVER_WORDS)) and not words.intersection(wheel_words)
+
+
 def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str]) -> list[dict[str, str]]:
     """The parts a new asset starts with when the person named none: the moving part the item's own name names (a
     gate gets a gate leaf, a chest a lid, a wheelbarrow a wheel), else the description's, else the category's fallback
@@ -140,10 +151,10 @@ def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[s
     for text in (name, prompt):
         words = set(_words(text or ""))
         for names, label, kind in ITEM_PARTS:
-            if kind in allowed and words.intersection(names) and not said_none(label, prompt):
+            if kind in allowed and words.intersection(names) and not _no_wheels(label, name, prompt):
                 return [{"name": label, "kind": kind}]
     # Rows from the category's fallback carry "from": "category": the picture is not asked to draw them (concept.py).
-    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"} for n in fallback if not said_none(n, prompt)]
+    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"} for n in fallback if not _no_wheels(n, name, prompt)]
 
 
 def default_hover(category: str | None, name: Any, prompt: Any) -> dict[str, float] | None:

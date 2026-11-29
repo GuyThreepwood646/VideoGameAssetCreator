@@ -119,13 +119,14 @@ def test_a_declared_part_with_no_points_reaches_the_pass_and_needs_no_click_when
     assert checks[0]["vars"]["moved"] == ["lid"]
 
 
-def test_a_part_the_shape_search_misses_is_asked_for_by_hand(tmp_path, monkeypatch):
+def test_a_part_the_shape_search_misses_is_left_out_with_a_note(tmp_path, monkeypatch):
     async def blender(script, args, **kwargs):
         Path(args[args.index("--report") + 1]).write_text(json.dumps({"ok": True, "parts": [], "clips": []}), encoding="utf-8")
 
     monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
     checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, [{"name": "wheels", "kind": "spin"}], blender), tmp_path / "m.glb"))
-    assert checks[0]["name"] == "moving_parts" and checks[0]["vars"]["unplaced"] == ["wheels"]
+    assert checks[0]["name"] == "moving_parts" and checks[0]["passed"] is True
+    assert checks[0]["vars"]["searched"] == ["wheels"] and checks[0]["vars"]["unplaced"] == []
 
 
 def test_a_declared_door_or_a_hinge_on_a_building_stays_unplaced_and_never_reaches_the_pass(tmp_path, monkeypatch):
@@ -152,12 +153,22 @@ def test_a_part_the_description_says_there_is_none_of_is_not_looked_for(tmp_path
     assert "wheel" in text and "has none" in text and "Nothing was cut" in text
 
 
-def test_a_search_that_finds_nothing_says_what_to_do_not_that_the_pass_failed(tmp_path, monkeypatch):
+def test_a_search_that_finds_nothing_passes_with_a_note_not_a_failed_pass(tmp_path, monkeypatch):
     async def blender(script, args, **kwargs):
         Path(args[args.index("--report") + 1]).write_text(json.dumps({"ok": False, "reason": rig.NO_PIECE, "parts": []}), encoding="utf-8")
 
     monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
     checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, [{"name": "wheel", "kind": "spin"}], blender, "vehicle"), tmp_path / "m.glb"))
-    assert [c["name"] for c in checks] == ["moving_parts"]
+    assert [(c["name"], c["passed"]) for c in checks] == [("moving_parts", True)]
     text = guidance.describe_check(checks[0])["help"]
-    assert "not found" in text and "If it has none" in text and "retry" not in text
+    assert "No piece was found" in text and "step 5" in text and "retry" not in text and "cut free" not in text
+
+
+def test_a_placed_point_that_finds_nothing_is_still_reported(tmp_path, monkeypatch):
+    async def blender(script, args, **kwargs):
+        Path(args[args.index("--report") + 1]).write_text(json.dumps({"ok": False, "reason": rig.NO_PIECE, "parts": []}), encoding="utf-8")
+
+    monkeypatch.setattr(rig, "moving_points_for", lambda sc: [{"name": "wheel", "kind": "spin", "locations": [[0, 0, 0]]}])
+    checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, [{"name": "wheel", "kind": "spin"}], blender, "vehicle"), tmp_path / "m.glb"))
+    assert [(c["name"], c["passed"]) for c in checks] == [("moving_parts", False)]
+    assert "No piece was found at the points of: wheel" in guidance.describe_check(checks[0])["help"]

@@ -83,3 +83,10 @@ def test_said_none_needs_the_no_right_before_the_part():
     assert dp.said_none("wheels", "a truck with no wheels")
     assert not dp.said_none("wheel", "a cart with no handle, wheels at the back")
     assert not dp.said_none("door", "a truck with no wheels")
+
+
+def test_a_floating_vehicle_gets_wheels_only_when_the_text_names_them():
+    assert dp.item_defaults("vehicle", "Hover cart", "A hovering market cart", ["wheels"]) == []
+    assert dp.item_defaults("vehicle", "Delivery drone", "A small drone", ["wheels"]) == []
+    assert dp.item_defaults("vehicle", "Hover cart", "A hover cart with a spare wheel", ["wheels"]) == [{"name": "wheel", "kind": "spin"}]
+    assert dp.item_defaults("vehicle", "Old van", "A van", ["wheels"])[0]["name"] == "wheels"
