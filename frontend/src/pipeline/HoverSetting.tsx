@@ -1,13 +1,59 @@
-// Hover on the rig step: four sliders, one per motion, mixed freely. The values are saved with this version's
-// parts (api.saveVersionParts); the clip is made when Make it move runs again.
+// Hover on the rig step: off until the person presses "Make it hover", which shows the controls; an object that already
+// hovers shows them from the start. The values are saved with this version's parts (api.saveVersionParts); the clip is
+// made when Make it move runs again.
 import { useEffect, useState } from 'react'
 import { api, type PlacedPart, type Version } from '../api'
 import { ErrorText } from '../components/ui'
-import { HOVER_LABEL, HOVER_MOTIONS, HOVER_OFF, type HoverValues, hoverCategory, hoverOn, hoverWords } from './hover'
+import { HOVER_OFF, HOVER_START, type HoverValues, hoverCategory, hoverOn, sameHover } from './hover'
+import { HoverControls } from './HoverControls'
+
+export function HoverCard({ open, value, dirty, busy, saved, onOpen, onChange, onSave, onTurnOff }: {
+  open: boolean
+  value: HoverValues
+  dirty: boolean
+  busy: boolean
+  saved: boolean
+  onOpen: () => void
+  onChange: (next: HoverValues) => void
+  onSave: () => void
+  onTurnOff: () => void
+}) {
+  if (!open) {
+    return (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn" style={{ minHeight: 44 }} onClick={onOpen}>
+          Make it hover
+        </button>
+        {saved && <span className="muted small">Hover is off. Run Make it move again to remove the motion.</span>}
+      </div>
+    )
+  }
+  return (
+    <section className="card" aria-label="How it hovers">
+      <h3>How it hovers</h3>
+      <p className="muted small">
+        A loop for something that floats. X is side to side, Y is up and down, Z is forward and back (the directions Unity uses). Run Make it move again after you save to see the change.
+      </p>
+      <HoverControls value={value} onChange={onChange} />
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn" style={{ minHeight: 44 }} disabled={!dirty || busy} onClick={onSave}>
+          Save how it hovers
+        </button>
+        <button type="button" className="btn" style={{ minHeight: 44 }} disabled={busy} onClick={onTurnOff}>
+          Turn hover off
+        </button>
+        {saved && !dirty && (
+          <span className="muted small">{hoverOn(value) ? 'Saved. Run Make it move again to apply it.' : 'Saved. No hover: the motion is removed when Make it move runs again.'}</span>
+        )}
+      </div>
+    </section>
+  )
+}
 
 export function HoverSetting({ version }: { version: Version }) {
   const [loaded, setLoaded] = useState<{ category: string; placed: PlacedPart[]; hover: HoverValues } | null>(null)
   const [value, setValue] = useState<HoverValues>(HOVER_OFF)
+  const [open, setOpen] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
@@ -21,6 +67,7 @@ export function HoverSetting({ version }: { version: Version }) {
         const hover = { ...HOVER_OFF, ...(d.hover ?? {}) }
         setLoaded({ category: d.category, placed: d.placed, hover })
         setValue(hover)
+        setOpen(hoverOn(hover))
       })
       .catch((e) => live && setError(e))
     return () => {
@@ -29,57 +76,55 @@ export function HoverSetting({ version }: { version: Version }) {
   }, [version.id])
 
   if (!loaded || !hoverCategory(loaded.category)) return null
-  const dirty = HOVER_MOTIONS.some((m) => value[m] !== loaded.hover[m])
 
-  const save = async () => {
+  const save = async (next: HoverValues): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
-      const d = await api.saveVersionParts(version.id, loaded.placed, value)
+      const d = await api.saveVersionParts(version.id, loaded.placed, next)
       setLoaded({ category: d.category, placed: d.placed, hover: { ...HOVER_OFF, ...(d.hover ?? {}) } })
       setSaved(true)
+      return true
     } catch (e) {
       setError(e)
+      return false
     } finally {
       setBusy(false)
     }
   }
 
+  // Off collapses the controls. A hover that was saved is saved as off first, so it stays off.
+  const turnOff = async () => {
+    if (hoverOn(loaded.hover)) {
+      if (!(await save(HOVER_OFF))) return
+    } else {
+      setSaved(false)
+    }
+    setValue(HOVER_OFF)
+    setOpen(false)
+  }
+
   return (
-    <section className="card" aria-label="How it hovers">
-      <h3>How it hovers</h3>
-      <p className="muted small">
-        A loop for something that floats. Mix the four sliders as you like; all at none means no hover. Run Make it move again after you save to see the change.
-      </p>
-      {HOVER_MOTIONS.map((m) => (
-        <label key={m} className="col" style={{ gap: 4, marginBottom: 8 }}>
-          <span>
-            <strong>{HOVER_LABEL[m].name}</strong> <span className="muted small">{HOVER_LABEL[m].does}</span>: {hoverWords(value[m])}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={value[m]}
-            onChange={(e) => {
-              setValue({ ...value, [m]: Number(e.target.value) })
-              setSaved(false)
-            }}
-            style={{ width: '100%', minHeight: 44, touchAction: 'pan-x' }}
-            aria-label={`${HOVER_LABEL[m].name}, from none to a lot`}
-          />
-        </label>
-      ))}
-      <div className="row" style={{ gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
-        <button type="button" className="btn" disabled={!dirty || busy} onClick={() => void save()}>
-          Save how it hovers
-        </button>
-        {saved && !dirty && (
-          <span className="muted small">{hoverOn(value) ? 'Saved. Run Make it move again to apply it.' : 'Saved. No hover: the clip is removed when Make it move runs again.'}</span>
-        )}
-      </div>
+    <>
+      <HoverCard
+        open={open}
+        value={value}
+        dirty={!sameHover(value, loaded.hover)}
+        busy={busy}
+        saved={saved}
+        onOpen={() => {
+          setValue(HOVER_START)
+          setSaved(false)
+          setOpen(true)
+        }}
+        onChange={(next) => {
+          setValue(next)
+          setSaved(false)
+        }}
+        onSave={() => void save(value)}
+        onTurnOff={() => void turnOff()}
+      />
       <ErrorText error={error} />
-    </section>
+    </>
   )
 }

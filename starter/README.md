@@ -121,7 +121,7 @@ and it inherits only its log handles, nothing else this program has open.
   If VGAC.exe will not start after an update, delete it and rename VGAC.old.exe to VGAC.exe.
 - The folder for the big files is VGAC's only when it carries one marker file (`.vgac-data.json`) whose random id is also in
   `local/machine.json` (`starter.dataFolderId`). VGAC claims a folder that is new or empty, before any setup step puts anything in it.
-  Inside a claimed folder the fixed names (tools\uv, tools\node, python, uv-cache, downloads, webview2, comfyui, and their .old and
+  Inside a claimed folder the fixed names (tools\uv, tools\node, python, uv-cache, npm-cache, downloads, webview2, comfyui, and their .old and
   .new leftovers) are VGAC's, and removed or moved whole; anything else in the folder is left for you and named in the summary. A
   missing or damaged marker, or another id, means "not ours": nothing is deleted or moved. There are no paths in the marker or the id, so
   moving the project folder, renaming the data folder (edit the setting) or changing a drive letter keeps it ours. An install made by

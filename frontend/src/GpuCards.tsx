@@ -7,6 +7,7 @@ import { api, GPU_KINDS, type Gpu, type GpuCurrentJob, type GpuEngineState, type
 import { Info, Term } from './components/Info'
 import { useEvents } from './events'
 import { humanError } from './help'
+import { NO_CARD_DETAIL, NO_CARD_STATUS } from './setupText'
 
 const KIND_LABEL: Record<GpuKind, string> = { pictures: 'Pictures', model: '3D model', rigging: 'Rigging', review: 'Review' }
 const IDLE_CHOICES: { minutes: number; label: string }[] = [
@@ -44,6 +45,7 @@ export function doingText(job: GpuCurrentJob): string {
 }
 
 export function gpuStatusText(g: Gpu): string {
+  if (g.no_card) return NO_CARD_STATUS
   if (!g.enabled) {
     if (g.current_job) return 'Off, handing its work over'
     return g.queued > 0 ? `Off, ${jobs(g.queued)}` : 'Off'
@@ -155,7 +157,7 @@ export default function GpuCards() {
           onStop={() => void run(g.instance, () => api.stopGpu(g.instance))}
         />
       ))}
-      {gpus && gpus.length > 1 && (
+      {gpus && gpus.length > 1 && !gpus.every((g) => g.no_card) && (
         <div className="gpu-sharing">
           <label className="gpu-kind">
             <span>
@@ -217,6 +219,21 @@ function GpuRow({ gpu: g, busy, onChange, onStart, onStop }: RowProps) {
   const idleChoices = IDLE_CHOICES.some((c) => c.minutes === idle) ? IDLE_CHOICES : [...IDLE_CHOICES, { minutes: idle, label: `${idle} minutes` }]
   const canStartNow = !!g.can_start && g.enabled && (engine === 'stopped' || engine === 'failed')
   const canStopNow = !!g.owned && (engine === 'running' || engine === 'starting') && !g.current_job
+  // Without a card there is nothing to switch on or set.
+  if (g.no_card) {
+    return (
+      <div className="gpu-row gpu-off">
+        <div className="gpu-main">
+          <div className="gpu-name">
+            <span className="dot bad" />
+            {name}
+          </div>
+          <div className="gpu-status">{status}</div>
+          <div className="muted small">{NO_CARD_DETAIL}</div>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className={'gpu-row' + (g.enabled ? '' : ' gpu-off')}>
       <div className="gpu-main">

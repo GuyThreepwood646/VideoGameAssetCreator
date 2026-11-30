@@ -1,19 +1,22 @@
-// Hover: a whole-object loop for an object that floats. Four motions with one slider each, mixed freely:
-// bob (up and down), sway (side to side), tilt (rocking in place) and circle (a slow horizontal drift). All four at 0 is
-// no hover. The rules mirror backend/vgac/declared_parts.py (HOVER_MOTIONS, HOVER_WORDS, HOVER_START, HOVER_CATEGORIES).
+// Hover: a whole-object loop for an object that floats. One slider each for Bob X (side to side), Bob Y (up and down),
+// Bob Z (forward and back) and Tilt, mixed freely, and a "Move in a circle" tick. The axes are Unity's (Y up). Every
+// slider at 0 is no hover. The rules mirror backend/vgac/declared_parts.py (HOVER_MOTIONS, HOVER_WORDS, HOVER_START,
+// HOVER_CATEGORIES).
 
-export const HOVER_MOTIONS = ['bob', 'sway', 'tilt', 'circle'] as const
+export const HOVER_MOTIONS = ['bob_x', 'bob_y', 'bob_z', 'tilt'] as const
 export type HoverMotion = (typeof HOVER_MOTIONS)[number]
-export type HoverValues = Record<HoverMotion, number>
+export type HoverValues = Record<HoverMotion, number> & { circle: boolean }
 
-export const HOVER_OFF: HoverValues = { bob: 0, sway: 0, tilt: 0, circle: 0 }
+export const HOVER_OFF: HoverValues = { bob_x: 0, bob_y: 0, bob_z: 0, tilt: 0, circle: false }
+// What "Make it hover" starts with: a gentle bob up and down.
+export const HOVER_START: HoverValues = { ...HOVER_OFF, bob_y: 0.3 }
 
 // The slider's name and what it does, for the labels.
 export const HOVER_LABEL: Record<HoverMotion, { name: string; does: string }> = {
-  bob: { name: 'Bob', does: 'Up and down' },
-  sway: { name: 'Sway', does: 'Side to side' },
-  tilt: { name: 'Tilt', does: 'Rocks in place, and leans into the sway and circle' },
-  circle: { name: 'Circle', does: 'A slow drift in a circle, level with the ground' },
+  bob_x: { name: 'Bob X', does: 'Side to side' },
+  bob_y: { name: 'Bob Y', does: 'Up and down' },
+  bob_z: { name: 'Bob Z', does: 'Forward and back' },
+  tilt: { name: 'Tilt', does: 'Rocks in place, and leans the way it is travelling' },
 }
 
 export const HOVER_CATEGORIES = ['prop_rigid', 'prop_articulated', 'vehicle', 'environment'] as const
@@ -24,16 +27,25 @@ export function hoverCategory(category: string | null | undefined): boolean {
   return (HOVER_CATEGORIES as readonly string[]).includes(category ?? '')
 }
 
-// The values a new asset starts with when the name or description names something that floats: a gentle bob, or bob
-// plus tilt for a boat. Null when nothing names it (the rules match backend default_hover).
+// The values a new asset starts with when the name or description names something that floats: a gentle bob up and
+// down, with tilt too for a boat. Null when nothing names it (the rules match backend default_hover).
 export function hoverDefault(name: string, prompt: string): HoverValues | null {
   const text = `${name} ${prompt}`
   if (!HOVER_WORD.test(text)) return null
-  return BOAT_WORD.test(text) ? { ...HOVER_OFF, bob: 0.3, tilt: 0.3 } : { ...HOVER_OFF, bob: 0.3 }
+  return BOAT_WORD.test(text) ? { ...HOVER_START, tilt: 0.3 } : { ...HOVER_START }
 }
 
 export function hoverOn(v: HoverValues | null | undefined): boolean {
   return !!v && HOVER_MOTIONS.some((m) => v[m] > 0)
+}
+
+// A circle is Bob X and Bob Z taking turns, so it needs both above none.
+export function canCircle(v: HoverValues): boolean {
+  return v.bob_x > 0 && v.bob_z > 0
+}
+
+export function sameHover(a: HoverValues, b: HoverValues): boolean {
+  return a.circle === b.circle && HOVER_MOTIONS.every((m) => a[m] === b[m])
 }
 
 // The slider's words: none at the left end, a lot at the right.

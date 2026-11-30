@@ -16,6 +16,8 @@ public class FakeHost : IHost
     public long Free = 100L << 30;
     public int ExitCode;
     public bool FailPip;
+    public string FailOutput;                 // what a failing program prints, added to the step's log as the real host does
+    public string NpmCacheSeen;
     public static byte[] Mz() { return new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00 }; }
     // The Python folder as a real uv 0.8.2 leaves it (listed by running "uv venv --managed-python" with UV_PYTHON_INSTALL_DIR set):
     // .temp (a folder), .lock, .gitignore, and cpython-<version>-windows-x86_64-none holding python.exe. Returns the cpython folder.
@@ -65,6 +67,8 @@ public class FakeHost : IHost
         // What the real uv leaves behind: its own Python folder (a cpython-... folder holding python.exe), its cache (with the tag file every uv
         // cache carries) and, for "venv", a venv whose pyvenv.cfg points at that Python. Made the moment the step runs, as the real tool does.
         string pyDir = null, cacheDir = null;
+        if (env != null && env.ContainsKey("npm_config_cache")) NpmCacheSeen = env["npm_config_cache"];
+        if (ExitCode != 0 && FailOutput != null) { File.AppendAllText(logFile, FailOutput); return ExitCode; }
         if (env != null && env.ContainsKey("UV_PYTHON_INSTALL_DIR")) pyDir = env["UV_PYTHON_INSTALL_DIR"];
         if (env != null && env.ContainsKey("UV_CACHE_DIR")) cacheDir = env["UV_CACHE_DIR"];
         if (FailPip && args.StartsWith("pip install")) { if (cacheDir != null) MakeUvCache(cacheDir); File.WriteAllText(logFile, "pip failed"); return 1; }
@@ -158,6 +162,9 @@ public static partial class T
             RunsInOrderAndWritesRecords();
             ChecksumFailureStopsAndRecordsNothing();
             CommandFailureIsPlain();
+            ALinkRefusalIsNotCalledOffline();
+            NpmCacheStaysInTheDataFolder();
+            TheBrowserNoteStays();
             NotEnoughSpaceIsRefused();
             OwnNodeIsUsedWhenNewEnough();
             MachineFileKeepsOtherSectionsAndBackup();
@@ -298,6 +305,60 @@ public static partial class T
         catch (StarterError e) { got = e; }
         Check(got != null && got.Message.Contains("Could not make the app's Python") && got.Fix != null && got.Fix.Contains("online"), "failed venv step says what and what to do");
         Check(!File.Exists(l.StatePath), "no stamp after a failed step");
+    }
+
+    static StarterError VenvFailure(string output, string alreadyLogged)
+    {
+        string root = NewProject();
+        var h = new FakeHost { ExitCode = 2, FailOutput = output };
+        var m = MachineFile.Load(root);
+        var l = Layout.From(root, m);
+        DataFolders.Stamp(l.DataFolder, m);
+        m = MachineFile.Load(root); l = Layout.From(root, m);
+        Directory.CreateDirectory(Path.GetDirectoryName(l.UvExe));
+        File.WriteAllText(l.UvExe, "uv");
+        if (alreadyLogged != null)
+        {
+            Directory.CreateDirectory(Path.Combine(root, "runtime", "logs"));
+            File.WriteAllText(Path.Combine(root, "runtime", "logs", "setup-venv.log"), alreadyLogged);
+        }
+        try { new SetupRunner(l, h, m, Ledger.Load(root), new SetupLog(root)).Run(PlanOf(l, h), new Progress()); }
+        catch (StarterError e) { return e; }
+        return null;
+    }
+
+    static void ALinkRefusalIsNotCalledOffline()
+    {
+        string refused = "Downloaded cpython-3.13\r\nerror: Failed to create Python minor version link directory\r\n  cause: Access is denied. (os error 5)\r\n";
+        StarterError got = VenvFailure(refused, null);
+        Check(got != null && got.Message.Contains("does not allow the folder links") && !got.Fix.Contains("online") && got.Fix.Contains("NTFS"), "a refused folder link gives the real reason and fix");
+        Check(LauncherRules.ErrorOffersChoose(got), "and offers another folder");
+        got = VenvFailure("error: Failed to download cpython: connection reset\r\n", refused);
+        Check(got != null && got.Fix.Contains("online"), "an earlier run's link failure in the log does not explain a network failure now");
+    }
+
+    static void NpmCacheStaysInTheDataFolder()
+    {
+        string root = NewProject();
+        var h = new FakeHost();
+        MachineFile m; Ledger led;
+        RunAll(root, h, out m, out led);
+        var l = Layout.From(root, MachineFile.Load(root));
+        Eq(h.NpmCacheSeen, l.NpmCache, "npm's cache goes into the folder for the big files");
+        Check(DataFolders.IsFixedName("npm-cache") && MoveRules.IsKnownName("npm-cache"), "npm's cache is one of VGAC's own folders (moved and removed with the others)");
+        string data = Path.Combine(NewProject(), "chosen");
+        Directory.CreateDirectory(Path.Combine(data, "npm-cache", "_cacache"));
+        Check(DataFolders.Check(data, m, root).Adoptable, "a folder holding npm's cache can be adopted");
+        File.WriteAllText(Path.Combine(data, "npm-cache", "mine.txt"), "x");
+        Check(!DataFolders.Check(data, m, root).Adoptable, "not when it holds something npm does not make");
+    }
+
+    static void TheBrowserNoteStays()
+    {
+        Eq(LauncherRules.HintText(LauncherRules.NoWebViewNote, false, true), LauncherRules.NoWebViewNote, "the browser note stays while services are down");
+        Eq(LauncherRules.HintText(LauncherRules.NoWebViewNote, true, true), LauncherRules.NoWebViewNote, "and when all are up");
+        Eq(LauncherRules.HintText(null, false, true), "Some services are still down", "without it the ordinary hint shows");
+        Eq(LauncherRules.HintText(null, true, true), "", "nothing when all is up");
     }
 
     static void NotEnoughSpaceIsRefused()

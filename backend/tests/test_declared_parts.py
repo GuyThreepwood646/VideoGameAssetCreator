@@ -135,6 +135,25 @@ def test_a_rig_made_again_shows_the_points_it_was_made_from_until_it_has_its_own
     assert client.get(f"/api/versions/{ids['rig']}/parts").json()["parts"][0]["location"] == [0.0, 0.85, 0.12]
 
 
+def test_a_version_shows_the_assets_hover_until_it_saves_its_own(api):
+    from vgac.db import Asset, session_factory
+
+    client, ids = api
+    url = f"/api/versions/{ids['rig']}/parts"
+    assert client.get(url).json()["hover"] is None
+    with session_factory()() as db:
+        db.get(Asset, ids["asset"]).hover = {"bob_y": 0.3}  # as a floating description stores it
+        db.commit()
+    full = {"bob_x": 0.0, "bob_y": 0.3, "bob_z": 0.0, "tilt": 0.0, "circle": False}
+    assert client.get(url).json()["hover"] == full
+    off = dict(full, bob_y=0.0)
+    r = client.put(url, json={"parts": [], "hover": off})
+    assert r.status_code == 200, r.text
+    assert client.get(url).json()["hover"] == off  # saved as off, so the asset's setting does not come back
+    on = dict(off, bob_x=0.5, bob_z=0.5, circle=True)
+    assert client.put(url, json={"parts": [], "hover": on}).json()["hover"] == on
+
+
 def test_put_refuses_a_non_rig_version_an_unknown_part_and_a_bad_point(api):
     client, ids = api
     r = client.put(f"/api/versions/{ids['mesh']}/parts", json={"parts": []})

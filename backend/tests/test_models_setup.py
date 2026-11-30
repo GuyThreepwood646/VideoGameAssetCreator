@@ -350,3 +350,19 @@ def test_old_z_image_files_in_a_models_folder_are_ignored_not_reported_as_wrong(
     items, _ = states(models)
     assert items["model:zturbo"]["state"] == "missing" and items["model:zbase"]["state"] == "missing"
     assert not [i for i in items.values() if i["state"] == "differs"]
+
+
+def test_without_a_linked_comfyui_the_sizes_are_the_real_ones(world, monkeypatch):
+    monkeypatch.setattr(downloader, "models_root", lambda: None)
+    sets = {s["id"]: s for s in models_setup.set_status(None)["sets"]}
+    s1 = sets["s1"]
+    assert s1["total"] == s1["remaining"] == len(A + B + C + D) and sets["s2"]["total"] == len(GEM)
+    assert s1["need"] == int(s1["remaining"] * 1.1) + models_setup.WORKING_SPACE
+    assert s1["free"] is None and s1["complete"] is False
+    assert all(i["path"] == "" and i["can_choose"] is False for i in s1["items"])  # there is no folder to name or choose into
+
+
+def test_the_shipped_starter_set_is_sized_without_a_comfyui(monkeypatch):
+    monkeypatch.setattr(downloader, "models_root", lambda: None)
+    starter = next(s for s in models_setup.set_status(None)["sets"] if s["id"] == "starter")
+    assert 70e9 < starter["total"] < 73e9 and starter["need"] > starter["total"]

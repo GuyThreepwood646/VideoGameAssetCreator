@@ -669,7 +669,10 @@ def main():  # pragma: no cover - runs inside Blender
             owner[m] = len(pieces)
             pieces.append({"part": part, "n": n, "mask": m, "info": inf})
     report["size_m"] = round(size, 4)
-    if not pieces:
+    # the Hover settings as JSON (hover_settings); every slider at 0, or none given, is no hover.
+    hover = hover_settings(json.loads(_common.opt("--hover", "{}") or "{}"))
+    hover_any = any(hover[m] > 0 for m in HOVER_MOTIONS)
+    if not pieces and not hover_any:  # a hover moves the whole object, with or without a part
         report["reason"] = "no piece found at the points"
         return _write(report, report_path)
     rest_co = co.copy()
@@ -715,7 +718,8 @@ def main():  # pragma: no cover - runs inside Blender
     for pc in pieces:
         if "obj" in pc:
             pc["ring"] = _cap(pc["obj"])
-    _cap(body)
+    if pieces:  # nothing was cut: leave the model as it came
+        _cap(body)
     body_pts = np.array([v.co[:] for v in body.data.vertices], dtype=float)
     centre_body = body_pts.mean(axis=0)
     bvh = BVHTree.FromObject(body, bpy.context.evaluated_depsgraph_get())
@@ -729,9 +733,6 @@ def main():  # pragma: no cover - runs inside Blender
         return n_in / max(len(pts), 1)
 
     clip_rows = {}
-    # the four Hover sliders as JSON, {"bob", "sway", "tilt", "circle"} each 0 to 1; all 0 or absent = no hover.
-    hover = {m: max(0.0, min(1.0, float(x))) for m, x in json.loads(_common.opt("--hover", "{}") or "{}").items()}
-    hover_any = any(x > 0 for x in hover.values())
     movers = []
     for pc in pieces:
         if "obj" not in pc:
@@ -1055,55 +1056,71 @@ def _clips(mov, kind, sign, amount, open_at_rest, part):  # pragma: no cover
     return rows
 
 
-# Hover. The loop is LOOP_FRAMES long; each motion's period is that length over a whole number (MOTION_DIVISOR),
-# so every motion, and any mix of them, repeats exactly at the end of the loop.
+# Hover. The loop is LOOP_FRAMES long; each motion's period is that length over a whole number, so every motion, and
+# any mix of them, repeats exactly at the end of the loop. The names are in the exported file's axes (y up, as in
+# Unity): bob_x side to side, bob_y up and down, bob_z forward and back. In Blender, which is z up, they are the x, z
+# and y locations.
 LOOP_FRAMES = 60  # two seconds at FPS
 HOVER_STEP = 2  # keys every 2 frames: smooth enough for the faster periods, linear between keys
-MOTION_DIVISOR = {"bob": 2, "sway": 2, "tilt": 2, "circle": 1}  # periods: half a loop for bob, sway and tilt, one loop for circle
-BOB_RISE = 0.05  # up and down at full slider, as a share of the asset's size
-SWAY_SHIFT = 0.05  # side to side at full slider, as a share of the asset's size
-CIRCLE_RADIUS = 0.04  # the circle at full slider, as a share of the asset's size
+HOVER_MOTIONS = ("bob_x", "bob_y", "bob_z", "tilt")  # each 0 to 1; "circle" (true or false) is stored beside them
+BOB_REACH = 0.05  # each bob at full slider, as a share of the asset's size
 TILT_DEG = 5.0  # rocking in place at full slider, degrees of roll (pitch gets half)
-LEAN_DEG = 5.0  # the lean into sway or circle motion at full tilt slider, degrees
+LEAN_DEG = 5.0  # the lean into level motion at full tilt slider, degrees
 
 
-def hover_period(motion):
-    """The motion's period in frames: the loop length over its whole number."""
-    return LOOP_FRAMES // MOTION_DIVISOR[motion]
+def hover_settings(values):
+    """the four sliders clamped to 0..1 (missing ones 0) and the circle tick."""
+    out = {m: max(0.0, min(1.0, float(values.get(m, 0.0)))) for m in HOVER_MOTIONS}
+    out["circle"] = bool(values.get("circle", False))
+    return out
+
+
+def hover_circles(values):
+    """True when the object goes round: the tick is on and both level bobs have a value."""
+    return bool(values.get("circle")) and values.get("bob_x", 0.0) > 0 and values.get("bob_z", 0.0) > 0
+
+
+def hover_period(motion, circle=False):
+    """The motion's period in frames: half the loop, except the two level bobs of a circle, which take the whole loop
+    (a slow circle)."""
+    return LOOP_FRAMES if circle and motion in ("bob_x", "bob_z") else LOOP_FRAMES // 2
 
 
 def hover_keys(values, size):
-    """the hover's keys as (frame, (x, y, z) location, (roll, pitch) rotation) in Blender units, one per HOVER_STEP
-    frames from 0 to LOOP_FRAMES. values: {bob, sway, tilt, circle}, each 0 to 1. Every motion starts at the rest pose
-    (frame 0), and the last key is the first pose again, so the clip loops without a jump. Tilt also leans the object
-    into the motion while sway or circle moves it (the lean follows the direction of travel)."""
-    v = {m: max(0.0, min(1.0, float(values.get(m, 0.0)))) for m in MOTION_DIVISOR}
-    rise = v["bob"] * BOB_RISE * size
-    shift = v["sway"] * SWAY_SHIFT * size
-    radius = v["circle"] * CIRCLE_RADIUS * size
+    """the hover's keys as (frame, (x, y, z) location, (x, y) rotation) in Blender units, one per HOVER_STEP frames from
+    0 to LOOP_FRAMES. values: {bob_x, bob_y, bob_z, tilt} each 0 to 1, and circle. Every motion starts at the rest place
+    (frame 0), and the last key is the first pose again, so the clip loops without a jump. In a circle bob_x runs a
+    quarter turn ahead of bob_z (an oval when they differ). Tilt rocks in place and also leans the object the way it
+    is travelling on the level."""
+    v = hover_settings(values)
+    circle = hover_circles(v)
+    side, rise, depth = (v[m] * BOB_REACH * size for m in ("bob_x", "bob_y", "bob_z"))
     rock = np.radians(v["tilt"] * TILT_DEG)
     lean = np.radians(v["tilt"] * LEAN_DEG)
     keys = []
     for frame in range(0, LOOP_FRAMES + 1, HOVER_STEP):
-        ph = {m: 2.0 * np.pi * frame / hover_period(m) for m in MOTION_DIVISOR}
-        x = shift * np.sin(ph["sway"]) + radius * (np.cos(ph["circle"]) - 1.0)
-        y = radius * np.sin(ph["circle"])
-        z = rise * 0.5 * (1.0 - np.cos(ph["bob"]))  # rises from rest and comes back down: never below rest
-        roll = rock * np.sin(ph["tilt"])
-        pitch = 0.5 * rock * np.sin(ph["tilt"])  # the rock starts level: roll and pitch both zero at frame 0
-        # The lean: pitch follows the sway velocity (cos), and roll and pitch follow the circle's tangent (-sin, cos).
-        if v["sway"] > 0:
-            pitch += lean * np.cos(ph["sway"])
-        if v["circle"] > 0:
-            pitch += lean * -np.sin(ph["circle"])
-            roll += -lean * np.cos(ph["circle"])
-        keys.append((frame, (float(x), float(y), float(z)), (float(roll), float(pitch))))
+        ph = {m: 2.0 * np.pi * frame / hover_period(m, circle) for m in HOVER_MOTIONS}
+        # x and its direction of travel: a swing about the rest place, or the circle's half that starts at rest
+        x = side * ((np.cos(ph["bob_x"]) - 1.0) if circle else np.sin(ph["bob_x"]))
+        x_way = -np.sin(ph["bob_x"]) if circle else np.cos(ph["bob_x"])
+        y = depth * np.sin(ph["bob_z"])
+        y_way = np.cos(ph["bob_z"])
+        z = rise * 0.5 * (1.0 - np.cos(ph["bob_y"]))  # rises from rest and comes back down: never below rest
+        rot_x = rock * np.sin(ph["tilt"])
+        rot_y = 0.5 * rock * np.sin(ph["tilt"])  # the rock starts level: both zero at frame 0
+        if v["bob_x"] > 0:
+            rot_y += lean * x_way
+        if v["bob_z"] > 0:
+            rot_x += -lean * y_way
+        keys.append((frame, (float(x), float(y), float(z)), (float(rot_x), float(rot_y))))
     return keys
 
 
 def hover_clip_lengths(values):
     """the clip's length in frames and each motion's period (for the loop test and the report)."""
-    return {"frames": LOOP_FRAMES, "periods": {m: hover_period(m) for m in MOTION_DIVISOR if values.get(m, 0.0) > 0}}
+    v = hover_settings(values)
+    circle = hover_circles(v)
+    return {"frames": LOOP_FRAMES, "periods": {m: hover_period(m, circle) for m in HOVER_MOTIONS if v[m] > 0}}
 
 
 def _hover_clip(root, values, size):  # pragma: no cover

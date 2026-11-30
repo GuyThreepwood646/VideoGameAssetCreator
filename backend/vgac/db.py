@@ -125,8 +125,8 @@ class Asset(Base):
     # "Make it move" (the rig step, pipeline.skipped_stages): False skips it, so autopilot and export go from Clean up to
     # Hand off. Set at setup from the category (off for a solid object or a building); existing assets are on.
     make_it_move: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    # Hover: the slider from the setup form, 0 to 1 (None = off). The rig step's own slider (the version's
-    # parts file) wins once it is set there; this value is what a first rig starts with.
+    # Hover: the settings from the setup form (declared_parts.HOVER_OFF), NULL = off. The rig step's own settings (the
+    # version's parts file) win over these.
     hover_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the character is made of, the person's own answer from the two tick boxes on step 1 (never a rewrite of the
     # description): wears_armour = "wears metal armour", body_is_metal = "its body is metal (a robot, a statue)". None = never
@@ -179,12 +179,12 @@ class Asset(Base):
         self.equipment_json = _dumps(value) if value is not None else None
 
     @property
-    def hover(self) -> dict[str, float] | None:
-        """The Hover values from setup (declared_parts.HOVER_MOTIONS: bob, sway, tilt, circle), None when off."""
+    def hover(self) -> dict[str, float | bool] | None:
+        """The Hover settings from setup (declared_parts.HOVER_OFF: bob_x, bob_y, bob_z, tilt, circle), None when off."""
         return _loads(self.hover_json, None) if self.hover_json else None
 
     @hover.setter
-    def hover(self, value: dict[str, float] | None) -> None:
+    def hover(self, value: dict[str, float | bool] | None) -> None:
         self.hover_json = _dumps(value) if value is not None else None
 
     @property

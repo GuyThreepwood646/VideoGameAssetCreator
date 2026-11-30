@@ -62,8 +62,8 @@ Open **System** in the top bar. Work in this order.
 | Order | What | In the box | What happens | Size |
 |-------|------|------------|--------------|------|
 | 1 | Blender 5.0 or newer (tested with 5.2.3) | **Find or get Blender** or **Look at my Blender** | Uses a copy you have; if there is none, downloads 5.2.3 portable into the project | about 400 MB |
-| 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.34.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
-| 3 | Restart | **Restart the app's engine** | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
+| 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.34.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
+| 3 | Restart | **Restart now**, under the **Restart the app's engine** heading | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
 | 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 71 GB; about 100 GB free needed |
 | 5 | Check it works | **Make one test character** | Setup is proven when it reaches the end | |
 
@@ -76,7 +76,7 @@ Windows user setting `SKINTOKEN_BLENDER_BIN` set to your `blender.exe`.
 ### Unity (optional)
 
 Install Unity Hub and an Editor 6000.0 or newer (tested with 6000.4.3f1) yourself from unity.com/download, sign in and
-activate a licence. Then press **Find or set up Unity**. Without Unity you still get FBX and GLB files, but no ready-made
+activate a licence. Then press **Find or get Unity** (it reads **Find or set up Unity** once Unity is found). Without Unity you still get FBX and GLB files, but no ready-made
 prefab and no test import.
 
 ### Hair library (optional)
@@ -133,7 +133,7 @@ The app is set up for two NVIDIA cards: engine A (3D models) and engine B (pictu
 more is expected to work, but has not been tested.
 
 In the app, press **Look at my graphics cards** in "Is everything ready?" and then **Use this plan**: on a one-card PC it
-proposes one engine that runs every step in turn. Restart the app's engine afterwards. The app's own ComfyUI install saves
+proposes one engine that runs every step in turn. Then press **Restart now**, under the **Restart the app's engine** heading. The app's own ComfyUI install saves
 this plan by itself. Settings by hand are in [ADVANCED.md](ADVANCED.md#one-graphics-card).
 
 1. Memory: a 10 GB card ran the pictures and rigging on the author's PC; a 12 GB card ran the 3D model. The 3D build is

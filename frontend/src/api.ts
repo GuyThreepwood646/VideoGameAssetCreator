@@ -175,8 +175,8 @@ export type PlacedPart = {
   angle?: number
   distance?: number
 }
-// hover: the four Hover sliders saved on this version, null when none is set.
-export type HoverValues = { bob: number; sway: number; tilt: number; circle: number }
+// hover: the Hover settings this version runs with (its own, else the asset's), null when none is set.
+export type HoverValues = { bob_x: number; bob_y: number; bob_z: number; tilt: number; circle: boolean }
 export type VersionParts = { version_id: string; category: string; parts: PlacedPart[]; placed: PlacedPart[]; applies_to_rig: boolean; hover?: HoverValues | null }
 // The suggested worn item on a rig version (WP-69 follow-up, item_suggest.py): what the rig page reads. `state` is null
 // when nothing is to be shown; `installed` false means the finder is not set up (the page says nothing then).
@@ -287,7 +287,7 @@ export type Asset = {
   face_matters?: boolean
   // "Make it move" (the rig step): false skips it, so the clean-up leads straight to Hand off. Absent counts as on.
   make_it_move?: boolean
-  // Hover: the four sliders (bob, sway, tilt, circle), each 0 to 1; null or absent, or all 0, is off. Any on turns Make it move on.
+  // Hover: sliders bob_x, bob_y, bob_z and tilt, each 0 to 1, and circle; null or absent, or every slider 0, is off. Any on turns Make it move on.
   hover?: HoverValues | null
   // "Show on the project tile" (true unless turned off): off keeps this asset's picture off the project's cover.
   show_on_project?: boolean
@@ -642,6 +642,8 @@ export type Gpu = {
   // Something other than the app is using the card now (the driver's view of the whole card).
   busy_outside?: boolean
   queued: number
+  // No working NVIDIA card on this computer, so this card's steps cannot run.
+  no_card?: boolean
   can_run: string[]
   note: string
   allowed_kinds: GpuKind[]
@@ -721,6 +723,8 @@ export type SetupReport = {
   groups: { id: SetupGroup; label: string }[]
   checked_at: string
   first_run?: FirstRun
+  // Said first when no working NVIDIA card is found; '' or absent when one is.
+  no_card?: string
 }
 // PUT /api/setup/settings: one value checked and saved. `applies`: 'now', or 'next_start' (after the app restarts).
 export type ToolCopy = { path: string; version: string; source: string; usable: boolean; tested: boolean; reason: string; best?: boolean }
@@ -761,7 +765,7 @@ export type HardwareLayout = {
   judge_instance: string; instance_capabilities: Record<string, string[]>; min_free_ram_gb: number
 }
 export type HardwarePlan = {
-  hardware: { cards: HardwareCard[]; ram_total_gb: number; ram_free_gb: number; other_cards: string[]; smi_problem: string }
+  hardware: { cards: HardwareCard[]; ram_total_gb: number; ram_free_gb: number; other_cards: string[]; undriven_nvidia?: string[]; smi_problem: string }
   plan: {
     status: 'ok' | 'warn' | 'cannot'
     engines: { name: string; card: number; gpu: string; memory_gb: number; role: string; steps: string }[]
@@ -934,6 +938,11 @@ export type HealthInstance = {
   // What the card is doing when working: "Drawing: Build the 3D model" or "Lent to Clean up for the game".
   activity?: string | null
   busy_outside?: boolean
+  // No working NVIDIA card on this computer, so this card's steps cannot run.
+  no_card?: boolean
+  // The computer's own row ("host") only: each program's path, or null when it is not set up.
+  blender?: string | null
+  unity?: string | null
 }
 export type HealthMemory = {
   source: 'card' | 'engine'

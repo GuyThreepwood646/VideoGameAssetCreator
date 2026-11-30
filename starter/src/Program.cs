@@ -191,6 +191,7 @@ namespace Vgac.Starter
         readonly Label summary = new Label();
         readonly Panel rowsHost = new Panel();
         readonly Label hint = new Label();
+        string browserNote;      // why the app is in the browser; stays on the status view
 
         public MainForm(string projectRoot, int port, InstanceGate gate, int exitAfter, string stateOut, bool keepStatus)
         {
@@ -237,7 +238,7 @@ namespace Vgac.Starter
         {
             summary.SetBounds(16, 10, 580, 24); summary.Font = new Font(Font.FontFamily, 11f, FontStyle.Bold);
             rowsHost.SetBounds(0, 40, 620, 300); rowsHost.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            hint.SetBounds(16, 350, 580, 20); hint.ForeColor = Color.DimGray;
+            hint.SetBounds(16, 342, 590, 34); hint.ForeColor = Color.DimGray;
             var open = new Button(); open.Text = "Open app"; open.Name = "openApp"; open.SetBounds(16, 380, 120, 32);
             var logs = new Button(); logs.Text = "Open logs folder"; logs.SetBounds(146, 380, 130, 32);
             var exports = new Button(); exports.Text = "Open exports folder"; exports.SetBounds(286, 380, 140, 32);
@@ -312,7 +313,7 @@ namespace Vgac.Starter
             var be = snap.Get("backend");
             bool backendUp = be != null && be.State == "up";
             foreach (Control c in statusPanel.Controls) if (c.Name == "openApp") c.Enabled = backendUp;
-            hint.Text = snap.AllUp ? "" : (backendUp ? "Some services are still down" : "Waiting for the app's engine");
+            hint.Text = LauncherRules.HintText(browserNote, snap.AllUp, backendUp);
         }
 
         void OnState(StatusSnapshot snap)
@@ -595,7 +596,8 @@ namespace Vgac.Starter
             if (!AppWindow.RuntimeInstalled())
             {
                 log.Line("Microsoft's WebView2 runtime is not installed; using the browser");
-                hint.Text = "The app opened in your browser because Microsoft's WebView2 runtime is not installed (microsoft.com, search 'WebView2 Runtime').";
+                browserNote = LauncherRules.NoWebViewNote;
+                hint.Text = browserNote;
                 return false;
             }
             // the window's data goes in the folder for the big files only when that folder is VGAC's; otherwise in the project's own local folder

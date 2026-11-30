@@ -69,7 +69,7 @@ export function MovesPanel({ version, previewClips = null, onPlay }: { version: 
   const kept = data.rig_version === version.id
   return (
     <section className="moves-panel">
-      <HoverSetting version={version} />
+      <HoverSetting key={version.id} version={version} />
       <div className="row-between">
         <div className="field-label">
           Moves ({data.moves.length}): from the move library, your own files and made by the app

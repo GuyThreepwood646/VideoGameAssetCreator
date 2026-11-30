@@ -93,8 +93,10 @@ export default function HardwarePanel({ onChanged, onClose }: { onChanged?: () =
             {cards.length === 0 && (
               <li className="setup-row">
                 <span className="dot bad" />
-                <span className="setup-row-label">No NVIDIA graphics card</span>
-                <span className="muted small setup-row-detail">{data.hardware.other_cards.join(', ')}</span>
+                <span className="setup-row-label">{data.hardware.undriven_nvidia?.length ? 'NVIDIA driver not working' : 'No NVIDIA graphics card'}</span>
+                <span className="muted small setup-row-detail">
+                  {(data.hardware.undriven_nvidia?.length ? data.hardware.undriven_nvidia : data.hardware.other_cards).join(', ')}
+                </span>
               </li>
             )}
             <li className="setup-row">

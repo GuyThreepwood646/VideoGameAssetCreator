@@ -446,7 +446,8 @@ def all_specs_by_id(root: Path | None) -> dict[str, Spec]:
 
 def set_status(root: Path | None) -> dict[str, Any]:
     roots = read_roots(root) if root else {"typed": {}, "bases": []}
-    by_id = all_specs_by_id(root)
+    # With no ComfyUI linked there is no models folder yet; the list is still read, so the sizes can be shown.
+    by_id = all_specs_by_id(root or downloader.project_dir() / "local" / "no-models-folder")
     out = []
     pending: list[tuple[Spec, Path]] = []
     for st in sets_list():
@@ -457,7 +458,8 @@ def set_status(root: Path | None) -> dict[str, Any]:
             spec = by_id.get(sid)
             if spec is None:
                 continue
-            s = item_state(spec, root, roots) if root else {"state": "missing", "path": str(spec.dest), "reused": False, "check": "", "accepted": False}
+            s = item_state(spec, root, roots) if root else {"state": "missing", "path": str(spec.dest) if spec.kind == "project_file" else "",
+                                                            "reused": False, "check": "", "accepted": False}
             # An earlier copy the app uses stands in for the publisher's file: that file is optional, never "to get" and never what
             # makes a set look unfinished.
             covered = s["state"] in ("missing", "checking") and bool(s.get("older"))
@@ -469,7 +471,7 @@ def set_status(root: Path | None) -> dict[str, Any]:
                 covered_n += 1
                 covered_size += spec.size
             items.append({"id": sid, "name": spec.name, "size": spec.size, "gate": gate_of(sid), "page": spec.page, "licence": spec.licence,
-                          "publisher": spec.publisher, "note": spec.note, "can_choose": model_choices.can_choose(spec), "covered": covered, **s})
+                          "publisher": spec.publisher, "note": spec.note, "can_choose": bool(root) and model_choices.can_choose(spec), "covered": covered, **s})
         job = downloader.job_status("set-" + st["id"])
         need = int(remaining * 1.1) + WORKING_SPACE if remaining else 0
         free = downloader.free_bytes(root) if root and root.exists() else None

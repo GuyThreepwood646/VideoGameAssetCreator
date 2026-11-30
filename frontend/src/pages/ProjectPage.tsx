@@ -19,7 +19,8 @@ import { EditLoras } from '../pipeline/EditLoras'
 import { useMyAddons } from '../pipeline/AddMyAddon'
 import { HairFormRow, hairFormState, hairLibraryOffer, useHairLibraryCheck } from '../pipeline/HairSetting'
 import { StepSettingsChoice } from '../pipeline/StepSettingsChoice'
-import { HOVER_LABEL, HOVER_MOTIONS, HOVER_OFF, type HoverValues, hoverCategory, hoverDefault, hoverOn, hoverWords } from '../pipeline/hover'
+import { HOVER_OFF, HOVER_START, type HoverValues, hoverCategory, hoverDefault, hoverOn } from '../pipeline/hover'
+import { HoverControls } from '../pipeline/HoverControls'
 import { mergeStepParams, type StepParams } from '../pipeline/stepSettings'
 import { differentLook, lookLabelForStyle, presetById, projectStyleFor, syncLook, usePresets, type LookChoice } from '../presets'
 import { categoryLabel, useRefData } from '../refdata'
@@ -610,12 +611,12 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   // "Make it move" (the skeleton and moves): asked only for a solid object or building, where it is off by default.
   const [moveOn, setMoveOn] = useState(false)
   // Hover: the tick is null until the person ticks it (the name and description decide, hoverDefault); the
-  // four sliders start from the description's values until the person moves one.
+  // sliders start from the description's values until the person moves one.
   const [hoverTick, setHoverTick] = useState<boolean | null>(null)
   const [hoverEdited, setHoverEdited] = useState<HoverValues | null>(null)
   const hoverFromWords = hoverDefault(name, prompt)
   const hoverShown = hoverTick ?? hoverOn(hoverFromWords)
-  const hoverValues: HoverValues = hoverEdited ?? hoverFromWords ?? { ...HOVER_OFF, bob: 0.3 }
+  const hoverValues: HoverValues = hoverEdited ?? hoverFromWords ?? HOVER_START
   const { presets, unavailable: presetsUnavailable, error: presetsError } = usePresets()
   const [lookOpen, setLookOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -913,31 +914,18 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
       )}
       {hoverCategory(category) && (
         <div className="col" style={{ gap: 6 }}>
-          <label className="check-item" title="A loop for something that floats: bob, sway, tilt and circle, mixed as you like">
+          <label className="check-item" title="A loop for something that floats: bob side to side, up and down, forward and back, and tilt, mixed as you like">
             <input type="checkbox" checked={hoverShown} onChange={(e) => setHoverTick(e.target.checked)} />
             <span>
               Hover <span className="muted small">(a loop for something that floats; turning it on also turns Make it move on)</span>
             </span>
             <Info term="term.hover" />
           </label>
-          {hoverShown &&
-            HOVER_MOTIONS.map((m) => (
-              <label key={m} className="col" style={{ gap: 4, marginLeft: 28 }}>
-                <span className="small">
-                  {HOVER_LABEL[m].name} ({HOVER_LABEL[m].does.toLowerCase()}): {hoverWords(hoverValues[m])}
-                </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={hoverValues[m]}
-                  onChange={(e) => setHoverEdited({ ...hoverValues, [m]: Number(e.target.value) })}
-                  style={{ width: '100%', minHeight: 44, touchAction: 'pan-x' }}
-                  aria-label={`${HOVER_LABEL[m].name}, from none to a lot`}
-                />
-              </label>
-            ))}
+          {hoverShown && (
+            <div style={{ marginLeft: 28 }}>
+              <HoverControls value={hoverValues} onChange={setHoverEdited} />
+            </div>
+          )}
         </div>
       )}
       {fromPicture && category === 'humanoid' && autopilot && (

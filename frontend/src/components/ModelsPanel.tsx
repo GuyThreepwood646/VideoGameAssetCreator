@@ -5,10 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, type ModelItem, type ModelSet, type ModelSets } from '../api'
 import ModelFileChoice from './ModelFileChoice'
 import ModelFolderChoice from './ModelFolderChoice'
-
-function size(n: number): string {
-  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`
-}
+import { modelSize as size, setSizeText } from '../setupText'
 
 const STATE_WORD: Record<ModelItem['state'], string> = { present: 'there', missing: 'missing', differs: 'differs', checking: 'being checked' }
 
@@ -97,7 +94,7 @@ export default function ModelsPanel({ onChanged, onClose }: { onChanged?: () => 
           <span className={'dot ' + (s.complete ? 'ok' : 'off')} />
           <strong>{s.name}</strong>
           <span className="muted small">
-            {s.complete ? 'all there' : `${size(s.remaining)} to get, ${size(s.total)} in all`}
+            {setSizeText(s)}
             {s.covered > 0 ? ` (${s.covered} earlier cop${s.covered === 1 ? 'y stands' : 'ies stand'} in for the original file${s.covered === 1 ? '' : 's'}; getting ${s.covered === 1 ? 'it is' : 'them is'} optional, ${size(s.covered_size)})` : ''}
             {s.required ? ' - needed' : ' - optional'}
           </span>

@@ -194,7 +194,7 @@ def test_a_missing_face_landmarker_shows_as_a_problem_in_plain_words(tmp_path, m
     monkeypatch.setenv("VGAC_FACE_LANDMARKER", str(tmp_path / "nope.task"))
     it = preflight.check_face_landmarker()
     assert it["state"] == "warn" and it["group"] == "models" and it["id"] == "face_landmarker"
-    assert "missing" in it["detail"] and "worse way" in it["detail"] and "face_landmarker.task" in it["fix"]
+    assert "missing" in it["detail"] and "worse way" in it["detail"] and "Starter set" in it["fix"]
     f = tmp_path / "ok.task"
     f.write_bytes(b"x")
     monkeypatch.setenv("VGAC_FACE_LANDMARKER", str(f))

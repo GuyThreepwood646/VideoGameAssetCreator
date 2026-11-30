@@ -427,9 +427,23 @@ def _riding(c: dict[str, Any]) -> str:
     return f" Each moving part also has its own shape that moves with it ({n} in all)." if n else ""
 
 
+def _left_out(c: dict[str, Any]) -> str:
+    """The note for parts the app looked for by shape on its own and did not find."""
+    if not _var(c, "searched"):
+        return ""
+    return (f"No piece was found by shape for: {_names(c, 'searched')}, so nothing was cut for it and that stays still. "
+            "If the model does have it, click once on each piece in step 5, then press Make it move again.")
+
+
 def _moving_ok(c: dict[str, Any]) -> str:
     """The moving_parts check passed (WP-29): every hinged, spinning and sliding part is cut free with its clips."""
-    return f"The moving parts ({_names(c, 'moved')}) are cut free, each turning or sliding about its own pivot, with open, close or spin clips."
+    if not _var(c, "moved") and _var(c, "none_said"):
+        return (f"Not looked for, because your description says the item has none: {_names(c, 'none_said')}. Nothing was cut. "
+                "If a piece should move anyway, click once on it in step 5, then press Make it move again.")
+    if not _var(c, "moved") and _var(c, "searched"):
+        return _left_out(c)
+    return " ".join(x for x in (f"The moving parts ({_names(c, 'moved')}) are cut free, each turning or sliding about its own pivot, "
+                                "with open, close or spin clips.", _left_out(c)) if x)
 
 
 def _moving_fail(c: dict[str, Any]) -> str:
@@ -438,7 +452,8 @@ def _moving_fail(c: dict[str, Any]) -> str:
         out.append(f"Mark these moving parts in step 5 (one click on each piece), then press Make it move again: {_names(c, 'unplaced')}. Until then they stay fixed in the game.")
     if _var(c, "not_found"):
         out.append(f"No piece was found at the points of: {_names(c, 'not_found')}, so they stay fixed.")
-    return " ".join(out) or "The moving parts could not be cut free, so they stay fixed."
+    out = out or ["The moving parts could not be cut free, so they stay fixed."]
+    return " ".join(x for x in (*out, _left_out(c)) if x)
 
 
 LIGHT_LEFT_WORDS = {  # lightfix.left_alone keys

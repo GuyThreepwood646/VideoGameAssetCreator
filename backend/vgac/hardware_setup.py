@@ -23,6 +23,7 @@ import logging
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -86,9 +87,15 @@ class Hardware:
     # Why nvidia-smi could not be read, in plain words ("" when it could).
     smi_problem: str = ""
 
+    @property
+    def undriven_nvidia(self) -> list[str]:
+        """NVIDIA cards Windows lists although nvidia-smi read none: the card is there, its driver is not working."""
+        return [] if self.cards else [n for n in self.other_cards if "nvidia" in n.lower()]
+
     def to_json(self) -> dict[str, Any]:
         return {"cards": [c.to_json() for c in self.cards], "ram_total_gb": round(self.ram_total_gb, 1),
-                "ram_free_gb": round(self.ram_free_gb, 1), "other_cards": self.other_cards, "smi_problem": self.smi_problem}
+                "ram_free_gb": round(self.ram_free_gb, 1), "other_cards": [n for n in self.other_cards if n not in self.undriven_nvidia],
+                "undriven_nvidia": self.undriven_nvidia, "smi_problem": self.smi_problem}
 
 
 def short_name(name: str) -> str:
@@ -154,6 +161,52 @@ def read_memory() -> tuple[float, float]:
         return s.total / 1024 ** 3, s.avail / 1024 ** 3
     except Exception:  # noqa: BLE001
         return 0.0, 0.0
+
+
+NO_CARD_NOTE = ("No working NVIDIA graphics card or driver was found on this computer. The picture and 3D steps need an NVIDIA "
+                "card with at least 8 GB of memory and its driver. The rest of setup, including the large downloads, can wait "
+                "until there is one. If the card is in this computer, install its driver from nvidia.com/drivers, restart the "
+                "computer, then press Check again.")
+
+
+def no_card_note(runner: Runner | None = None) -> str:
+    """NO_CARD_NOTE when nvidia-smi is missing, fails or lists no card; "" when it lists one, or did not answer in time
+    (a busy driver is not a missing one)."""
+    try:
+        found = parse_smi((runner or _run)(["nvidia-smi", "--query-gpu=index,name,memory.total,pci.bus_id",
+                                            "--format=csv,noheader,nounits"], 15))
+    except subprocess.TimeoutExpired:
+        return ""
+    except OSError:
+        return NO_CARD_NOTE
+    return "" if found else NO_CARD_NOTE
+
+
+# Whether this computer was last seen with no working NVIDIA card, for the card tiles. `card_check` is replaced in tests.
+CARD_CHECK_SECONDS = 60.0
+card_check: Callable[[], str] = no_card_note
+_card_seen: tuple[float, bool] | None = None
+
+
+def see_cards(cards: list[Any] | None) -> None:
+    """Called with each reading of the cards (cardmem.read). Cards listed: there is one. None listed: ask again, at most once
+    a minute, because that reading is also empty when the driver was only slow. Blocking, so call it in a thread."""
+    global _card_seen
+    now = time.monotonic()
+    if cards:
+        _card_seen = (now, False)
+    elif _card_seen is None or now - _card_seen[0] >= CARD_CHECK_SECONDS:
+        _card_seen = (now, bool(card_check()))
+
+
+def card_missing() -> bool:
+    """The last answer of see_cards, without running anything."""
+    return _card_seen is not None and _card_seen[1]
+
+
+def forget_cards() -> None:
+    global _card_seen
+    _card_seen = None
 
 
 def read_hardware(runner: Runner | None = None, memory: MemoryReader | None = None) -> Hardware:
@@ -247,9 +300,14 @@ def propose(hw: Hardware, use: list[int] | None = None, three_d: int | None = No
     # --- no card at all, or none big enough -----------------------------------------------------------------------
     cards = hw.cards
     if not cards:
-        have = f" This computer has {', '.join(hw.other_cards)}." if hw.other_cards else ""
-        say("bad", "VGAC's picture and 3D steps need an NVIDIA graphics card with at least 8 GB of memory." + have
-            + " The app can be installed to look at it, but it cannot make characters here.")
+        if hw.undriven_nvidia:
+            say("bad", f"Windows lists {', '.join(hw.undriven_nvidia)}, but its driver is not working, so VGAC cannot use it. "
+                "Install the NVIDIA driver from nvidia.com/drivers, restart the computer, then look again. The picture and 3D "
+                "steps need a card with at least 8 GB of memory.")
+        else:
+            have = f" This computer has {', '.join(hw.other_cards)}." if hw.other_cards else ""
+            say("bad", "VGAC's picture and 3D steps need an NVIDIA graphics card with at least 8 GB of memory." + have
+                + " The app can be installed to look at it, but it cannot make characters here.")
         if hw.smi_problem:
             say("info", hw.smi_problem)
         _ram_messages(hw, say)

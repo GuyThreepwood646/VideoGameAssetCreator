@@ -41,16 +41,17 @@ class PlacedIn(BaseModel):
 
 
 class HoverValues(BaseModel):
-    """The four Hover sliders on a version (declared_parts.HOVER_MOTIONS), each 0 to 1."""
-    bob: float = Field(default=0.0, ge=0.0, le=1.0)
-    sway: float = Field(default=0.0, ge=0.0, le=1.0)
+    """The Hover settings on a version (declared_parts.HOVER_OFF): each slider 0 to 1, and the circle tick."""
+    bob_x: float = Field(default=0.0, ge=0.0, le=1.0)  # side to side
+    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down
+    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
     tilt: float = Field(default=0.0, ge=0.0, le=1.0)
-    circle: float = Field(default=0.0, ge=0.0, le=1.0)
+    circle: bool = False  # bob_x and bob_z take turns, so the object goes round
 
 
 class PartsIn(BaseModel):
     parts: list[PlacedIn] = Field(default_factory=list, max_length=32)
-    # The Hover slider (declared_parts.HOVER_RANGE): 0 = none. Left out, the version keeps the asset's setting.
+    # Left out, the version keeps what it had.
     hover: HoverValues | None = None
 
 
@@ -79,7 +80,11 @@ def _placed_path(v: Version) -> Any:
 def _answer(v: Version, a: Asset) -> dict[str, Any]:
     path = _placed_path(v)
     rows = declared_parts.read_placed(path)
-    return {"version_id": v.id, "category": a.category, "hover": declared_parts.read_hover(path),
+    hover = declared_parts.read_hover(path)
+    # a version with no hover of its own runs with the asset's setup values (stages/rig.py hover_for): show those
+    if hover is None and a.hover:
+        hover = declared_parts.hover_values(a.hover)
+    return {"version_id": v.id, "category": a.category, "hover": hover,
             **declared_parts.view(a.parts, rows, v.stage == "rig")}
 
 

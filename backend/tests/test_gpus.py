@@ -354,3 +354,17 @@ def test_idle_card_takes_work_from_a_busy_one_only_when_sharing_is_on(client, fa
     q = jobs.active_queue()
     assert q._can_take("a", "rig.run") is True and q._can_take("a", "concept.run") is True
     assert moved["id"] in {c["job_id"] for c in fake_execute if c["instance"] == "a"}
+
+
+def test_a_computer_without_a_card_says_so_on_every_card_tile(client, monkeypatch):
+    from vgac import hardware_setup
+
+    assert not any(g["no_card"] for g in client.get("/api/gpus").json())
+    hardware_setup.forget_cards()
+    monkeypatch.setattr(hardware_setup, "card_check", lambda: hardware_setup.NO_CARD_NOTE)
+    gpus = client.get("/api/gpus").json()
+    health = client.get("/api/health").json()["instances"]
+    for g in gpus:  # an engine that answers proves there is a card, whatever the driver tool says
+        assert g["no_card"] is (not g["reachable"]) and health[g["instance"]]["no_card"] is (not health[g["instance"]]["reachable"])
+    hardware_setup.see_cards([object()])
+    assert hardware_setup.card_missing() is False

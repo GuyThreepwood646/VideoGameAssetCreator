@@ -303,6 +303,7 @@ namespace Vgac.Starter
                 AddData(plan, g1, l, "node", "tools\\node", "Node.js (used to build the screens)");
                 AddData(plan, g1, l, "python", "python", "The private Python");
                 AddData(plan, g1, l, "uvcache", "uv-cache", "uv's download cache");
+                AddData(plan, g1, l, "npmcache", "npm-cache", "npm's download cache");
                 AddData(plan, g1, l, "downloads", "downloads", "Files being downloaded");
                 AddData(plan, g1, l, "webview2", "webview2", "The app window's data");
                 if (Directory.Exists(data))
@@ -492,7 +493,7 @@ namespace Vgac.Starter
         // Paths of the fixed app folders (so a ledger item for one of them is not listed twice).
         static bool IsKnownAppPath(Layout l, string path)
         {
-            foreach (string p in new[] { l.Venv, l.PythonDir, System.IO.Path.GetDirectoryName(l.UvExe), l.NodeDir, l.UvCache, l.Downloads,
+            foreach (string p in new[] { l.Venv, l.PythonDir, System.IO.Path.GetDirectoryName(l.UvExe), l.NodeDir, l.UvCache, l.NpmCache, l.Downloads,
                 System.IO.Path.Combine(l.DataFolder, "webview2"), System.IO.Path.Combine(l.FrontendDir, "node_modules"), System.IO.Path.Combine(l.FrontendDir, "dist") })
                 if (SafeFs.Inside(path, p)) return true;
             return false;

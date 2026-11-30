@@ -141,7 +141,7 @@ function FirstRunBanner({ firstRun }: { firstRun: FirstRun }) {
       )}
       {firstRun.state === 'not_set_up' && (
         <div className="warn">
-          Nothing is set up yet, so no step can run. The app needs ComfyUI (it runs the picture and 3D models) and Blender (it cleans up, rigs and hands off). Give where each one is below.
+          Nothing is set up yet, so no step can run. The app needs ComfyUI (it runs the picture and 3D models) and Blender (it cleans up, rigs and hands off). Press Find or get Blender and Find or use my ComfyUI below: each can find a copy you have or get one for you.
         </div>
       )}
       {firstRun.state === 'partly_set_up' && blocked.length > 0 && (
@@ -268,8 +268,9 @@ export default function SetupCheck() {
       </h2>
       {!report && !error && <div className="muted">Checking...</div>}
       {error && !report && <div className="error">Could not run the setup check: {humanError(error)}</div>}
+      {report?.no_card && <div className="error">{report.no_card}</div>}
       {report?.first_run && <FirstRunBanner firstRun={report.first_run} />}
-      {allGood && report?.first_run?.state !== 'settings_problem' && <TestCharacterLine tc={report?.first_run?.test_character} onMake={() => setModelsOpen(true)} />}
+      {allGood && !report?.no_card && report?.first_run?.state !== 'settings_problem' && <TestCharacterLine tc={report?.first_run?.test_character} onMake={() => setModelsOpen(true)} />}
       {problems.length > 0 && (
         <>
           <div className={report!.summary.fails > 0 ? 'warn' : 'muted'}>

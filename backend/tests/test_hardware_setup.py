@@ -328,3 +328,29 @@ def test_http_routes(box, monkeypatch):
     assert r.status_code == 200 and r.json()["changed"] is False
     monkeypatch.setattr(hs, "read_hardware", lambda *a, **k: machine([]))
     assert c.post("/api/hardware/accept", json={}).status_code == 400
+
+
+# --- no working card -------------------------------------------------------------------------------------------------
+
+
+def test_an_nvidia_card_without_a_driver_is_not_called_absent():
+    hw = machine([], other=["NVIDIA GeForce RTX 3080", "Microsoft Basic Display Adapter"])
+    plan = hs.propose(hw)
+    assert plan.status == "cannot" and "driver is not working" in texts(plan, "bad") and "RTX 3080" in texts(plan, "bad")
+    j = hw.to_json()
+    assert j["undriven_nvidia"] == ["NVIDIA GeForce RTX 3080"] and j["other_cards"] == ["Microsoft Basic Display Adapter"]
+    amd = machine([], other=["AMD Radeon RX 6600"])
+    assert amd.undriven_nvidia == [] and "This computer has AMD Radeon RX 6600." in texts(hs.propose(amd), "bad")
+
+
+def test_the_no_card_note():
+    def fails(err):
+        def run(cmd, timeout):
+            raise err
+        return run
+
+    assert hs.no_card_note(fails(FileNotFoundError("nvidia-smi"))) == hs.NO_CARD_NOTE
+    assert hs.no_card_note(fails(OSError("no devices were found"))) == hs.NO_CARD_NOTE
+    assert hs.no_card_note(lambda c, t: "") == hs.NO_CARD_NOTE
+    assert hs.no_card_note(fails(hs.subprocess.TimeoutExpired("nvidia-smi", 15))) == ""
+    assert hs.no_card_note(lambda c, t: "0, NVIDIA GeForce RTX 3060, 12288, 00000000:01:00.0\n") == ""

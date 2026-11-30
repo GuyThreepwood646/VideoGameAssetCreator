@@ -83,6 +83,30 @@ def test_bare_start_says_what_is_missing(bare):
         assert fr["restart_needed"] == []
 
 
+def test_the_setup_answer_leads_with_a_missing_card_and_names_the_buttons(bare, monkeypatch):
+    from vgac import hardware_setup, main
+
+    monkeypatch.setattr(hardware_setup, "no_card_note", lambda: hardware_setup.NO_CARD_NOTE)
+    with TestClient(main.app) as c:
+        r = c.get("/api/setup?refresh=1").json()
+    assert r["no_card"] == hardware_setup.NO_CARD_NOTE
+    fixes = {m["id"]: m["fix"] for m in r["first_run"]["missing"]}
+    assert "Find or get Blender" in fixes["blender"] and "Find or use my ComfyUI" in fixes["engine.a"]
+    assert not any("yourself" in f for f in fixes.values())
+
+
+def test_health_calls_a_blender_that_is_not_there_not_set_up(bare):
+    from vgac import main
+
+    tmp, machine = bare
+    config.update_machine({"backend": {"blender_exe": str(tmp / "gone" / "blender.exe"),
+                                       "unity_exe": str(_fake_blender(tmp / "u"))}}, machine)
+    config.reset_settings()
+    with TestClient(main.app) as c:
+        host = c.get("/api/health").json()["instances"]["host"]
+    assert host["blender"] is None and host["unity"] == str(tmp / "u" / "blender.exe")
+
+
 def test_a_step_is_refused_with_the_missing_thing_and_queues_nothing(bare):
     from vgac import main
 
@@ -119,7 +143,7 @@ def test_a_comfyui_folder_that_is_wrong_is_not_called_ready(bare):
     config.reset_settings()
     s = config.get_settings()
     found = firstrun.blockers(s, "concept", "humanoid")
-    assert found and "does not exist" in found[0]["message"] and "correct the ComfyUI folder" in found[0]["message"]
+    assert found and "does not exist" in found[0]["message"] and "Find or use my ComfyUI" in found[0]["message"]
     _fake_comfy(tmp / "nowhere")
     assert firstrun.blockers(config.get_settings(), "concept", "humanoid") == []
 

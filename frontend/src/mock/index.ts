@@ -2,7 +2,7 @@
 // Enabled when VITE_MOCK=1. Library files that the mock generates are data URLs
 // registered through setLibraryResolver; everything else under /api/library is
 // served by the Vite dev server from ../library (see vite.config.ts).
-import { GPU_KINDS, setLibraryResolver, STAGES, TURNAROUND_VIEWS, type Asset, type Gpu, type GpuKind, type AutopilotState, type Check, type GalleryItem, type Job, type ServerEvent, type StageId, type Version } from '../api'
+import { GPU_KINDS, setLibraryResolver, STAGES, TURNAROUND_VIEWS, type Asset, type Gpu, type GpuKind, type AutopilotState, type Check, type GalleryItem, type HoverValues, type Job, type ServerEvent, type StageId, type Version } from '../api'
 import { categories, fabricate, files, lookPresets, newVersion, nowIso, platforms, recipeFor, seedStore, setSelected, setupReport, stages, store, styles, uid } from './data'
 import type { AddonEntry, AddonPrefill, LoraFolderState, LoraFolders, MadeFor, StrengthName } from '../api'
 import { mockAddItem, mockApplied, mockDetect, mockFit, mockItemsOnCreate, mockNudge, mockPanel, mockRemove, mockUpdate, PLACES } from './items'
@@ -573,6 +573,7 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
     platform_target: (body.platform_target as Asset['platform_target']) ?? p.platform_target,
     prompt: String(body.prompt ?? ''),
     parts: (body.parts as { name: string; kind: string }[]) ?? [],
+    hover: (body.hover as Asset['hover']) ?? null,
     created_at: nowIso(),
     concept_model: typeof body.concept_model === 'string' && body.concept_model ? body.concept_model : null,
     ...(body.hair === 'library' ? { hair: { source: 'library' as const, pick: null, changed_by: 'form' } } : {}),
@@ -1060,6 +1061,17 @@ on('POST', '/api/versions/:vid/reject', (m) => {
   return version
 })
 on('GET', '/api/versions/:vid', (m) => findVersion(m.groups!.vid).version)
+// Parts placed on a version, with the Hover settings saved beside them (else the asset's own, as the backend answers).
+const versionHover = new Map<string, HoverValues>()
+const partsAnswer = (vid: string) => {
+  const { asset, version } = findVersion(vid)
+  return { version_id: vid, category: asset.category, parts: [], placed: [], applies_to_rig: version.stage === 'rig', hover: versionHover.get(vid) ?? asset.hover ?? null }
+}
+on('GET', '/api/versions/:vid/parts', (m) => partsAnswer(m.groups!.vid))
+on('PUT', '/api/versions/:vid/parts', (m, body) => {
+  if (body.hover) versionHover.set(m.groups!.vid, body.hover as HoverValues)
+  return partsAnswer(m.groups!.vid)
+})
 on('POST', '/api/versions/:vid/open-folder', () => ({ opened: true, folder: 'D:\\VGAC\\exports\\Hollow Keep\\Archer', front: true }))
 on('POST', '/api/versions/:vid/feedback', (m, body) => {
   const { version } = findVersion(m.groups!.vid)
