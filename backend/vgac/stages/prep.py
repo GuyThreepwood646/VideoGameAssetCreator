@@ -575,7 +575,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)
         if sc.category.get("emission_map") and body_views.get("views") and final.get("base_color"):
             # last, so the glow map is made on the final layout at the final size (nothing after this changes either)
-            await make_glow(sc, out, final, body_views, early_glow)
+            await steptime.run(sc, "glow_map", make_glow(sc, out, final, body_views, early_glow))
         body_views.clear()
         if early_glow is not None and not early_glow.done():
             early_glow.cancel()
@@ -789,7 +789,8 @@ async def colour_faces(sc: StageContext, glb: Path, maps: dict[str, Path], rec: 
             from .. import signkeep
 
             try:
-                sign_tris, sign_rec = signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs")
+                with steptime.part(sc, "sign_keep"):   # the item finder looking for lettered signs
+                    sign_tris, sign_rec = signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs")
             except Exception as e:  # noqa: BLE001  (never fails the step: the clean-up then runs as it always did)
                 sign_tris, sign_rec = None, {"kept": 0, "reason": f"failed: {str(e)[:160]}"}
             if sign_tris is not None:
