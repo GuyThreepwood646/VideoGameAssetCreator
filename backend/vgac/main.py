@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
 from . import report as bug_report_mod
-from . import __version__, autopilot, cardmem, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
+from . import __version__, autopilot, cardmem, change_words, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -1266,6 +1266,8 @@ def refine_version(vid: str, body: RefineIn, db: Session = Depends(get_session))
     if (why := paintsave.refusal(parent)):
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
+    if (why := change_words.refusal(parent.stage, reference.category(a.category), parent, body.params)):
+        raise HTTPException(409, why)
     if body.view and body.view not in reference.TURNAROUND_VIEWS:
         raise HTTPException(400, f"unknown view {body.view!r}")
     views = _refine_views(parent, body)

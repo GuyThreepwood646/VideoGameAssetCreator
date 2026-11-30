@@ -60,7 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import buildpose, colourmatch, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
+from .. import buildpose, change_words, colourmatch, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
@@ -1308,8 +1308,14 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     for key in EDIT_PARAMS:
         merged.pop(key, None)  # the parent's edit is used below as the picture to edit, never as this version's own
     sc.set_params(instruction=instruction, refine_of=parent.id if parent else None)
-    if ((merged.get("engine") or "trellis") == "trellis" and builder_of(merged) == DEFAULT_BUILDER and instruction.strip()
-            and merged.get("edit_picture") is not False):
+    one_picture = False
+    if (merged.get("engine") or "trellis") == "trellis" and instruction.strip() and merged.get("edit_picture") is not False:
+        builder = default_builder(sc, merged)[0]
+        if builder != DEFAULT_BUILDER:
+            # The four-view build never reads the edited picture, so no minutes are spent on an unchanged model.
+            raise ValueError(change_words.NOTHING_WOULD_CHANGE + change_words.INSTEAD["mesh"])
+        one_picture = True
+    if one_picture:
         input_view = merged.get("input_view") or redo.used(parent).get("input_view") or sc.category.get("input_view_default") or "concept"
         merged["input_view"] = input_view
         if sc.file(EDITED_KEY) is None:  # a Resume keeps the edit it already made

@@ -205,3 +205,13 @@ def test_fine_tune_with_another_view_drops_the_edit(env, tmp_path):
     sc = _SC(d, {}, parent=parent)
     asyncio.run(mesh_stage.adjust(sc, {"input_view": "front"}))
     assert env.built[0][1] == env.pic and "picture_edit" not in sc.version.params
+
+
+def test_a_four_view_build_refuses_words_before_any_picture_is_drawn(env, tmp_path, monkeypatch):
+    d = tmp_path / "v"
+    d.mkdir()
+    monkeypatch.setattr(mesh_stage, "default_builder", lambda sc, params: ("pixal3d", None))
+    sc = _SC(d, {}, parent=_parent({"input_view": "quarter"}))
+    with pytest.raises(ValueError, match="Nothing was started"):
+        asyncio.run(mesh_stage.refine(sc, "five fingers", None, None, {}))
+    assert sc.graphs == [] and not env.built

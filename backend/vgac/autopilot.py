@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import check_tiers, meshgeom, pipeline, redo
+from . import change_words, check_tiers, meshgeom, pipeline, redo
 from .db import SET_ASIDE_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -232,6 +232,8 @@ def start(aid: str, until_stage: str = "export", stop_on: str = "block", fix: di
         raise ValueError("fix.op must be refine when given")
     if fix and fix.get("op") == "refine" and not (isinstance(fix.get("instruction"), str) and 0 < len(fix["instruction"]) <= 2000):
         raise ValueError("a refine fix needs an instruction")
+    if fix and fix.get("op") == "refine" and fix.get("stage") in change_words.NEVER_READ:
+        raise ValueError(change_words.NOTHING_WOULD_CHANGE + change_words.INSTEAD[fix["stage"]])
     t = _tasks.get(aid)
     if t is not None and not t.done():
         return _set(aid)

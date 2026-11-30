@@ -45,6 +45,7 @@ import { editLoras, editLoraApplied, editLoraNotes } from '../editLoras'
 import { BriefCard } from './Brief'
 import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
 import { checksBelowBar, finishedBarShown, finishShown, FinishedChecks, GuidePanel, guideState, nextStage } from './GuidePanel'
+import { NOT_READ_NOTE, NOTHING_STARTED, waysHere, wordsReadHere, type Way } from './changeHere'
 import { opensInView, readToolState, toolPath, type ToolFocus } from './openTool'
 import { ConceptView } from './views/ConceptView'
 import { ExportView } from './views/ExportView'
@@ -714,6 +715,11 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                   await act(() => api.refine(active.id, { instruction, ...(params ? { params } : {}), ...(reference ? { reference_image: reference } : {}), ...(editAddons ? { edit_addons: editAddons } : {}), ...(mask ? { mask_png: mask } : {}) }))
                 }}
                 onAdjust={(params) => act(() => api.adjust(active.id, params))}
+                onWay={(w) => {
+                  if (w.knob) openTool({ stage, knob: w.knob, params: {}, label: w.label })
+                  else if (w.to) navigate(`/assets/${asset.id}/${w.to}`)
+                  else if (w.find) document.querySelector(w.find)?.scrollIntoView({ block: 'center' })
+                }}
               />
             )}
             <Disclosure label="Details" className="details">
@@ -1127,6 +1133,7 @@ function ChangePanel({
   onText: setText,
   onRefine,
   onAdjust,
+  onWay,
 }: {
   stage: StageId
   target: Version
@@ -1143,6 +1150,8 @@ function ChangePanel({
   // views it applies to: the one chosen, or every view for "all views".
   onRefine: (instruction: string, views?: string[], reference?: string, params?: Record<string, unknown>, editAddons?: Record<string, EditChoice>, mask?: string) => Promise<boolean | void> | void
   onAdjust: (params: Record<string, unknown>) => void
+  // Go to one of the ways that do work on a step where typed changes are not used.
+  onWay: (w: Way) => void
 }) {
   const [view, setView] = useState('')
   const [reference, setReference] = useState<string | null>(null)
@@ -1176,11 +1185,16 @@ function ChangePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.nonce])
   const ok = text.trim().length > 0
+  // Where words would change nothing, none are sent: the box says so and names what does work here.
+  const reads = wordsReadHere(stage, asset.category, target)
+  const ways = reads ? [] : waysHere(stage, asset.category, schema, target)
+  const [refused, setRefused] = useState(false)
+  useEffect(() => setRefused(false), [target.id, text])
   const availableViews = TURNAROUND_VIEWS.filter((v) => v in target.files)
   const chosenViews = stage === 'turnaround' ? (view ? [view] : availableViews) : undefined
   // Apply and re-run: with text waiting in Describe the change, both go in one new version.
   const adjustOrBoth = (params: Record<string, unknown>) => {
-    if (!ok) return onAdjust(params)
+    if (!ok || !reads) return onAdjust(params)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setReference(null)
@@ -1193,6 +1207,7 @@ function ChangePanel({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!ok) return
+    if (!reads) return setRefused(true)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, pending?.params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setRefineLoras({})
@@ -1236,15 +1251,33 @@ function ChangePanel({
               ))}
             </select>
           )}
-          <button type="submit" disabled={disabled || !ok} title={pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
-            {pending && ok ? 'Make both changes' : 'Make the change'}
+          <button type="submit" disabled={disabled || !ok} title={!reads ? NOT_READ_NOTE : pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
+            {pending && ok && reads ? 'Make both changes' : 'Make the change'}
           </button>
         </div>
-        <div className="muted small">
-          {pending && ok ? `Your Fine-tune changes go with it (${pending.names.join(', ')}). ` : ''}
-          Enter sends it. The result is a new version; this one stays.
-          {stage === 'mesh' && settingsOf(target).engine !== 'hy3d' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
-        </div>
+        {reads ? (
+          <div className="muted small">
+            {pending && ok ? `Your Fine-tune changes go with it (${pending.names.join(', ')}). ` : ''}
+            Enter sends it. The result is a new version; this one stays.
+            {stage === 'mesh' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
+          </div>
+        ) : (
+          <div className="change-ways">
+            {refused && (
+              <div className="warn-text" role="status">
+                {NOTHING_STARTED}
+              </div>
+            )}
+            <div className="muted small">{NOT_READ_NOTE} What does work here:</div>
+            <div className="change-way-list">
+              {ways.map((w) => (
+                <button key={w.label} type="button" className="small-btn" onClick={() => onWay(w)} disabled={disabled}>
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {takesReference && <ReferencePicture value={reference} onChange={setReference} disabled={disabled} />}
       </form>
       {stage === 'concept' && (
@@ -1256,7 +1289,7 @@ function ChangePanel({
           onChange={(id, choice) => setRefineLoras((cur) => ({ ...cur, [id]: choice }))}
         />
       )}
-      <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={text} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
+      <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
     </div>
   )
 }

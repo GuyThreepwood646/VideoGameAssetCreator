@@ -2321,6 +2321,21 @@ button.btn-lg {
   flex-direction: column;
   gap: var(--s2);
 }
+.change-ways {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.change-way-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .change-way-list button {
+    min-height: 44px;
+  }
+}
 .finetune {
   display: flex;
   flex-direction: column;
