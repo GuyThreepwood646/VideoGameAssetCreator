@@ -61,7 +61,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Clean up for the game',
     verb: 'Clean up for the game',
     gerund: 'Cleaning up for the game',
-    placeholder: 'e.g. more wear on the armour',
+    placeholder: 'e.g. make it 1.8 m tall, try a different face',
     tech: 'Retopology, UV unwrap, texture bake',
     help: H('Clean up for the game', 'Turns the model to face forward, sets its real size, puts its anchor point at the base, removes stray bits and checks the textures.', 'Game engines expect models at the right scale, facing the right way, with a clean surface and textures painted for that surface.', 'Retopology, UV unwrap, texture bake'),
   },
@@ -69,7 +69,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Make it move',
     verb: 'Make it move',
     gerund: 'Adding a skeleton',
-    placeholder: 'e.g. smoother bending at the left elbow',
+    placeholder: 'e.g. remove the crouch, tighter hit boxes',
     tech: 'Rigging, skin weights, animation',
     help: H('Make it move', 'Puts a skeleton inside the model, joins the surface to it, and makes the full set of moves for it.', 'Without a skeleton the model cannot animate.', 'Rigging, skin weights, animation'),
   },
@@ -182,10 +182,10 @@ export function stageVerb(stage: StageId, info?: StageInfo | null): string {
 
 // The example in the Describe the change box. It fits the kind of thing being made, so a chest is not offered a helmet (UI-36).
 const CHANGE_EXAMPLES: Record<string, Partial<Record<StageId, string>>> = {
-  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base', prep: 'e.g. more wear on the edges', export: 'e.g. drop the sprite sheet' },
-  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs', prep: 'e.g. more scuffs on the scales', rig: 'e.g. smoother bending in the tail' },
-  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood', prep: 'e.g. more dirt near the wheels' },
-  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls', prep: 'e.g. more weathering on the stone' },
+  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base', prep: 'e.g. make it 40 cm long', export: 'e.g. drop the sprite sheet' },
+  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs', prep: 'e.g. make it 1.2 m long', rig: 'e.g. all moves slower, tighter hit boxes' },
+  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood', prep: 'e.g. make it 4 m long' },
+  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls', prep: 'e.g. make it 3 m tall' },
 }
 export function stagePlaceholder(stage: StageId, category?: string): string {
   const group = !category || category === 'humanoid' ? null : /prop|material/.test(category) ? 'prop' : /vehicle|mech/.test(category) ? 'vehicle' : /environment|scenery/.test(category) ? 'scenery' : 'creature'

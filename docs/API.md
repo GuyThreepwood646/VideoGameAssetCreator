@@ -76,6 +76,7 @@ Running stages (all return {job, version})
   A change with typed words to exactly one view of a non-humanoid asset edits that view's own earlier picture (no turn LoRA; the view's
   `metrics.views.<view>.method` is `edit`); a plain redraw, several views or all views are drawn from the concept.
   `views` on any other step is a 400.
+- A refine whose words would change nothing answers 409 with a plain sentence and makes no version or job: steps prep, rig and export, a 3D build that is not a one-picture TRELLIS one, and every material step but concept (`change_words.py`). An autopilot `refine` fix on prep, rig or export answers 400.
 - POST /api/versions/{vid}/adjust  body { "params": {...} }
   New version in the same stage with parent = vid, produced by re-running the deterministic part with new params.
 - POST /api/versions/{vid}/select -> marks it selected for its stage (and unselects siblings).
