@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import colliders, declared_parts, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
+from .. import colliders, declared_parts, drive, guidance, hairmat, items, library, provenance, quality, redo, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
@@ -323,6 +323,34 @@ def sync_spring_script(src: Path | str, dest: Path | str) -> dict[str, Any]:
     return {"action": "current" if old == new else "kept_newer", "version": old, "previous": old}
 
 
+# The ready-to-drive prefab's runtime script, copied only into a project that is asked for that prefab.
+DRIVE_SCRIPT_REL = Path("Assets") / "VgacScripts" / "VgacDrive.cs"
+_DRIVE_VERSION_RE = re.compile(r"VgacDrive\s+Version\s+(\d+)")
+
+
+def drive_script_version(path: Path | str) -> int | None:
+    """The "// VgacDrive Version N" line of VgacDrive.cs; None when the file or the line is missing."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    m = _DRIVE_VERSION_RE.search(p.read_text(encoding="utf-8", errors="replace"))
+    return int(m.group(1)) if m else None
+
+
+def sync_drive_script(src: Path | str, dest: Path | str) -> dict[str, Any]:
+    """Copy VgacDrive.cs into a project when the copy there is missing or older, as sync_spring_script does."""
+    src_p, dest_p = Path(src), Path(dest)
+    if not src_p.is_file():
+        return {"action": "no_source", "version": None, "previous": drive_script_version(dest_p)}
+    new, old = drive_script_version(src_p), drive_script_version(dest_p)
+    existed = dest_p.is_file()
+    if not existed or old is None or (new is not None and old < new):
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_p, dest_p)
+        return {"action": "updated" if existed else "copied", "version": new, "previous": old}
+    return {"action": "current" if old == new else "kept_newer", "version": old, "previous": old}
+
+
 # --- Hand-off to an open Unity Editor ---------------------------------------------------------------------------------
 # Unity refuses to open a project in batch mode while the Editor has it open, which is the usual case for a game
 # maker's own project. Then the export leaves the importer's inputs and a request file in the project and the Editor
@@ -493,7 +521,7 @@ def handoff_to_editor(src_dir: Path | str, project: Path | str, name: str, args:
     for k, v in args.items():
         if k == "-vgacInput":
             value = rel_folder  # the Editor reads its inputs from the request's own folder
-        elif isinstance(v, Path) or (isinstance(v, str) and k in ("-vgacHitboxes", "-vgacColliders", "-vgacClipInfo", "-vgacClips", "-vgacSockets", "-vgacAttachments", "-vgacSprings")):
+        elif isinstance(v, Path) or (isinstance(v, str) and k in ("-vgacHitboxes", "-vgacColliders", "-vgacClipInfo", "-vgacClips", "-vgacSockets", "-vgacAttachments", "-vgacSprings", "-vgacDrive")):
             p = Path(v)
             # Inputs from this export's folder travel with the request; anything else (the shared clip library)
             # is read where it is.
@@ -911,15 +939,15 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
 
 
 def _speed_scale(sc: StageContext, humanoid: bool) -> float | None:
-    """G33: the locomotion blend tree puts walk at 1.4 m/s and run at 3.5 m/s for a 1.8 m person; a rigged creature's
-    speeds are scaled by its size / 1.8. None for humanoids and unrigged assets (the importer then uses 1)."""
+    """G33: the locomotion blend tree puts walk at 1.4 m/s and run at 3.5 m/s for a 1.8 m person when it has no measured
+    speed; for a rigged creature those fall-backs are scaled by its size / 1.8 (a measured speed is used as it is). None for humanoids and unrigged assets (the importer then uses 1)."""
     if humanoid:
         return None
     rig_v = sc.stage_version("rig")
     if not ((getattr(rig_v, "metrics", None) or {}).get("bones") or 0):
         return None
     prep_v = sc.stage_version("prep")
-    prep_params = getattr(prep_v, "params", None) or {}
+    prep_params = redo.used(prep_v)
     size = prep_params.get("size_m") or prep_params.get("height_m") or (getattr(sc, "category", None) or {}).get("size_m")
     try:
         size = float(size)
@@ -937,7 +965,7 @@ def _write_finger_limits(sc: StageContext, humanoid: bool) -> Path | None:
     from .. import fingerlimits
 
     rig_v = sc.stage_version("rig") if hasattr(sc, "stage_version") else None
-    cap = fingerlimits.cap_from_params(getattr(rig_v, "params", None))
+    cap = fingerlimits.cap_from_params(redo.used(rig_v))
     if cap is None:
         return None
     path = Path(sc.dir) / "finger_limits.json"
@@ -1008,7 +1036,22 @@ def _unity_args(sc: StageContext, params: dict[str, Any], name: str) -> tuple[di
     sky = showcase_sky()
     if sky is not None:
         args["-vgacHdri"] = sky  # the showcase scene's sky and light, sun clipped (beauty.py)
+    args.update(_drive_args(sc, params))
     return args, flags, warnings
+
+
+def _drive_args(sc: StageContext, params: dict[str, Any]) -> dict[str, Any]:
+    """-vgacDrive drive.json when a vehicle's export asks for the ready-to-drive prefab; nothing at all otherwise.
+    drive.json says which wheels steer and push, or why there is no drive (drive.plan)."""
+    asset = getattr(sc, "asset", None)
+    if not params.get("drive_prefab") or getattr(asset, "category", None) != declared_parts.MOVEMENT_CATEGORY:
+        return {}
+    doc = _read_json(Path(sc.dir) / "anim_clips.json") or {}
+    hover = any(c.get("name") == "hover" for c in doc.get("clips") or [])
+    plan = drive.plan(doc.get("parts"), movement_manifest(asset), hover)
+    path = Path(sc.dir) / "drive.json"
+    path.write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    return {"-vgacDrive": path}
 
 
 def unity_metrics(report: dict[str, Any]) -> dict[str, Any]:
@@ -1042,7 +1085,9 @@ def unity_metrics(report: dict[str, Any]) -> dict[str, Any]:
             "clipFacing": report.get("clipFacing"), "facingMeasured": report.get("facingMeasured"),
             "bindFacing": report.get("bindFacing"),
             # Version 17, only when the hair is cut out or two-sided (hair from the library)
-            **{k: report[k] for k in ("hairCutout", "hairTwoSided") if report.get(k)}}
+            **{k: report[k] for k in ("hairCutout", "hairTwoSided") if report.get(k)},
+            # Version 31, only when the ready-to-drive prefab was asked for
+            **{k: report[k] for k in ("drivePrefab", "driveMessage", "driveNotes") if report.get(k)}}
 
 
 async def _unity(sc: StageContext, params: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -1154,7 +1199,7 @@ def _collision_manifest(sc: StageContext, pack_report: dict[str, Any] | None, un
     plan = _read_json(sc.file("colliders"))
     u = unity_report or {}
     parts = pr.get("collider_parts") or []
-    out: dict[str, Any] = {"mode": sc.version.params.get("collider"), "shape": plan.get("chosen"), "count": len(parts),
+    out: dict[str, Any] = {"mode": redo.used(sc.version).get("collider"), "shape": plan.get("chosen"), "count": len(parts),
                            "parts": parts, "triangles_max": pr.get("collider_triangles_max"), "vertices_total": pr.get("collider_verts"),
                            "openings": plan.get("openings"), "unity": None, "godot": None}
     if parts:
@@ -1283,7 +1328,7 @@ def build_manifest(sc: StageContext, name: str, pack_report: dict[str, Any] | No
         "prompt": sc.asset.prompt,
         "parts": [p["name"] for p in sc.asset.parts],
         "triangles_per_lod": (pack_report or {}).get("lods"),
-        "lod_ratios": sc.version.params.get("lods"),
+        "lod_ratios": redo.used(sc.version).get("lods"),
         "collider_vertices": (pack_report or {}).get("collider_verts"),
         "collision": _collision_manifest(sc, pack_report, unity_report),
         "lighting": _lighting_manifest(sc, unity_report),
@@ -1300,7 +1345,7 @@ def build_manifest(sc: StageContext, name: str, pack_report: dict[str, Any] | No
         "bones": (pack_report or {}).get("bones"),
         "bone_names": (rig_v.metrics.get("bone_names") if rig_v else None),
         "rigid": bool(rig_v.metrics.get("rigid")) if rig_v else True,
-        "rig_template": (rig_v.params.get("template_label") if rig_v else None),
+        "rig_template": (redo.used(rig_v).get("template_label") if rig_v else None),
         "clips": (pack_report or {}).get("clips"),
         "unity": unity_report,
         "sprites": sc.version.metrics.get("sprites"),
@@ -1678,11 +1723,11 @@ async def judge(sc: StageContext) -> None:
     checks += with_vars(quality.geometry_checks(report, tri_limit), tri_vars, "triangle_budget")
     if report.get("lods_body"):
         # hair from the library: the LOD ratios are measured on the body (hair cards keep their count at LOD1)
-        checks += quality.lod_checks({**report, "lods": report["lods_body"]}, sc.version.params.get("lods"))
+        checks += quality.lod_checks({**report, "lods": report["lods_body"]}, redo.used(sc.version).get("lods"))
     else:
-        checks += quality.lod_checks(report, sc.version.params.get("lods"))
+        checks += quality.lod_checks(report, redo.used(sc.version).get("lods"))
     checks += quality.lod_outline_checks(report, sc.asset.category)
-    checks += collider_checks(report, _read_json(sc.file("colliders")), sc.asset.category, sc.version.params.get("collider"))
+    checks += collider_checks(report, _read_json(sc.file("colliders")), sc.asset.category, redo.used(sc.version).get("collider"))
     checks += with_vars(quality.texture_checks({k: library.version_file(sc.version, k, sc.settings) for k in TEXTURE_KEYS}, tex_limit),
                         tex_vars, "_budget")
     rig_v = sc.stage_version("rig")
@@ -1694,7 +1739,7 @@ async def judge(sc: StageContext) -> None:
                                          moving_parts=rig_v.metrics.get("moving_parts"))
         elif info_path is not None:
             checks += quality.rig_checks(json.loads(Path(info_path).read_text()), rig_expected=True,
-                                         group_per_vertex=rig_v.params.get("group_per_vertex"))
+                                         group_per_vertex=redo.used(rig_v).get("group_per_vertex"))
         rigged = bool(report.get("bones")) and not rig_v.metrics.get("rigid")
     u = sc.version.metrics.get("unity_report")
     if u and "clipFacing" not in u:
@@ -1735,7 +1780,8 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     check_export_room(sc.dir, name)  # refused before any export file is written
     sc.set_params(export_name=name, unity=bool(params.get("unity", True)), clips_library=params.get("clips_library", "ual1"),
                   sprites=bool(params.get("sprites", False)), sprite_directions=int(params.get("sprite_directions") or 8),
-                  sprite_size=int(params.get("sprite_size") or 128))
+                  sprite_size=int(params.get("sprite_size") or 128),
+                  **({"drive_prefab": True} if params.get("drive_prefab") else {}))
     if items.is_held_item(sc):
         await items.pivot_item(sc)  # the item's own files get their pivot at the grip
     pack_report = await steptime.run(sc, "pack", _pack(sc, params, name))
@@ -1749,7 +1795,7 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
                                 _moving_manifest(sc, pack_report), movement_manifest(sc.asset))
         line = socket_howto(unity_report.get("sockets") or [], unity_report.get("humanoidValid") is True)
         equipped = items.unity_line(unity_report, name)
-        sc.set_metrics(unity_howto=howto + ([line] if line else []) + ([equipped] if equipped else []))
+        sc.set_metrics(unity_howto=howto + ([line] if line else []) + ([equipped] if equipped else []) + drive.howto(unity_report))
     await steptime.run(sc, "sprites", _sprites(sc, params))
     await steptime.run(sc, "beauty", render_beauty(sc))  # the finish card's picture in realistic light (beauty.py)
     await steptime.run(sc, "judge", judge(sc))
@@ -1862,6 +1908,21 @@ def _project_args(sc: StageContext, args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _drive_into_project(args: dict[str, Any], sandbox: Path, proj: Path, importer: dict[str, Any]) -> None:
+    """The drive script travels with the importer (Assets/VgacScripts/VgacDrive.cs), only when the export asks for the
+    prefab, its plan can be built and the project could compile it: a refused vehicle leaves nothing behind. A project
+    that could not compile it gets that as the plan's reason."""
+    plan = _read_json(args.get("-vgacDrive")) or {}
+    if not plan.get("ok"):
+        return
+    problem = drive.project_problem(proj)
+    if problem:
+        Path(args["-vgacDrive"]).write_text(json.dumps({"ok": False, "reason": problem, "wheels": [], "wheel_nodes": [], "notes": []}),
+                                            encoding="utf-8")
+        return
+    importer["drive_script"] = sync_drive_script(Path(sandbox) / DRIVE_SCRIPT_REL, proj / DRIVE_SCRIPT_REL)
+
+
 async def import_into_project(sc: StageContext, name: str, params: dict[str, Any]) -> None:
     """Import this version's FBX into the project's Unity project (batch, or a hand-off to an open Editor) and record
     the outcome in metrics.unity_project_import. Nothing when no Unity project is set."""
@@ -1888,6 +1949,8 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
         importer["spring_script"] = sync_spring_script(Path(sc.settings.unity_project) / SPRING_SCRIPT_REL, proj / SPRING_SCRIPT_REL)
     args, flags, _ = _unity_args(sc, params, name)  # the sandbox import already recorded any clips warning
     args = _project_args(sc, args)
+    if script_src is not None:
+        _drive_into_project(args, Path(sc.settings.unity_project), proj, importer)
     unity_ok = bool(sc.settings.unity_exe) and Path(sc.settings.unity_exe).is_file()
     if unity_ok and unity_project_open(proj):
         # The Editor has the project open, so batch mode would be refused: hand the import to the open Editor.
@@ -1916,7 +1979,8 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
             report = {"ok": False, "error": "Unity wrote no report; the project may not compile or the importer script is missing"}
         sc.set_metrics(unity_project_import={"ok": bool(report.get("ok")), "project": str(proj), "prefab": report.get("prefab", ""),
                                              "error": (report.get("error") or "")[:300], "importer": importer,
-                                             "importer_version": report.get("importer_version")})
+                                             "importer_version": report.get("importer_version"),
+                                             **{k: report[k] for k in ("drivePrefab", "driveMessage") if report.get(k)}})
     except Exception as e:  # noqa: BLE001
         sc.set_metrics(unity_project_import={"ok": False, "project": str(proj), "error": str(e)[-500:], "importer": importer})
 
@@ -1927,7 +1991,7 @@ async def send_to_unity(sc: StageContext) -> None:
         raise RuntimeError("This project has no Unity project.")
     if sc.file("fbx") is None:
         raise RuntimeError("This version has no FBX file to send to Unity.")
-    params = dict(sc.version.params or {})
+    params = dict(redo.used(sc.version))
     sc.set_metrics(unity_project_import=None)  # an earlier outcome is never read as this one's
     try:
         await import_into_project(sc, params.get("export_name") or asset_export_name(sc), params)
@@ -1944,11 +2008,11 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
 
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params, "instruction": instruction}
+    merged = {**redo.for_run(sc, {}), **params, "instruction": instruction}
     await _export(sc, merged)
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params}
+    merged = {**redo.for_run(sc, {}), **params}
     await _export(sc, merged)

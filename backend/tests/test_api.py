@@ -142,7 +142,7 @@ def test_run_concept_then_next_stages(client, fake_execute):
     out = r.json()
     assert set(out) == {"job", "version"}
     assert out["job"]["instance"] == "b" and out["job"]["kind"] == "concept.run" and out["version"]["status"] == "queued"
-    assert out["version"]["params"]["seed"] == 5 and out["version"]["params"]["readiness_block"] is True
+    assert out["version"]["params"]["seed"] == 5 and "readiness_block" not in out["version"]["params"]  # only what was set
     j = wait_job(client, out["job"]["id"])
     assert j["status"] == "done" and j["progress"] == 1.0
     v = client.get(f"/api/versions/{out['version']['id']}").json()

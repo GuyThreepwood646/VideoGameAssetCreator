@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, libraryUrl, type ItemSuggestionState, type SuggestionAnswer, type Version } from '../../api'
+import { api, libraryUrl, type ItemSuggestionState, type SuggestionAnswer, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { Disclosure } from '../../components/ui'
 import { CellSheet } from '../../components/CellSheet'
@@ -94,7 +94,7 @@ export function RigView({ version, category }: { version: Version; category?: st
 
   const m = version.metrics
   const boneCount = typeof m.bones === 'number' ? m.bones : bones?.length
-  const template = version.params.template_label ?? m.template ?? version.params.template
+  const template = settingsOf(version).template_label ?? m.template ?? settingsOf(version).template
   const summary = m.hitboxes && typeof m.hitboxes === 'object' ? (m.hitboxes as HitboxSummary) : null
   const hitDoc = hitFile.data && hitFile.data.mode !== 'none' ? hitFile.data : null
   const hbLine = hitboxLine(summary, hitFile.data)
@@ -201,6 +201,7 @@ export function RigView({ version, category }: { version: Version; category?: st
 
   return (
     <div className="rig-view" onPointerDownCapture={dp.activate} onFocusCapture={dp.activate}>
+      {typeof m.points_note === 'string' && <div className="tool-note small">{m.points_note}</div>}
       <div className="view-intro muted small">
         {hasSkeleton
           ? <>Does the movement look natural? Press play in the viewer, or look at the bent poses below. {animGlb ? 'The viewer shows the animated model.' : ''}</>

@@ -66,6 +66,21 @@ def hands_on(params: dict[str, Any] | None) -> bool:
     return (params or {}).get(HAND_PARAM) is not False
 
 
+def head_on(params: dict[str, Any] | None, face_matters: bool = True) -> bool:
+    """Whether the head gets more triangles: the version's own choice, else the asset's "The face matters"."""
+    v = (params or {}).get(PARAM)
+    return face_matters if v is None else v is not False
+
+
+def blender_args(head: dict[str, Any], hands: bool) -> list[Any]:
+    """blender/prep.py's options for a weighted decimation, none when it is not weighted. A head that is not to be
+    favoured is asked for at the share it would have anyway (gain 1), so only the hands are."""
+    if not head.get("weighted"):
+        return []
+    args: list[Any] = ["--protect-head", HEAD_SHARE, "--head-gain", HEAD_GAIN if head.get("head", True) else 1.0]
+    return args + (["--hand-gain", HAND_GAIN] if hands else [])
+
+
 def room_target(base_target: int) -> int:
     """The 3D step's triangle target with room for the head: HEAD_ROOM times the usual target."""
     return int(round(int(base_target) * HEAD_ROOM))
@@ -91,19 +106,22 @@ def mesh_limit(params: dict[str, Any] | None, platform: int | None) -> int | Non
 
 
 def plan(rec: dict[str, Any] | None, category_id: str | None, prep_params: dict[str, Any] | None, shading: str,
-         mesh_params: dict[str, Any] | None) -> dict[str, Any]:
-    """What the clean-up step does with the head: {weighted, reason}. weighted is True when the option is on, the look
-    and category qualify, the shading is smooth and the 3D model was built with head room. A model built at the budget
-    is left exactly as before (prep does not decimate it at all)."""
-    if not on(prep_params):
-        return {"weighted": False, "reason": "off"}
+         mesh_params: dict[str, Any] | None, face_matters: bool = True) -> dict[str, Any]:
+    """What the clean-up step does with the head: {weighted, reason, head}. weighted is True when the option is on, the
+    look and category qualify, the shading is smooth and the 3D model was built with head room. A model built at the
+    budget is left exactly as before (prep does not decimate it at all). With a face that does not matter (and nothing
+    chosen) the head is not favoured (head False, reason face_off); the hands still are, when their option is on."""
+    chosen_off = (prep_params or {}).get(PARAM) is False
+    face_off = not chosen_off and not head_on(prep_params, face_matters)
+    if chosen_off or (face_off and not hands_on(prep_params)):
+        return {"weighted": False, "reason": "off" if chosen_off else "face_off"}
     if not applies(rec, category_id):
         return {"weighted": False, "reason": "look"}
     if shading != "smooth":
         return {"weighted": False, "reason": "flat"}
     if not mesh_room(mesh_params):
         return {"weighted": False, "reason": "no_room"}
-    return {"weighted": True, "reason": None}
+    return {"weighted": True, "reason": "face_off", "head": False} if face_off else {"weighted": True, "reason": None}
 
 
 def handoff_problem(mesh_params: dict[str, Any] | None, mesh_triangles: Any, prep_triangles: Any, platform: int | None) -> str | None:

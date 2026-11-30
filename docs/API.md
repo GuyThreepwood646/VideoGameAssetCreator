@@ -76,6 +76,7 @@ Running stages (all return {job, version})
   A change with typed words to exactly one view of a non-humanoid asset edits that view's own earlier picture (no turn LoRA; the view's
   `metrics.views.<view>.method` is `edit`); a plain redraw, several views or all views are drawn from the concept.
   `views` on any other step is a 400.
+- A refine whose words would change nothing answers 409 with a plain sentence and makes no version or job: steps prep, rig and export, a 3D build that is not a one-picture TRELLIS one, and every material step but concept (`change_words.py`). An autopilot `refine` fix on prep, rig or export answers 400.
 - POST /api/versions/{vid}/adjust  body { "params": {...} }
   New version in the same stage with parent = vid, produced by re-running the deterministic part with new params.
 - POST /api/versions/{vid}/select -> marks it selected for its stage (and unselects siblings).
@@ -98,7 +99,13 @@ turnaround: views [front,left,back,right,quarter,quarter2,top] (default front, l
 mesh: engine "trellis|hy3d", builder "trellis2|pixal3d" (trellis engine; with none given the category decides: humanoid builds with pixal3d, every other category with trellis2, and a humanoid falls back to trellis2 with a plain `metrics.builder_note` when its hair comes from the library, its model files are missing, or a step 2 picture is missing or flagged; a builder named in params, including the one a version was built with, always wins; pixal3d builds from the front, left, back and right views and is listed, and accepted, only when its model files are present; the knob lists each category's default in `by_category`; recorded in params, metrics.builder and metrics.recipe.mesh.builder; a build records metrics.camera_fov_deg and camera_fov_source), camera_angle (Pixal3D only, degrees 1 to 170; empty is the front picture's own estimate, "picture"; a number is "chosen"), input_view "concept|front|quarter", target_faces, texture_size, upsample (1024|1536), seed, remesh (bool), head_build (bool, humanoid; empty means off), head_crop (0.18 to 0.4, empty means 0.26)
 prep: height_m, symmetric (bool), pivot "base|center", smooth_angle, quarter_pictures (bool, humanoid, default true; false leaves the two three-quarter pictures out of the picture projection and the face pass)
 rig: template "auto|mixamo|generic|none", target_faces, group_per_vertex, bottom_center_origin, bend_test (bool)
-export: lods [ratios], collider "auto|hull|decompose|mesh|none" (default auto), collider_max_parts (1 to 32), formats [fbx, glb], unity (bool), clips_library "ual1|ual2|none", sprites (bool), sprite_directions, sprite_size
+export: lods [ratios], collider "auto|hull|decompose|mesh|none" (default auto), collider_max_parts (1 to 32), formats [fbx, glb], unity (bool), clips_library "ual1|ual2|none", drive_prefab (bool, default false, vehicle), sprites (bool), sprite_directions, sprite_size
+
+`drive_prefab`: step 6 writes `drive.json` (`backend/vgac/drive.py`: `ok`, `reason`, `wheels` of `node`, `radius`, `steer`,
+`drive`, `wheel_nodes`, `notes`) and passes it as `-vgacDrive`; the importer builds `<Name> (drive).prefab` or says why not
+(`unity_report.drivePrefab`, `driveMessage`, `driveNotes`, also in `metrics.unity_howto` and `unity_project_import`).
+It needs 3 or more wheels cut by step 5. Without the setting no argument, file, parameter or report entry is added. A drive
+prefab from an earlier import is never removed. A Unity project without the built-in Vehicles module is told why instead.
 
 ## Additions (2026-11-04)
 
@@ -135,6 +142,17 @@ Housekeeping (2026-11-04, UX review items L and M)
 
 Behaviour notes (2026-11-04 audit)
 - Version.job_id is set for every run, refine and adjust (it was always null before).
+- Assets carry `size` (null until the person answers "How big is it?"): `{size_m, axis}`, or for a building `{grid_footprint, grid_height}`. POST /api/projects/{pid}/assets and PUT /api/assets/{aid} take `size` ({} takes the answer back; 400 out of range). A size set at step 4 (run, adjust, Fix or autopilot `stage_params`) is stored there too. Variants copy it.
+- GET /api/size-reading?category=&prompt= -> `{size_m, axis, word, source: "description|object|category", because}`: what step 4 reads with no answer.
+- `metrics.size_source` can be `asset` (the answer).
+- A step made again (run, Try again, automatic rebuild) takes hand work from the version it replaces: step 5 `added_moves`, `removed_moves`, a chosen `idle_source`; step 4 a chosen `face_yaw` on the same 3D model; step 2 your own side and back pictures when the step 1 picture is the same, else `metrics.own_views_note`; placed points move with a changed model (`metrics.points_note`, `points_carried`). What the request sends wins.
+- Reject marks the version (`metrics.rejected_by`; restore removes it): its moves, points and pictures are not carried on. Versions rejected before the mark existed count as set aside.
+- Placed points on a changed model are turned (a front chosen anew on the same 3D model), mapped from the old model's box to the new one's and set on its nearest surface; a model changed only in its painted picture keeps them exactly. When they cannot be carried the rig is still made, without points (`metrics.points_not_carried`, `points_note`), and the earlier version keeps them. Try again takes the hand work and points of the version it repeats.
+- Try again (`again_of`) on a step 1 picture combined from your pictures combines them again (one version); on your own picture it answers 409.
+- POST /api/assets/{aid}/autopilot with `from_stage` and `stage_params` replaces the stored settings of that step only (none sent for it: its usual settings); the other steps keep theirs.
+- Version `params` holds only what the person set (and records of the request such as `source`, `instruction`); `resolved` holds what the step worked out or used (null on a version made before the two were kept apart). What a version ran with is `{...params, ...resolved}`.
+- POST /api/assets/{aid}/stages/{stage}/run also takes `again_of` (a version id of the same step of the asset, 400 otherwise): Try again. The run starts from what the person set on that version, under `params`; seeds are drawn anew and everything else is worked out again.
+- Version `metrics.size_change` `{was, now, source}` on a clean-up that reads a size (none was set) differing from the one before it; the `size_m` check sentence says so.
 - A cancelled or rejected queued or running version ends as status "rejected" (never "error"), and a reject taken while the job runs stands when the job finishes.
 - A server stop while a job runs puts the job back to "queued" ("re-queued after restart"); autopilots in state "running" resume at startup.
 - GET /api/declared-parts/moving?category=&name=... -> {moving: bool}: whether any named part is a moving one for the category (declared_parts.kind_from_name). The setup form ticks Make it move for it; nothing is saved. 400 for an unknown category.

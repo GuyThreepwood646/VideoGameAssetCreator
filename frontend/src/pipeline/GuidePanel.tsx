@@ -3,7 +3,7 @@
 // the page: it lives here, except in the review state where it is the "Yes, keep it"
 // answer next to the picture.
 import { Link } from 'react-router'
-import { api, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version } from '../api'
+import { api, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, ResumeButton, StopButton, type FixRequest } from '../components/ui'
 import { conceptCountLabel } from '../guide'
@@ -13,6 +13,7 @@ import { failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, 
 import { mergeStepParams } from './stepSettings'
 import { AutopilotCard, FinishCard, isAutopilotActive, isFinished, MakeItAction, type AutopilotActions } from './AutopilotPanel'
 import { MOVEMENT_CATEGORY, movementLabels, movementNotes } from './movement'
+import { pictureKind } from './startOver'
 
 
 export type GuideState = 'blocked' | 'empty' | 'running' | 'stopped' | 'error' | 'review' | 'selected' | 'finished'
@@ -244,7 +245,7 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
       const job = activeJobFor(jobs, versions)
       const progress = job?.progress ?? 0
       // Your own 3D model is read by Blender on this computer: seconds to a minute, not a build's minutes.
-      const importing = job ? job.kind === 'mesh.upload' : versions.some((v) => (v.status === 'queued' || v.status === 'running') && v.params?.engine === 'upload')
+      const importing = job ? job.kind === 'mesh.upload' : versions.some((v) => (v.status === 'queued' || v.status === 'running') && settingsOf(v).engine === 'upload')
       const runEst = importing ? MODEL_IMPORT_SECONDS : est
       const left = job?.status === 'running' ? runEst * (1 - progress) : runEst
       const isVariantRepaint = stage === 'concept' && !!asset.base_asset_id && (job?.kind.includes('refine') || versions.length <= 2)
@@ -288,14 +289,17 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
     }
     case 'error': {
       const failed = versions[versions.length - 1]
-      happened = humanError(failed.error)
-      now = 'Try again, or change the description.'
-      action = (
+      const picture = stage === 'concept' ? pictureKind(asset, failed) : null
+      const retry = tryAgainLabel(stage, { count: 1, picture })
+      happened = retry ? humanError(failed.error) : humanError(failed.error).replace(/ Try again\.$/, '')
+      // The person's own picture cannot be drawn again, so no button that would be refused.
+      now = retry ? 'Try again, or change the description.' : 'Add your picture again, describe the change again, or draw one from the description.'
+      action = retry ? (
         <button type="button" className="primary try-again" disabled={busy} onClick={() => onRetry(failed)} data-try-again>
-          {tryAgainLabel(stage, { count: 1 }) ?? 'Run this step again'}
+          {retry}
           <span className="btn-est">{fmtDuration(est)}</span>
         </button>
-      )
+      ) : null
       extra = (
         <>
           {failed.error ? (

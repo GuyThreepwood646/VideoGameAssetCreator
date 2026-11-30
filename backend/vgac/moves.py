@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import safepath
+from . import redo, safepath
 from .config import Settings, get_settings
 
 log = logging.getLogger("vgac.moves")
@@ -899,7 +899,7 @@ def asset_moves(db: Session, asset: Any, settings: Settings | None = None) -> di
                            "moves": [], "added": [], "removed": [], "others": [], "idle_source": IDLE_LIBRARY}
     if kept is None:
         return out
-    params, metrics = kept.params or {}, kept.metrics or {}
+    params, metrics = redo.used(kept), kept.metrics or {}
     out["added"], out["removed"] = added_list(params), removed_list(params)
     out["idle_source"] = idle_source(params)
     if isinstance(metrics.get("moves"), list):
@@ -951,7 +951,7 @@ def change_moves(db: Session, asset: Any, body: MovesIn, settings: Settings | No
         raise MovesError("Make the skeleton first (the Make it move step), then add moves.", 409)
     if (kept.metrics or {}).get("rigid"):
         raise MovesError("This model has no skeleton, so it cannot take moves.", 409)
-    params = dict(kept.params or {})
+    params = redo.used(kept)
     added, removed = added_list(params), removed_list(params)
     if body.copy_from:
         other = db.get(Asset, body.copy_from)
@@ -1003,7 +1003,7 @@ def change_moves(db: Session, asset: Any, body: MovesIn, settings: Settings | No
     new_params = {"added_moves": added, "removed_moves": removed}
     if idle:
         new_params["idle_source"] = idle
-    v = pipeline.new_version(db, asset, "rig", kept, {**params, **new_params})
+    v = pipeline.new_version(db, asset, "rig", kept, {**redo.carried(db, kept, "tune")[0], **new_params})
     job = pipeline.submit(db, asset, v, "adjust", {"params": {**new_params, "_keep_when_done": True}})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
 

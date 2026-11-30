@@ -21,18 +21,18 @@ import { builtFromNumber,
   type StageId,
   type Suggestion,
   type Version,
-} from '../api'
+  settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { firstStaleStage, isRemovable, isSetAside, isStopped, removeVersionQuestion, STAGES as STAGE_LIST } from '../api'
 import { ResumeButton } from '../components/ui'
 import { ChecksList, Disclosure, isCheckList, MetricChips, PlainChecks, StatusBadge, SubmitTextarea, duration, madeAt, timeAgo, type FixRequest } from '../components/ui'
 import { conceptCountDefault, conceptCountLabel, preferredConceptModel, rememberConceptCount } from '../guide'
-import { FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
+import { COMBINE_AGAIN, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
-import { freshParams, startOverBlocked, startOverState } from './startOver'
+import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
 import { HairRailLine, HairSettingPanel, useHairPanel } from './HairSetting'
 import { useConfirm } from '../components/Confirm'
@@ -45,6 +45,7 @@ import { editLoras, editLoraApplied, editLoraNotes } from '../editLoras'
 import { BriefCard } from './Brief'
 import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
 import { checksBelowBar, finishedBarShown, finishShown, FinishedChecks, GuidePanel, guideState, nextStage } from './GuidePanel'
+import { NOT_READ_NOTE, NOTHING_STARTED, waysHere, wordsReadHere, type Way } from './changeHere'
 import { opensInView, readToolState, toolPath, type ToolFocus } from './openTool'
 import { ConceptView } from './views/ConceptView'
 import { ExportView } from './views/ExportView'
@@ -111,8 +112,9 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const builtFrom = builtFromNumber(asset, prev ?? null, builtVersion)
   const canRun = !prev || !!prevSelected
   const [count, setCount] = useState(conceptCountDefault)
-  // The Try again label names what it will make; none for a picture the person brought and no description (UX-11).
-  const tryLabel = tryAgainLabel(stage, { count, fromPicture: active?.params?.source === 'upload', hasDescription: !!asset.prompt?.trim() })
+  // The Try again label names what it will make; none for a picture the person brought (UX-11).
+  const picture = stage === 'concept' ? pictureKind(asset, active) : null
+  const tryLabel = tryAgainLabel(stage, { count, picture })
   const [busy, setBusy] = useState(false)
   const [changeOpen, setChangeOpen] = useState(false)
   // Settings chosen for the first build of this step (shown while it has no versions); the build buttons send them.
@@ -199,11 +201,13 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), params: { ...(runParams(stage) ?? {}), ...(formSettings(changes) ?? {}) } }))
     })
   // "This step and every step after it": the whole chain from this step, set aside results stay in the history.
+  const keptNote = redoNote(asset, stage, (s) => stagePlain(s, ref?.stages.find((x) => x.id === s) ?? null))
   const startWholeChain = async (changes: Record<string, unknown>) => {
+    const lost = lostByRebuild(asset, redoStart(asset, stage).stage)
     const ok = await confirm.ask({
       title: 'Start this step and every step after it over?',
-      body: 'The current results of this step and of every step after it are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.',
-      confirmLabel: 'Start over from this step',
+      body: `${keptNote ? `${keptNote} The current results of the steps made again` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.${lost ? ` ${lost}` : ''}`,
+      confirmLabel: keptNote ? 'Start over' : 'Start over from this step',
       danger: true,
     })
     if (!ok) return
@@ -251,13 +255,13 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       await api.runStage(asset.id, next, { params: runParams(next) })
       navigate(`/assets/${asset.id}/${next}`)
     })
-  // "Try again" (the keyboard R shortcut finds it by its words): the settings of the version on screen, only the step's
-  // own settings, a new seed, and the step built from what is kept before it.
+  // "Try again" (the keyboard R shortcut finds it by its words): what the person set on the version on screen, a new
+  // seed, everything else worked out again (backend redo.py), and the step built from what is kept before it.
   const tryAgain = (v: Version) =>
     act(async () => {
       // A rig is made again, not reused from another rig of the same model (backend stages/rig.py FRESH_ATTEMPT).
       const fresh = stage === 'rig' ? { fresh_attempt: true } : {}
-      followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), params: { ...freshParams(v.params, schema), ...fresh } }))
+      followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), again_of: v.id, params: fresh }))
     })
 
   // A Fix that opens a tool (2.5): go to the fix's stage, open "Change something" on the kept version and focus
@@ -575,7 +579,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 </p>
                 {nextStage(stage) && (
                   <p className="muted small">
-                    <strong>This step and every step after it</strong> makes this step and each later step again, one after another, from what is kept before each. The current results are set aside in the history.
+                    <strong>This step and every step after it</strong> makes this step and each later step again, one after another, from what is kept before each. The current results are set aside in the history.{keptNote ? ` ${keptNote}` : ''}
                   </p>
                 )}
                 <div className="row-gap">
@@ -713,6 +717,11 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                   await act(() => api.refine(active.id, { instruction, ...(params ? { params } : {}), ...(reference ? { reference_image: reference } : {}), ...(editAddons ? { edit_addons: editAddons } : {}), ...(mask ? { mask_png: mask } : {}) }))
                 }}
                 onAdjust={(params) => act(() => api.adjust(active.id, params))}
+                onWay={(w) => {
+                  if (w.knob) openTool({ stage, knob: w.knob, params: {}, label: w.label })
+                  else if (w.to) navigate(`/assets/${asset.id}/${w.to}`)
+                  else if (w.find) document.querySelector(w.find)?.scrollIntoView({ block: 'center' })
+                }}
               />
             )}
             <Disclosure label="Details" className="details">
@@ -890,7 +899,7 @@ function FilesRow({ version }: { version: Version }) {
 }
 
 function ParamsRow({ version }: { version: Version }) {
-  const entries = Object.entries(version.params).filter(([, v]) => v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+  const entries = Object.entries(settingsOf(version)).filter(([, v]) => v !== null && v !== undefined && v !== '' && typeof v !== 'object')
   if (!entries.length) return null
   return (
     <div className="chips">
@@ -958,7 +967,7 @@ function HappyBlock({
               {tryLabel}
             </button>
           )}
-          {stage === 'concept' && tryLabel && (
+          {stage === 'concept' && tryLabel && tryLabel !== COMBINE_AGAIN && (
             <select value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="How many new pictures" disabled={busy}>
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
@@ -1126,6 +1135,7 @@ function ChangePanel({
   onText: setText,
   onRefine,
   onAdjust,
+  onWay,
 }: {
   stage: StageId
   target: Version
@@ -1142,6 +1152,8 @@ function ChangePanel({
   // views it applies to: the one chosen, or every view for "all views".
   onRefine: (instruction: string, views?: string[], reference?: string, params?: Record<string, unknown>, editAddons?: Record<string, EditChoice>, mask?: string) => Promise<boolean | void> | void
   onAdjust: (params: Record<string, unknown>) => void
+  // Go to one of the ways that do work on a step where typed changes are not used.
+  onWay: (w: Way) => void
 }) {
   const [view, setView] = useState('')
   const [reference, setReference] = useState<string | null>(null)
@@ -1175,11 +1187,16 @@ function ChangePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.nonce])
   const ok = text.trim().length > 0
+  // Where words would change nothing, none are sent: the box says so and names what does work here.
+  const reads = wordsReadHere(stage, asset.category, target)
+  const ways = reads ? [] : waysHere(stage, asset.category, schema, target)
+  const [refused, setRefused] = useState(false)
+  useEffect(() => setRefused(false), [target.id, text])
   const availableViews = TURNAROUND_VIEWS.filter((v) => v in target.files)
   const chosenViews = stage === 'turnaround' ? (view ? [view] : availableViews) : undefined
   // Apply and re-run: with text waiting in Describe the change, both go in one new version.
   const adjustOrBoth = (params: Record<string, unknown>) => {
-    if (!ok) return onAdjust(params)
+    if (!ok || !reads) return onAdjust(params)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setReference(null)
@@ -1192,6 +1209,7 @@ function ChangePanel({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!ok) return
+    if (!reads) return setRefused(true)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, pending?.params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setRefineLoras({})
@@ -1224,7 +1242,7 @@ function ChangePanel({
           <Info term="term.instruction" />
         </div>
         <div className="refine-row">
-          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category)} aria-label="Describe the change" />
+          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category, reads)} aria-label="Describe the change" />
           {stage === 'turnaround' && (
             <select value={view} onChange={(e) => { setView(e.target.value); setMarking(false); setMask(null) }} aria-label="Which view to change">
               <option value="">all views</option>
@@ -1235,15 +1253,33 @@ function ChangePanel({
               ))}
             </select>
           )}
-          <button type="submit" disabled={disabled || !ok} title={pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
-            {pending && ok ? 'Make both changes' : 'Make the change'}
+          <button type="submit" disabled={disabled || !ok} title={!reads ? NOT_READ_NOTE : pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
+            {pending && ok && reads ? 'Make both changes' : 'Make the change'}
           </button>
         </div>
-        <div className="muted small">
-          {pending && ok ? `Your Fine-tune changes go with it (${pending.names.join(', ')}). ` : ''}
-          Enter sends it. The result is a new version; this one stays.
-          {stage === 'mesh' && target.params?.engine !== 'hy3d' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
-        </div>
+        {reads ? (
+          <div className="muted small">
+            {pending && ok ? `Your Fine-tune changes go with it (${pending.names.join(', ')}). ` : ''}
+            Enter sends it. The result is a new version; this one stays.
+            {stage === 'mesh' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
+          </div>
+        ) : (
+          <div className="change-ways">
+            {refused && (
+              <div className="warn-text" role="status">
+                {NOTHING_STARTED}
+              </div>
+            )}
+            <div className="muted small">{NOT_READ_NOTE} What does work here:</div>
+            <div className="change-way-list">
+              {ways.map((w) => (
+                <button key={w.label} type="button" className="small-btn" onClick={() => onWay(w)} disabled={disabled}>
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {takesReference && <ReferencePicture value={reference} onChange={setReference} disabled={disabled} />}
       </form>
       {stage === 'concept' && (
@@ -1255,7 +1291,7 @@ function ChangePanel({
           onChange={(id, choice) => setRefineLoras((cur) => ({ ...cur, [id]: choice }))}
         />
       )}
-      <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={text} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
+      <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
     </div>
   )
 }

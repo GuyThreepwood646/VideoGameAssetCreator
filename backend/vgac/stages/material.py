@@ -13,18 +13,19 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .. import library, quality
+from .. import library, quality, redo, reference
 from ..db import _iso, utcnow
 from ..graphs.material import (TRIAL_DRAW, UPSCALE_OUT, crop_margin, derive_maps, draw_size, is_wood, make_seamless, seam_error, t2i_graph,
                                upscale_graph, upscale_plan, wrap_pad)
 from ..imaging import image_size
 from .base import StageContext, random_seed, slug
+from .concept import clear_own_marks
 
 MAP_KEYS = ("base_color", "normal", "roughness", "height", "metallic", "tile_preview")
 
 
 def _prompt(sc: StageContext, params: dict[str, Any]) -> str:
-    lock = sc.project.style_lock or {}
+    lock = reference.step1_lock(sc.project.style_lock, getattr(sc.asset, "style_preset", None))
     base = (params.get("prompt_override") or "").strip() or sc.asset.prompt.strip()
     block = (lock.get("prompt_block") or "").strip()
     return f"{base} {block}".strip() if block else base
@@ -40,6 +41,7 @@ async def concept_run(sc: StageContext, params: dict[str, Any]) -> None:
     size = int(params.get("width") or await concept_draw_size(sc.client(), sc.asset.prompt, sc.asset.style_preset,
                                                               int(sc.budget["texture"] or 1024)))
     prompt = _prompt(sc, params)
+    clear_own_marks(sc)
     sc.set_params(model="zturbo", seed=seed, width=size, height=size, drawn_size=size, prompt=prompt)
     sc.use_model("zturbo")
     entry = await sc.comfy(t2i_graph(prompt, seed, size, sc.prefix("raw")), message="material surface", base=0.05, span=0.9)
@@ -192,8 +194,8 @@ async def export_run(sc: StageContext, params: dict[str, Any]) -> None:
             continue
         for m in v.metrics.get("models") or []:
             models[m.get("id", m.get("name"))] = m
-        if v.params.get("seed") is not None:
-            seeds[v.stage] = v.params["seed"]
+        if redo.used(v).get("seed") is not None:
+            seeds[v.stage] = redo.used(v)["seed"]
     manifest = {
         "name": sc.asset.name, "export_name": name, "asset_id": sc.asset.id, "project_id": sc.project.id, "version_id": sc.version.id,
         "created_at": _iso(utcnow()), "category": "material", "style_preset": sc.asset.style_preset,
@@ -271,7 +273,7 @@ async def _edit_photo(sc: StageContext, parent, instruction: str, params: dict[s
     if src is None:
         raise FileNotFoundError("the photo is missing")
     seed = int(params.get("seed") or random_seed())
-    sc.set_params(**{**parent.params, **params, "seed": seed, "instruction": instruction, "refine_of": parent.id, "source": "upload_edit"})
+    sc.set_params(**{**redo.for_run(sc, {}), **params, "seed": seed, "instruction": instruction, "refine_of": parent.id, "source": "upload_edit"})
     sc.use_model("qwen_edit")
     sc.use_model("qwen_lightning_lora")
     name = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_refine_src.png")
@@ -282,14 +284,21 @@ async def _edit_photo(sc: StageContext, parent, instruction: str, params: dict[s
     await photo_judge(sc)
 
 
+def _inherited(sc: StageContext) -> dict[str, Any]:
+    """What a material's refine or adjust starts from: as every step, and the prompt its parent was built on."""
+    ran = redo.used(sc.parent)
+    built_on = {"prompt_override": ran["prompt_override"]} if ran.get("prompt_override") else {}
+    return {**built_on, **redo.for_run(sc, {})}
+
+
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
     if sc.version.stage == "concept" and parent is not None and parent.params.get("source") in ("upload", "upload_edit"):
         await _edit_photo(sc, parent, instruction, params)
         return
-    merged = {**(parent.params if parent else {}), **params, "instruction": instruction}
+    merged = {**_inherited(sc), **params, "instruction": instruction}
     if sc.version.stage == "concept":
-        merged["prompt_override"] = f"{_prompt(sc, parent.params if parent else {})} {instruction}".strip()
+        merged["prompt_override"] = f"{_prompt(sc, redo.used(parent))} {instruction}".strip()
         merged["seed"] = params.get("seed") or random_seed()
     await run(sc, merged)
 
@@ -301,9 +310,9 @@ async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
         src = library.version_file(parent, "image", sc.settings)
         if src is None:
             raise FileNotFoundError("the photo is missing")
-        sc.set_params(**{**parent.params, **params})
+        sc.set_params(**{**_inherited(sc), **params})
         sc.register("image", sc.copy_in(src, "image.png"))
         await upload(sc, params)
         return
-    merged = {**(parent.params if parent else {}), **params}
+    merged = {**_inherited(sc), **params}
     await run(sc, merged)

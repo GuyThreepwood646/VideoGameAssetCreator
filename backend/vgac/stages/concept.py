@@ -1,13 +1,14 @@
 """Stage 1, concept: prompt -> image (+ BiRefNet cutout) on instance B.
 
-run: Z-Image Turbo by default; the model comes from params.model, else the project style lock, else the style preset
-(zturbo | zbase | klein | anima | pixel | chroma). The prompt is the category's view words when it has them, the asset
+run: Z-Image Turbo by default; the model comes from params.model, else reference.painter (zturbo | zbase | klein |
+anima | chroma). The words, add-ons, palette and avoid list come from the project style lock, or from the asset's own
+look when the person chose another (reference.step1_lock). The prompt is the category's view words when it has them, the asset
 prompt (ending in a full stop) plus the
 style block, the look's hair sentence (vgac/hairpic.py), a palette sentence when the project style lock names colours,
 the category readiness block, and last the look's face sentence (vgac/hairpic.face_sentence). refine: Qwen-Image-Edit-2511
 instruction edit of the parent image, optionally limited to a mask. adjust: re-run with the parent's params updated.
 
-Add-ons (data/addons.yaml): the recipe's defaults, then the project style lock's `loras` (registry ids, optionally
+Add-ons (data/addons.yaml): the recipe's defaults, then the style lock's `loras` (registry ids, optionally
 "id:strength"), then the version's `addons` knob ({id: off | subtle | normal | strong}). Each is applied only when the
 chosen model is in its base_models; unknown ids are reported in metrics.addons_unknown, never a failure. The version
 records the recipe (metrics.recipe) and the add-ons applied (params.addons_applied, metrics.addons). An add-on the look's
@@ -22,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .. import declared_parts, imaging, reference
+from .. import declared_parts, imaging, redo, reference
 from ..graphs.concept import concept_graph, prompt_with_triggers, save_node
 from ..graphs.qwen_edit import edit_graph
 from .picture_loras import edit_loras
@@ -130,6 +131,11 @@ def _description(sc: StageContext, params: dict[str, Any]) -> str:
     return (params.get("prompt_override") or "").strip() or ((held or {}).get("prompt") or sc.asset.prompt).strip()
 
 
+def look_lock(sc: StageContext) -> dict[str, Any]:
+    """The look settings this picture is painted with (reference.step1_lock)."""
+    return reference.step1_lock(sc.project.style_lock, getattr(sc.asset, "style_preset", None))
+
+
 def project_rules(sc: StageContext) -> list[dict[str, Any]]:
     """The project's rules (style lock "rules") that apply to this asset: scope "all" or the asset's own category."""
     cat = getattr(sc.asset, "category", None)
@@ -171,7 +177,7 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     picture_view when the category's own wording is in the prompt, else None)."""
     from .. import picture_view
 
-    lock = sc.project.style_lock or {}
+    lock = look_lock(sc)
     # Items (vgac/items.py): a character with its items set aside is painted empty-handed; a held item gets its own
     # pose block instead of the rigid prop's.
     from .. import items
@@ -221,13 +227,13 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
 
 
 def resolve_model(sc: StageContext, params: dict[str, Any]) -> str:
-    lock = sc.project.style_lock or {}
-    return params.get("model") or lock.get("model") or sc.style.get("model") or "zturbo"
+    own = getattr(getattr(sc, "asset", None), "concept_model", None)  # the painter chosen for the asset
+    return params.get("model") or own or reference.painter(look_lock(sc), sc.style.get("id"), getattr(sc, "platform", None))[0]
 
 
 def resolve_concept_addons(sc: StageContext, model: str, params: dict[str, Any], rec: dict[str, Any] | None = None) -> dict[str, Any]:
     rec = rec or stage_recipe(sc)
-    lock = sc.project.style_lock or {}
+    lock = look_lock(sc)
     return reference.resolve_addons(model, "concept", rec["addons"], lock.get("loras"), params.get("addons") or None)
 
 
@@ -278,6 +284,15 @@ async def _pose_control(sc: StageContext, model: str, params: dict[str, Any], wi
     return {"image": name, **spec}
 
 
+def clear_own_marks(sc: StageContext) -> None:
+    """A picture painted from words is not the person's own, whatever it was made from: a Fine-tune child starts with its
+    parent's settings, so the marks autopilot.redo_from reads are taken off."""
+    own = getattr(getattr(sc, "version", None), "params", None) or {}
+    marked = {k: None for k in ("source", "upscaled_from") if own.get(k) is not None}
+    if marked:
+        sc.set_params(**marked)
+
+
 async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
     rec = stage_recipe(sc)
     model = resolve_model(sc, params)
@@ -288,7 +303,7 @@ async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
     adds = resolve_concept_addons(sc, model, params, rec)
     applied = adds["applied"]
     prompt, view = prompt_and_view(sc, params)
-    negative = negative_terms(sc, model, (sc.project.style_lock or {}).get("negative") or rec["concept"].get("negative") or None)
+    negative = negative_terms(sc, model, look_lock(sc).get("negative") or rec["concept"].get("negative") or None)
     from .. import items
 
     aside = items.concept_prompt_parts(sc.asset) or {}
@@ -304,6 +319,7 @@ async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
         negative = ", ".join(x for x in (negative, hair_neg) if x)
     if aside.get("set_aside"):
         sc.set_metrics(items_set_aside=aside["set_aside"])
+    clear_own_marks(sc)
     sc.set_params(model=model, seed=seed, width=width, height=height, steps=steps, prompt=prompt, negative=negative or "",
                   picture_view=view, addons_applied={a["id"]: a["strength"] if a["strength"] != "custom" else a["value"] for a in applied})
     sc.set_metrics(recipe=reference.recipe_record(rec, "concept", "addons"), addons=applied, addons_ignored=adds["ignored"],
@@ -346,7 +362,8 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
     try:
         held = getattr(getattr(sc, "asset", None), "held_item", None) or {}
         checks = await asyncio.to_thread(readiness.concept_checks, cutout, sc.category,
-                                         (held.get("label") or "item") if held else None)
+                                         (held.get("label") or "item") if held else None,
+                                         getattr(getattr(sc, "asset", None), "face_matters", None) is not False)
     except (OSError, ValueError) as e:  # an unreadable cutout: no readiness checks, never a failed picture
         sc.set_metrics(readiness_error=str(e)[:200])
         return
@@ -375,10 +392,12 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
 
 
 def _hair_check(sc: StageContext, cutout: Path) -> dict[str, Any] | None:
-    """Hair over the eyes (vgac/hairpic.py), for characters with head hair whose description does not ask for it.
-    Never fails the picture: anything unexpected means no check."""
+    """Hair over the eyes (vgac/hairpic.py), for characters with head hair whose description does not ask for it,
+    and not when the face does not matter. Never fails the picture: anything unexpected means no check."""
     from .. import hairpic
 
+    if getattr(getattr(sc, "asset", None), "face_matters", None) is False:
+        return None
     try:
         params = getattr(getattr(sc, "version", None), "params", None) or {}
         text = (params.get("prompt_override") or "").strip() or (getattr(sc.asset, "prompt", "") or "")
@@ -663,7 +682,7 @@ async def upscale(sc: StageContext, params: dict[str, Any]) -> None:
     photo = sc.asset.style_preset == "realistic_pbr" or parent.params.get("source") in ("upload", "upload_edit")
     plan = upscale_plan(size, float(subject) if subject else None, photo)
     source = "upload_edit" if parent.params.get("source") in ("upload", "upload_edit", None) else parent.params.get("source")
-    sc.set_params(**{**parent.params, "source": source, "upscaled_from": parent.id, "upscale_model": plan["model"],
+    sc.set_params(**{**redo.for_run(sc, {}), "source": source, "upscaled_from": parent.id, "upscale_model": plan["model"],
                      "upscale_factor": plan["factor"], "upload_size": [plan["width"], plan["height"]]})
     sc.use_model("upscale_photo" if photo else "upscale_art")
     name = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_upscale_src.png")
@@ -702,7 +721,7 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     source = "upload_edit" if parent.params.get("source") in ("upload", "upload_edit") else parent.params.get("source")
     if source == "compose":
         source = "compose_edit"  # its folder has no source pictures, so a fine-tune of it paints afresh
-    sc.set_params(**{**reference.inherited_params("concept", parent.params), **params, **refine_own_choices(params), "seed": seed,
+    sc.set_params(**{**redo.for_run(sc, {}), **params, **refine_own_choices(params), "seed": seed,
                      "instruction": instruction, "refine_of": parent.id, "source": source})
     sc.use_model("qwen_edit")
     sc.use_model("qwen_lightning_lora")
@@ -783,11 +802,11 @@ async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
         src = library.version_file(parent, "image", sc.settings)
         if src is None:
             raise FileNotFoundError("the uploaded picture is missing")
-        sc.set_params(**{**reference.inherited_params("concept", parent.params), **params})
+        sc.set_params(**{**redo.for_run(sc, {}), **params})
         sc.register("image", sc.copy_in(src, "image.png"))
         await upload(sc, params)
         return
-    merged = {**reference.inherited_params("concept", parent.params if parent else {}), **params}
+    merged = {**redo.for_run(sc, {}), **params}
     merged.pop("prompt", None)
     merged.pop("addons_applied", None)
     await _generate(sc, merged)

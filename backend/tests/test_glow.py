@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 import yaml
 
 from vgac import glow
@@ -380,3 +381,28 @@ def test_a_box_round_a_whole_object_is_not_a_sign():
     assert finder_worker.OBJECT_MAX_BOX_SHARE < finder_worker.MAX_BOX_SHARE
     src = (REPO / "backend/vgac/finder_worker.py").read_text(encoding="utf-8")
     assert "whole = (MAX_BOX_SHARE if windows else OBJECT_MAX_BOX_SHARE) * W * H" in src
+
+
+@pytest.mark.parametrize("category, carried", [("environment", False), ("vehicle", True), ("prop_rigid", True),
+                                               ("prop_articulated", True)])
+def test_a_lights_glow_is_carried_round_its_part_except_on_buildings(monkeypatch, category, carried):
+    from vgac import srcproject
+
+    class A:
+        T = 4
+        idx = np.arange(16)
+        is_gut = np.zeros(16, bool)
+        shared = 0.0
+        cover_ext = np.ones((4, 4), bool)
+
+    composed = {"projs": [], "alpha": np.ones(16), "base_color": np.ones((4, 4, 3))}
+    monkeypatch.setattr(glow, "Atlas", lambda mesh, size: A())
+    monkeypatch.setattr(srcproject, "compose", lambda *a, **k: composed)
+    monkeypatch.setattr(glow, "glow_compose", lambda *a: composed)
+    monkeypatch.setattr(srcproject, "blend", lambda *a: (np.ones((16, 3)), np.ones(16), None))
+    calls = []
+    monkeypatch.setattr(glow, "spread_lights", lambda atlas, g, seeds, seen, base: calls.append(int(seeds.sum())) or np.zeros(16, bool))
+    kept = {"views": [type("V", (), {"name": "picture"})()], "images": [np.ones((4, 4, 3))], "n_primary": 1, "category": category}
+    em, rec = glow.emission_map({}, kept, 4, [np.ones((4, 4))], [np.ones((4, 4))], np.ones((4, 4, 3)))
+    assert rec["made"] and em is not None                   # the map itself is made either way
+    assert calls == ([16] if carried else [])

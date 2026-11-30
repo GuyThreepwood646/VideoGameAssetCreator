@@ -240,13 +240,20 @@ export type Check = {
 // `check` names a check whose Fix button a warn line shows; without it the line's id is tried.
 export type FinishLine = { id: string; text: string; state: 'ok' | 'warn'; term?: string; check?: string }
 
+// Everything a version ran with: what the person set, then what the step worked out (backend redo.used).
+export function settingsOf(v: { params?: Record<string, unknown>; resolved?: Record<string, unknown> | null }): Record<string, unknown> {
+  return { ...(v.params ?? {}), ...(v.resolved ?? {}) }
+}
 export type Version = {
   id: string
   asset_id: string
   stage: StageId
   parent_version_id: string | null
   status: VersionStatus
+  // What the person set, and records of the request (source, instruction). Read what a version ran with via settingsOf.
   params: Record<string, unknown>
+  // What the step worked out; null or absent for a version made before the two were kept apart.
+  resolved?: Record<string, unknown> | null
   files: Record<string, string>
   metrics: Record<string, unknown>
   job_id: string | null
@@ -260,7 +267,12 @@ export type Version = {
   stopped?: boolean
 }
 
+// "How big is it?": the person's own answer (backend vgac/asset_size.py); a building answers on the grid.
+export type AssetSize = { size_m?: number; axis?: string; grid_footprint?: string; grid_height?: number }
+// What the app takes the size to be from the description alone, and why (GET /api/size-reading).
+export type SizeReading = { size_m: number; axis: string; word: string; source: 'description' | 'object' | 'category'; because: string }
 export type Asset = {
+  size?: AssetSize | null
   id: string
   project_id: string
   name: string
@@ -846,7 +858,8 @@ export type GpuPatch = { enabled?: boolean; allowed_kinds?: GpuKind[]; free_afte
 // default_instance null: each step's usual card.
 export type GpuSharingPatch = { default_instance?: string | null; share_when_busy?: boolean }
 
-export type RunStageBody = { parent_version_id?: string; params?: Record<string, unknown>; count?: number }
+// again_of (Try again): start from the settings the person set on that version.
+export type RunStageBody = { parent_version_id?: string; params?: Record<string, unknown>; count?: number; again_of?: string }
 // reference_image (experimental): a data: URL the concept refine passes to the edit model as a second picture.
 // `views` (Check all sides): several views redrawn together in one new version.
 export type RefineBody = { instruction: string; view?: string; views?: string[]; mask_png?: string; params?: Record<string, unknown>; reference_image?: string; fix_for?: string[]; edit_addons?: Record<string, EditChoice> }
@@ -1043,8 +1056,9 @@ export const api = {
   checkTiers: () => get<CheckTiers>('/api/check-tiers'),
   models: () => get<ModelInfo[]>('/api/models'),
   credits: () => get<CreditsAnswer>('/api/credits'),
-  suggest: (params: { category?: string; style?: string; platform?: string }) => get<Suggestion>('/api/suggest' + q(params)),
+  suggest: (params: { category?: string; style?: string; platform?: string; project_id?: string }) => get<Suggestion>('/api/suggest' + q(params)),
   recipe: (params: { style: string; category: string; platform: string }) => get<Recipe>('/api/recipe' + q(params)),
+  sizeReading: (category: string, prompt: string) => get<SizeReading>('/api/size-reading' + q({ category, prompt })),
   stylePresets: () => get<LookPreset[]>('/api/style-presets'),
 
   // Projects
@@ -1068,7 +1082,7 @@ export const api = {
     pid: string,
     // image: start from a picture (a data: URL); the prompt may then be empty. features: feature photos; step 1 is
     // then one picture combined from them (compose), and a human's face photo is kept as the face close-up.
-    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null },
+    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize },
   ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean }>(`/api/projects/${pid}/assets`, body),
 
   // The people in a feature photo, for the suggested box (backend vgac/people.py). Never blocks the form: a failure is a status.
@@ -1106,7 +1120,7 @@ export const api = {
   styleFromImage: (pid: string, image: string) => post<StyleFromImage>(`/api/projects/${pid}/style-from-image`, { image }),
   getAsset: (id: string) => get<Asset>(`/api/assets/${id}`),
   createVariant: (aid: string, body: { change: string; name?: string }) => post<VariantResult>(`/api/assets/${aid}/variants`, body),
-  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>>) =>
+  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>> & { size?: AssetSize }) =>
     put<Asset>(`/api/assets/${id}`, body),
   deleteAsset: (id: string) => del<DeleteResult>(`/api/assets/${id}`),
 

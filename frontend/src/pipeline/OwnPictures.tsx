@@ -1,7 +1,7 @@
 // Start from your own images on the asset page: "Use my own picture" on the first step, "I have my own side or back
 // views" on the turnaround, and the experimental reference picture in "Change something".
 import { useEffect, useState } from 'react'
-import { api, ApiError, libraryUrl, type Asset, type FaceCloseup, type StageId, type Version } from '../api'
+import { api, ApiError, libraryUrl, type Asset, type FaceCloseup, type StageId, type Version, settingsOf } from '../api'
 import { ImageDrop, type PickedImage } from '../components/ImageDrop'
 import { PICTURE_POSITION_GUIDE } from '../help'
 import { SIZE_ADVICE, sizeNote } from '../pictureSize'
@@ -151,7 +151,7 @@ export function FaceMatters({ asset, busy, act }: { asset: Asset; busy: boolean;
 // the face pass only (backend stages/prep.py FACE_FRESH). A plain rerun reuses the face seeds, so it draws nearly the
 // same face; this is the way to see another attempt at the face without changing anything else.
 function DifferentFace({ active, busy, act, onCreated }: { active: Version | undefined; busy: boolean; act: Act; onCreated: (id: string) => void }) {
-  if (!active || active.stage !== 'prep' || active.status !== 'done' || active.params?.face_detail === false) return null
+  if (!active || active.stage !== 'prep' || active.status !== 'done' || settingsOf(active).face_detail === false) return null
   const go = () =>
     act(async () => {
       const r = await api.adjust(active.id, { face_fresh: true })

@@ -60,7 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import buildpose, colourmatch, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, reference, spikecheck, steptime, texcolour, texfidelity
+from .. import buildpose, change_words, colourmatch, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
@@ -756,7 +756,7 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
     if match_to is not None and maps.get("base_color") is not None:
         try:
             sc.progress(0.77, "Matching the lightness and colour to the picture")
-            view = "front" if views else (sc.version.params or {}).get("input_view")
+            view = "front" if views else redo.used(sc.version).get("input_view")
             four_view = bool(views) and sc.category.get("builder_default") == "pixal3d"  # chroma and region passes: four-view humanoid only
             step1 = lightness_step1(sc)
             metrics["lightness_match"] = await asyncio.to_thread(colourmatch.match_base_colour, Path(glb), Path(match_to),
@@ -1022,17 +1022,17 @@ def with_vars(checks: list[dict[str, Any]], vars: dict[str, Any] | None, suffix:
 
 async def judge(sc: StageContext) -> None:
     rec = stage_recipe(sc)
-    tex_limit, tex_vars = texture_target(rec, sc.budget, baked=True, full_budget=bool((sc.version.params or {}).get("full_budget")))
+    tex_limit, tex_vars = texture_target(rec, sc.budget, baked=True, full_budget=bool(redo.used(sc.version).get("full_budget")))
     checks = with_vars(quality.texture_checks({k: library.version_file(sc.version, k, sc.settings) for k in TEXTURE_KEYS}, tex_limit),
                        tex_vars, "_budget")
     tris = sc.version.metrics.get("triangles")
-    if (sc.version.params or {}).get("engine") == "hy3d":
-        note, hm = raw_triangle_note(rec, sc.version.params, sc.budget, tris)
+    if redo.used(sc.version).get("engine") == "hy3d":
+        note, hm = raw_triangle_note(rec, redo.used(sc.version), sc.budget, tris)
         sc.set_metrics(**hm)
         if note:
             checks.append(note)
     else:
-        limit, tvars = triangle_target(rec, sc.version.params, sc.budget)
+        limit, tvars = triangle_target(rec, redo.used(sc.version), sc.budget)
         if tris is not None and limit:
             checks.append(quality.check("triangle_budget", tris <= limit * (1 + quality.TRIANGLE_BUDGET_TOLERANCE), tris, limit, vars=tvars))
     iou = sc.version.metrics.get("silhouette_iou")
@@ -1048,7 +1048,7 @@ async def judge(sc: StageContext) -> None:
     tc = await colour_check(sc)
     if tc:
         checks.append(tc)
-    checks += await fidelity_checks(sc, rec, (sc.version.params or {}).get("input_view"))
+    checks += await fidelity_checks(sc, rec, redo.used(sc.version).get("input_view"))
     if hairlib.is_library(sc):
         hc = hairlib.fit_check(sc.version.metrics, "mesh")
         if hc:
@@ -1067,7 +1067,7 @@ async def judge(sc: StageContext) -> None:
         checks.append(buildpose.redraw_guard_check("hand_guard", "The hand redraw", hg, int(hg.get("tries") or 1) > 1,
                                                    "It was not used; the 3D model was built from your own picture."))
     extra_builds = int(((sc.version.metrics or {}).get("shape_rebuild") or {}).get("extra_builds") or 0)
-    gc = meshgeom.check(sc.asset.category, sc.version.metrics.get("geometry"), (sc.version.params or {}).get("remesh"), extra_builds)
+    gc = meshgeom.check(sc.asset.category, sc.version.metrics.get("geometry"), redo.used(sc.version).get("remesh"), extra_builds)
     if gc:
         checks.append(gc)
     sc.set_metrics(**quality.summarise(checks))
@@ -1139,11 +1139,11 @@ async def colour_check(sc: StageContext) -> dict[str, Any] | None:
     version is measured once here, from its kept files and the picture it was built from, and the result kept in the
     metrics. None for Hunyuan3D (no base colour), tileable materials and pictures with no cut-out. Never fails the job."""
     m = sc.version.metrics or {}
-    if sc.asset.category == "material" or (sc.version.params or {}).get("engine", "trellis") != "trellis":
+    if sc.asset.category == "material" or redo.used(sc.version).get("engine", "trellis") != "trellis":
         return None
     if not m.get("texture_match") and "texture_match_measured" not in m:
         try:
-            view = (sc.version.params or {}).get("input_view") or sc.category.get("input_view_default") or "concept"
+            view = redo.used(sc.version).get("input_view") or sc.category.get("input_view_default") or "concept"
             pic = _input_image(sc, view)
             match = await asyncio.to_thread(texcolour.measure, sc.file("base_color"), sc.file("glb"), pic)
         except Exception as e:  # noqa: BLE001  (no picture or no texture layout: nothing to compare)
@@ -1232,7 +1232,7 @@ async def _trellis_with_recovery(sc: StageContext, params: dict[str, Any]) -> No
             raise
         # The builder the build actually used: _trellis records it before it draws, and a version that names none
         # takes the category's default, which is not always TRELLIS.2.
-        first = (sc.version.params or {}).get("builder") or builder_of(params)
+        first = redo.used(sc.version).get("builder") or builder_of(params)
         record(first, "out_of_memory")
     sc.progress(0.05, "The graphics card ran out of memory, so it is freed and the 3D model is built again")
     await _free_card(sc)
@@ -1304,13 +1304,24 @@ def inherit(parent_params: dict[str, Any], params: dict[str, Any]) -> dict[str, 
 
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**inherit(parent.params if parent else {}, params), "seed": params.get("seed") or random_seed(), "instruction": instruction}
+    merged = {**inherit(redo.for_run(sc, {}), params), "seed": params.get("seed") or random_seed(), "instruction": instruction}
     for key in EDIT_PARAMS:
         merged.pop(key, None)  # the parent's edit is used below as the picture to edit, never as this version's own
     sc.set_params(instruction=instruction, refine_of=parent.id if parent else None)
-    if ((merged.get("engine") or "trellis") == "trellis" and builder_of(merged) == DEFAULT_BUILDER and instruction.strip()
-            and merged.get("edit_picture") is not False):
-        input_view = merged.get("input_view") or sc.category.get("input_view_default") or "concept"
+    # A change in words edits the build it is made on, so a one-picture parent is built from one picture again, even
+    # where the category's own builder could run now (change_words allows the change on what the parent was built with).
+    ran = (getattr(parent, "resolved", None) or {}).get("builder") if parent is not None else None
+    if not merged.get("builder") and ran == DEFAULT_BUILDER:
+        merged["builder"] = ran
+    one_picture = False
+    if (merged.get("engine") or "trellis") == "trellis" and instruction.strip() and merged.get("edit_picture") is not False:
+        builder = default_builder(sc, merged)[0]
+        if builder != DEFAULT_BUILDER:
+            # The four-view build never reads the edited picture, so no minutes are spent on an unchanged model.
+            raise ValueError(change_words.NOTHING_WOULD_CHANGE + change_words.INSTEAD["mesh"])
+        one_picture = True
+    if one_picture:
+        input_view = merged.get("input_view") or redo.used(parent).get("input_view") or sc.category.get("input_view_default") or "concept"
         merged["input_view"] = input_view
         if sc.file(EDITED_KEY) is None:  # a Resume keeps the edit it already made
             from_parent = _parent_edit(sc, input_view)
@@ -1322,12 +1333,14 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = inherit(parent.params if parent else {}, params)
+    merged = inherit(redo.for_run(sc, {}), params)
     for key in EDIT_PARAMS:
         merged.pop(key, None)
     # Fine-tune of a version built from an edited picture keeps that picture (same engine and view only).
-    input_view = merged.get("input_view") or sc.category.get("input_view_default") or "concept"
+    input_view = merged.get("input_view") or redo.used(parent).get("input_view") or sc.category.get("input_view_default") or "concept"
     kept = _parent_edit(sc, input_view) if (merged.get("engine") or "trellis") == "trellis" and builder_of(merged) == DEFAULT_BUILDER else None
+    if kept is not None:
+        merged["input_view"] = input_view  # the edited picture goes with the view it was made of
     if kept is not None and sc.file(EDITED_KEY) is None:
         sc.register(EDITED_KEY, sc.copy_in(kept, "edited_cutout.png"))
         pic = library.version_file(parent, "edited_picture", sc.settings) if parent else None
@@ -1385,7 +1398,7 @@ def _parent_edit(sc: StageContext, input_view: str) -> Path | None:
     parent = sc.parent
     if parent is None or parent.stage != "mesh" or not (parent.params or {}).get("picture_edit"):
         return None
-    if (parent.params.get("input_view") or sc.category.get("input_view_default") or "concept") != input_view:
+    if (redo.used(parent).get("input_view") or sc.category.get("input_view_default") or "concept") != input_view:
         return None
     p = library.version_file(parent, EDITED_KEY, sc.settings)
     return Path(p) if p is not None and Path(p).is_file() else None

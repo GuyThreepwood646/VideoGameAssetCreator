@@ -163,7 +163,7 @@ Changing a setting affects the next import; nothing already imported is moved. C
 
 If the Unity project is open at the time, the files wait in `Assets/VGAC/<Name>/_incoming/` (this inbox stays there whatever folder you chose) and import themselves the next time you switch to Unity (or use **Tools > VGAC > Import pending assets**).
 
-The files copied into your Unity project (the importer, the spring-bone script and the hair shaders) are MIT-licensed, so they never put your game under the GPL.
+The files copied into your Unity project (the importer, the spring-bone and drive scripts and the hair shaders) are MIT-licensed, so they never put your game under the GPL.
 
 ---
 

@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import check_tiers, meshgeom, pipeline
+from . import change_words, check_tiers, meshgeom, pipeline, redo
 from .db import SET_ASIDE_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -196,7 +196,7 @@ def redraw_pause_reason(v: Version, stop_on: str) -> str | None:
     after step 2 for the person to look at it (UI-47). "Never stop for checks" skips this; so does a step 2 without a redraw."""
     if stop_on == "never" or v.stage != "turnaround":
         return None
-    if (v.params or {}).get("pose_ready") and (v.files or {}).get("pose_ready_picture"):
+    if redo.used(v).get("pose_ready") and (v.files or {}).get("pose_ready_picture"):
         return REDRAW_PAUSE_REASON
     return None
 
@@ -213,7 +213,8 @@ def start(aid: str, until_stage: str = "export", stop_on: str = "block", fix: di
     """fix = {"stage", "params"}: before continuing, run that stage once more (as an adjust of its kept version when
     there is one) with those params; later stages are unkept so they are rebuilt from the fixed result.
     from_stage: go back to that step. It is made again, built on what is kept in the step before it, and every step
-    after it is rebuilt; the results they had are set aside (still in the history).
+    after it is rebuilt; the results they had are set aside (still in the history). The person's own picture or 3D
+    model is kept and the run starts after it (redo_from).
     stage_params = {stage: params}: the settings the person chose for a step's first build; used whenever this run
     starts that step afresh (never for a fix or a resume). None (not given) keeps the settings stored by an earlier
     start, so Resume and going back to an earlier step keep them; a given dict replaces them ({} clears them)."""
@@ -231,15 +232,48 @@ def start(aid: str, until_stage: str = "export", stop_on: str = "block", fix: di
         raise ValueError("fix.op must be refine when given")
     if fix and fix.get("op") == "refine" and not (isinstance(fix.get("instruction"), str) and 0 < len(fix["instruction"]) <= 2000):
         raise ValueError("a refine fix needs an instruction")
+    if fix and fix.get("op") == "refine" and fix.get("stage") in change_words.NEVER_READ:
+        raise ValueError(change_words.NOTHING_WOULD_CHANGE + change_words.INSTEAD[fix["stage"]])
     t = _tasks.get(aid)
     if t is not None and not t.done():
         return _set(aid)
-    # Not given: the stored settings stay (Resume, going back to a step). Given: they are replaced.
-    chosen = {} if stage_params is None else {"stage_params": stage_params or None}
+    # Not given: the stored settings stay (Resume, going back to a step). Given with a step to go back to: they replace
+    # that step's, and the other steps keep theirs. Given for a new run: they replace all of them.
+    chosen: dict[str, Any] = {}
+    if stage_params is not None:
+        with session_factory()() as db:
+            stored = get_state(db.get(Asset, aid)).get("stage_params")
+        chosen = {"stage_params": merged_stage_params(stored, stage_params, from_stage)}
     state = _set(aid, status="running", reason=None, stop_on=stop_on, until_stage=until_stage, started_at=_iso(utcnow()),
                  pending_fix=fix or None, pending_from=from_stage, stopped_by_user=False, note=None, **chosen)
     _tasks[aid] = asyncio.get_running_loop().create_task(_run(aid))
     return state
+
+
+def merged_stage_params(stored: dict | None, given: dict | None, from_stage: str | None) -> dict | None:
+    if not from_stage:
+        return given or None
+    # The step gone back to takes exactly what was sent, so sending none for it means the usual settings.
+    return {**{k: v for k, v in (stored or {}).items() if k != from_stage}, **(given or {})} or None
+
+
+# The steps a newer clean-up leaves behind: they were made from an earlier one.
+AFTER_CLEAN_UP = ("rig", "export")
+
+
+def stale(db: Any, v: Version) -> bool:
+    """A kept skeleton or export made before the kept clean-up and from another one (painted or reshaped since)."""
+    if v.stage not in AFTER_CLEAN_UP:
+        return False
+    kept = pipeline.selected(db, v.asset_id, "prep")
+    if kept is None or kept.created_at <= v.created_at:
+        return False
+    seen: set[str] = set()
+    p: Version | None = v
+    while p is not None and p.stage != "prep" and p.id not in seen:
+        seen.add(p.id)
+        p = db.get(Version, p.parent_version_id) if p.parent_version_id else None
+    return p is not None and p.id != kept.id
 
 
 def resume_all() -> int:
@@ -336,6 +370,40 @@ def _settle_fix(aid: str, vid: str, fallback: str | None, stop_on: str) -> bool:
         return True
 
 
+# Step 1 pictures that came from the person, not from the description (stages/concept.py, compose.py).
+OWN_PICTURES = ("upload", "upload_edit", "compose", "compose_edit")
+
+
+def _current(a: Asset, stage: str) -> Version | None:
+    """The kept finished version of a stage, else the newest finished one."""
+    done = [v for v in a.versions if v.stage == stage and v.status == "done"]
+    return next((v for v in done if v.selected), done[-1] if done else None)
+
+
+def _own_picture(a: Asset, v: Version) -> bool:
+    """"Upscale it" marks a painted picture as an edited upload too, so what it was made bigger from decides."""
+    by_id = {x.id: x for x in a.versions}
+    seen: set[str] = set()
+    while (origin := by_id.get((v.params or {}).get("upscaled_from"))) is not None and origin.id not in seen:
+        seen.add(origin.id)
+        v = origin
+    return (v.params or {}).get("source") in OWN_PICTURES
+
+
+def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
+    """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
+    a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
+    over from the description. frontend/src/pipeline/startOver.ts redoStart says the same on the page."""
+    order = [s for s in STAGE_ORDER if s not in pipeline.skipped_stages(a.category)]
+    model = _current(a, "mesh")
+    if model is not None and (model.params or {}).get("source") == "upload" and STAGE_ORDER.index(stage) <= STAGE_ORDER.index("mesh"):
+        return order[order.index("mesh") + 1], model
+    picture = _current(a, "concept")
+    if stage == "concept" and picture is not None and _own_picture(a, picture):
+        return order[1], picture
+    return stage, None
+
+
 async def _run(aid: str) -> None:
     try:
         while True:
@@ -348,10 +416,13 @@ async def _run(aid: str) -> None:
                 # loop below makes them again from what is kept before that step.
                 frm = state.get("pending_from")
                 if frm:
-                    redo = STAGE_ORDER[STAGE_ORDER.index(frm):]
+                    frm, own = redo_from(a, frm)
+                    if own is not None and not own.selected:
+                        pipeline.select(db, own)
+                    made_again = STAGE_ORDER[STAGE_ORDER.index(frm):]
                     changed: list[Version] = []
                     for v in a.versions:
-                        if v.stage not in redo:
+                        if v.stage not in made_again:
                             continue
                         if v.selected or v.status == "done" or is_stopped(v):
                             v.selected = False
@@ -364,7 +435,7 @@ async def _run(aid: str) -> None:
                     for v in changed:
                         bus.publish_threadsafe({"type": "version", "version": version_to_dict(v)})
                     _set(aid, pending_from=None, stage=frm, version_id=None, job_id=None,
-                         stages_done=[s for s in state.get("stages_done", []) if s not in redo])
+                         stages_done=[s for s in state.get("stages_done", []) if s not in made_again])
                     continue
                 # A requested fix: re-run its stage with the params (adjust of the kept version when one exists),
                 # unkeep everything after it, then let the normal loop pick the result up.
@@ -397,13 +468,13 @@ async def _run(aid: str) -> None:
                     replaced = base if fix.get("op") == "refine" else (kept if kept is not None and kept.status == "done" else None)
                     fallback = kept.id if kept is not None and kept.status == "done" else None
                     if fix.get("op") == "refine" and base is not None:
-                        inherited = {k: val for k, val in reference.inherited_params(fstage, base.params).items() if k != "reference_experimental"}
+                        inherited = {k: val for k, val in redo.carried(db, base, "tune")[0].items() if k != "reference_experimental"}
                         v = pipeline.new_version(db, a, fstage, base, {**inherited, **(fix.get("params") or {})})
                         job = pipeline.submit(db, a, v, "refine", {"instruction": fix["instruction"], "view": None, "mask_png": None,
                                                                     "params": fix.get("params") or {}})
                         pairs = [{"job": job_to_dict(job), "version": version_to_dict(v)}]
                     elif kept is not None and kept.status == "done":
-                        v = pipeline.new_version(db, a, fstage, kept, {**reference.inherited_params(fstage, kept.params), **(fix.get("params") or {})})
+                        v = pipeline.new_version(db, a, fstage, kept, {**redo.carried(db, kept, "tune")[0], **(fix.get("params") or {})})
                         job = pipeline.submit(db, a, v, "adjust", {"params": fix.get("params") or {}})
                         pairs = [{"job": job_to_dict(job), "version": version_to_dict(v)}]
                     else:
@@ -435,6 +506,15 @@ async def _run(aid: str) -> None:
                             break
                         continue
                     sel = pipeline.selected(db, aid, s)
+                    if sel is not None and sel.status == "done" and stale(db, sel):
+                        # Made from a clean-up since replaced: made again from the kept one. It stays kept until the new
+                        # one is, so a failure, a stop or a restart loses nothing.
+                        told = (f"{reference.STAGE_NAMES[s]['plain']}: made again because the clean-up changed after it. The earlier "
+                                "version stays in the history.")
+                        note = get_state(db.get(Asset, aid)).get("note")
+                        if told not in (note or ""):
+                            _set(aid, note=f"{note} {told}" if note else told)
+                        sel = None
                     if sel is not None and sel.status == "done":
                         # A kept picture (the person's own, or one made by hand) is asked about once too.
                         ask = attention_reason(sel, stop_on) if s in ASK_ON_EXISTING and sel.id not in (state.get("asked") or []) else None
@@ -469,7 +549,7 @@ async def _run(aid: str) -> None:
                         return
                     continue
                 # Existing finished versions in this stage (after a pause) are judged instead of re-run.
-                finished = [v for v in a.versions if v.stage == target and v.status == "done"]
+                finished = [v for v in a.versions if v.stage == target and v.status == "done" and not stale(db, v)]
                 if finished:
                     best = sorted(finished, key=_rank, reverse=True)[0]
                     ok, reason = _passes(best, stop_on)

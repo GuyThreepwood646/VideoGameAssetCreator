@@ -25,7 +25,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import library, pipeline, readiness, reference, uploads
+from . import library, pipeline, readiness, redo, reference, uploads
 from .config import get_settings
 from .db import Asset, Project, Version, get_session, job_to_dict, version_to_dict
 from .jobs import JUDGE, active_queue
@@ -103,7 +103,7 @@ def upscale_concept(vid: str, db: Session = Depends(get_session)) -> dict[str, A
     if v.status != "done" or not (v.files or {}).get("image"):
         raise HTTPException(409, "the picture is not finished yet")
     a = db.get(Asset, v.asset_id)
-    nv = pipeline.new_version(db, a, "concept", v, {**(v.params or {})})
+    nv = pipeline.new_version(db, a, "concept", v, redo.carried(db, v, "tune")[0])
     job = pipeline.submit(db, a, nv, "upscale", {"params": {}})
     db.refresh(nv)
     return {"job": job_to_dict(job), "version": version_to_dict(nv)}
@@ -137,7 +137,7 @@ def provided_views_prepare(db: Session, a: Asset, params: dict[str, Any]) -> Cal
             raise HTTPException(400, f"The {view} view picture could not be read. Try adding it again.")
         images[view] = decode_or_400(data, f"{view} view picture")
     params["supplied_views"] = sorted(images)
-    views = list(params.get("views") or reference.category(a.category).get("views") or [])
+    views = list(params.get("views") or [])  # none chosen: the step takes the category's and adds yours
     if views:
         params["views"] = views + [v for v in sorted(images) if v not in views]
 
@@ -162,7 +162,7 @@ def upload_view(vid: str, view: str, body: ViewUploadIn, db: Session = Depends(g
     _check_view(view)
     img = decode_or_400(body.image, f"{view} view picture")
     a = db.get(Asset, parent.asset_id)
-    v = pipeline.new_version(db, a, "turnaround", parent, dict(parent.params))
+    v = pipeline.new_version(db, a, "turnaround", parent, redo.carried(db, parent, "tune")[0])
     _write_view(db, a, v, view, img)
     job = pipeline.submit(db, a, v, "upload", {"params": {}, "view": view})
     db.refresh(v)

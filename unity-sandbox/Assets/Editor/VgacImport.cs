@@ -121,6 +121,19 @@
 // Version 30: the collision meshes of a model with clips are hidden in every prefab. From Version 23 the clip import had
 // switched them back on, drawing them over the model.
 //
+// Version 31: a measured walk or run speed is metres per second on that model and is placed as it is. -vgacSpeedScale applies
+// only to the fall-back speeds (1.4 and 3.5, and the glide's 3.5); before, it also multiplied a creature's measured walk.
+//
+// Also Version 31: the ready-to-drive prefab. With -vgacDrive <drive.json> (a vehicle whose export asks for it; backend/vgac/
+// drive.py says which wheels steer and push, or why there is none) a second prefab "<Name> (drive).prefab" is built: a new
+// root with a Rigidbody, a WheelCollider per wheel and Assets/VgacScripts/VgacDrive.cs (found by name, so a project without
+// it still compiles) over a copy of the model. The wheels' own collision shapes and every kinematic Rigidbody come off, the
+// body's shapes are made convex, and its controller has no wheel layers: the script turns the wheels. The normal prefab, its
+// controller and the preview scene are the same with or without it. A drive prefab from an earlier import is never removed;
+// when none can be built now, the report says that one is out of date. Since Version 31 what the clip import reverts on the
+// instance is set again after it, beside the collision meshes of Version 30: the platform's LOD switch heights, foliage cross-fade, scenery static flags and root motion off. A character's reset to its bind pose is also
+// reverted by that import and is not yet made again.
+//
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
 using System;
@@ -136,7 +149,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "30";
+    public const string Version = "31";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -253,6 +266,23 @@ public static class VgacImport
         public List<ClipFacing> clipFacing = new List<ClipFacing>();  // Version 16: per Humanoid move
         public bool facingMeasured;            // false for Generic rigs and when the measuring copy could not be made
         public float bindFacing;               // degrees: the model's own stance, unanimated
+        public string drivePrefab = "";        // Version 31: "<Name> (drive).prefab" when one was asked for and built
+        public string driveMessage = "";       // asked for and not built: why
+        public List<string> driveNotes = new List<string>();
+    }
+
+    // drive.json (backend/vgac/drive.py plan).
+    [Serializable]
+    class DriveWheel { public string node = ""; public float radius; public bool steer, drive; }
+
+    [Serializable]
+    class DrivePlan
+    {
+        public bool ok;
+        public string reason = "";
+        public List<DriveWheel> wheels = new List<DriveWheel>();
+        public List<string> wheel_nodes = new List<string>();
+        public List<string> notes = new List<string>();
     }
 
     // attachments.json (backend/vgac/items.py equip): per item, its socket and offset in the socket's glTF frame.
@@ -360,6 +390,7 @@ public static class VgacImport
         public string root = "Assets/VGAC";    // -vgacRoot: the folder that holds <Name>/ (Version 28)
         public bool showcase = true;           // -vgacShowcase off: no preview scene (Version 28)
         public string input, name, category = "", hitboxes, movementShape, clipInfo, clips, colliders, sockets, attachments, springs, fingerLimits;
+        public string drive;                   // -vgacDrive: drive.json (Version 31)
         public bool humanoid, keepPose;
         public bool normalMap = true;
         public bool hair;                      // -vgacHair on: the hair's own material (Version 13)
@@ -403,6 +434,7 @@ public static class VgacImport
                 sockets = F("-vgacSockets"),
                 attachments = F("-vgacAttachments"),
                 springs = F("-vgacSprings"),
+                drive = F("-vgacDrive"),
                 scale = ParseFloat(A("-vgacScale"), 1f),
                 speedScale = ParseFloat(A("-vgacSpeedScale"), 1f),
                 lodHeights = ParseFloats(A("-vgacLodHeights")),
@@ -617,13 +649,24 @@ public static class VgacImport
                 lodGroup.RecalculateBounds();
                 report.warnings.Add("LODGroup built by script, not by importer naming");
             }
-            else if (lodGroup != null && heightsOk)
+            // G20 part one: foliage fades between detail levels instead of popping. Not time-animated: each level
+            // fades over the last quarter of its screen-height range.
+            bool fades = CrossFadeCategories.Contains(category);
+            void SetLodLevels()
             {
-                var own = lodGroup.GetLODs();
-                for (int i = 0; i < own.Length; i++) own[i].screenRelativeTransitionHeight = a.lodHeights[i];
-                lodGroup.SetLODs(own);
-                lodGroup.RecalculateBounds();
+                var group = instance.GetComponentInChildren<LODGroup>();
+                if (group == null) return;
+                if (fades) { group.fadeMode = LODFadeMode.CrossFade; group.animateCrossFading = false; }
+                var own = group.GetLODs();
+                for (int i = 0; i < own.Length; i++)
+                {
+                    if (heightsOk) own[i].screenRelativeTransitionHeight = a.lodHeights[i];
+                    if (fades) own[i].fadeTransitionWidth = CrossFadeWidth;
+                }
+                group.SetLODs(own);
+                group.RecalculateBounds();
             }
+            SetLodLevels();
             if (lodGroup != null && movers.Count > 0)
             {
                 // Version 23: each moving piece's levels join the body's (by the _LOD<n> ending), so a piece draws one
@@ -655,25 +698,20 @@ public static class VgacImport
                 }
             }
             else report.warnings.Add("no LODGroup");
-            // G20 part one: foliage fades between detail levels instead of popping. Not time-animated: each level
-            // fades over the last quarter of its screen-height range.
-            if (lodGroup != null && CrossFadeCategories.Contains(category))
-            {
-                lodGroup.fadeMode = LODFadeMode.CrossFade;
-                lodGroup.animateCrossFading = false;
-                var fl = lodGroup.GetLODs();
-                for (int i = 0; i < fl.Length; i++) fl[i].fadeTransitionWidth = CrossFadeWidth;
-                lodGroup.SetLODs(fl);
-                report.lodFadeWidth = CrossFadeWidth;
-            }
+            if (lodGroup != null && fades) report.lodFadeWidth = CrossFadeWidth;
             if (lodGroup != null) report.lodFadeMode = lodGroup.fadeMode.ToString();
 
             // G17: environment pieces are static for baked light and batching.
-            if (category == "environment")
+            void SetSceneryStatic()
             {
+                if (category != "environment") return;
                 var flags = StaticEditorFlags.ContributeGI | StaticEditorFlags.BatchingStatic;
                 foreach (var t in instance.GetComponentsInChildren<Transform>(true))
                     if (!movers.Any(mv => t.IsChildOf(mv))) GameObjectUtility.SetStaticEditorFlags(t.gameObject, flags);  // Version 23: moving pieces stay dynamic
+            }
+            SetSceneryStatic();
+            if (category == "environment")
+            {
                 report.staticFlags.Add("ContributeGI");
                 report.staticFlags.Add("BatchingStatic");
             }
@@ -744,6 +782,11 @@ public static class VgacImport
                 if (avatar != null && avatar.isHuman && avatar.isValid) FaceForward(fbxPath, new[] { importer }, report);
                 clipSet = LoadClips(fbxPath);
             }
+            // Setting the clips imports the model again, which puts the model's own values back on the instance: the settings
+            // made above on its own objects are made again (the materials and the hidden collision meshes before the save).
+            SetLodLevels();
+            SetSceneryStatic();
+            animator.applyRootMotion = false;
             // Which measured moves the controller plays (by asset and name).
             foreach (var f in report.clipFacing)
             {
@@ -799,6 +842,7 @@ public static class VgacImport
             report.prefab = prefabPath;
             // Items: a second prefab with them under their sockets; the bare prefab above stays clean.
             if (rigged && a.attachments != null) BuildEquipped(prefabPath, a.attachments, assetDir, name, input, report);
+            if (a.drive != null) BuildDrive(prefabPath, a.drive, assetDir, name, rigged, clipSet, a.clipInfo, report);
             report.ok = true;
             if (a.showcase) report.showcase = PlaceInShowcase(prefabPath, Arg("-vgacHdri"), report.warnings);
         }
@@ -1176,6 +1220,124 @@ public static class VgacImport
         }
         AssetDatabase.SaveAssets();
         return ctrl;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The ready-to-drive prefab (Version 31)
+
+    public static Type DriveType() =>
+        AppDomain.CurrentDomain.GetAssemblies().Select(asm => asm.GetType("VgacDrive", false)).FirstOrDefault(t => t != null);
+
+    // Builds "<name> (drive).prefab" beside the normal one, or says in report.driveMessage why not. Never fails the import.
+    static void BuildDrive(string prefabPath, string planPath, string assetDir, string name, bool rigged, List<AnimationClip> clips,
+                           string clipInfo, Report report)
+    {
+        var drivePath = assetDir + "/" + name + " (drive).prefab";
+        void No(string why)
+        {
+            report.driveMessage = why;
+            if (File.Exists(drivePath))
+                report.driveMessage += " " + drivePath + " is from an earlier import and is out of date; it was left as it was.";
+            report.warnings.Add("no drive prefab: " + report.driveMessage);
+        }
+        GameObject root = null;
+        try
+        {
+            var plan = File.Exists(planPath) ? JsonUtility.FromJson<DrivePlan>(File.ReadAllText(planPath)) : null;
+            if (plan == null) { No("The drive plan was not found."); return; }
+            if (!plan.ok) { No(plan.reason); return; }
+            if (rigged) { No("It has a skeleton, and a drive is made only for a vehicle without one."); return; }
+            var type = DriveType();
+            if (type == null) { No("The drive script Assets/VgacScripts/VgacDrive.cs is not in the project."); return; }
+            var bare = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            root = new GameObject(name + " (drive)");
+            var model = (GameObject)PrefabUtility.InstantiatePrefab(bare);
+            if (PrefabUtility.IsPartOfPrefabInstance(model))
+                PrefabUtility.UnpackPrefabInstance(model, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            model.name = name;
+            model.transform.SetParent(root.transform, true);
+            var all = model.GetComponentsInChildren<Transform>(true);
+            var movers = all.Where(t => t.name.EndsWith("_Pivot")).SelectMany(p => p.Cast<Transform>().Where(c => c.name + "_Pivot" == p.name)).ToList();
+            var wheelMovers = movers.Where(m => plan.wheel_nodes.Contains(m.name)).ToList();
+
+            var visuals = new List<Transform>();
+            var radii = new List<float>();
+            foreach (var w in plan.wheels)
+            {
+                var mover = wheelMovers.FirstOrDefault(m => m.name == w.node);
+                if (mover == null) { No("The wheel " + w.node + " is not in the model."); return; }
+                // As drawn in Unity, so it carries any import scale: from the axle down to the lowest point of the wheel's own
+                // most detailed mesh. Its bounding box would take in whatever else was cut off with it.
+                var seen = mover.GetComponentsInChildren<MeshFilter>(true).Where(m => m.sharedMesh != null && m.GetComponent<MeshRenderer>() != null && !IsColliderName(m.name))
+                    .OrderBy(m => m.name.EndsWith("_LOD0") ? 0 : 1).FirstOrDefault();
+                float r = seen != null ? mover.parent.position.y - seen.sharedMesh.vertices.Min(v => seen.transform.TransformPoint(v).y) : w.radius;
+                if (r <= 0f) r = w.radius;
+                if (w.radius > 0f && Mathf.Abs(r / w.radius - 1f) > 0.25f)
+                    report.driveNotes.Add("Wheel " + w.node + " is " + (r / w.radius).ToString("0.00") + " times the size the export gave; the drawn size is used.");
+                visuals.Add(mover.parent);
+                radii.Add(r);
+            }
+
+            // The wheels' own shapes and the kinematic bodies would push the moving vehicle and prop it up.
+            foreach (var m in wheelMovers)
+                foreach (var c in m.GetComponentsInChildren<Collider>(true)) UnityEngine.Object.DestroyImmediate(c);
+            foreach (var rb in model.GetComponentsInChildren<Rigidbody>(true)) UnityEngine.Object.DestroyImmediate(rb);
+            foreach (var mc in model.GetComponentsInChildren<MeshCollider>(true))
+                if (!mc.convex)
+                {
+                    mc.convex = true;  // a moving body cannot carry a hollow shape
+                    report.driveNotes.Add("The collision shape was made convex, as a moving vehicle needs.");
+                }
+
+            var drawnBody = model.GetComponentsInChildren<MeshRenderer>(true).Where(m => !IsColliderName(m.name)
+                && !m.name.EndsWith("_LOD1") && !m.name.EndsWith("_LOD2") && !m.name.EndsWith("_LOD3")).ToList();
+            var size = drawnBody[0].bounds;
+            foreach (var m in drawnBody) size.Encapsulate(m.bounds);
+            float ground = Enumerable.Range(0, visuals.Count).Min(i => visuals[i].position.y - radii[i]);
+            float wheel = radii.Average();
+            var shapes = model.GetComponentsInChildren<Collider>(false).Where(c => c.enabled && !c.isTrigger).ToList();
+            if (shapes.Count == 0)
+            {
+                var box = root.AddComponent<BoxCollider>();
+                float floor = ground + wheel;
+                box.center = new Vector3(size.center.x, (floor + size.max.y) / 2f, size.center.z);
+                box.size = new Vector3(size.size.x, Mathf.Max(wheel, size.max.y - floor), size.size.z);
+                report.driveNotes.Add("The model had no collision shape, so the drive prefab has one box.");
+            }
+            else
+            {
+                Physics.SyncTransforms();
+                if (shapes.Min(c => c.bounds.min.y) - ground < 0.25f * wheel)
+                    report.driveNotes.Add("The body's collision shapes reach almost to the ground and may drag.");
+                float margin = Mathf.Min(Physics.defaultContactOffset, 0.02f * wheel);
+                foreach (var c in shapes) c.contactOffset = margin;
+            }
+
+            var animator = model.GetComponent<Animator>();
+            if (animator != null)
+            {
+                var others = movers.Except(wheelMovers).ToList();
+                animator.runtimeAnimatorController = others.Count > 0 && clips != null && clips.Count > 0
+                    ? BuildPartsController(assetDir + "/" + name + " (drive).controller", clips, others, ReadPartInfo(clipInfo), new Report(), model.transform)
+                    : null;
+            }
+
+            root.AddComponent<Rigidbody>();
+            var comp = root.AddComponent(type);
+            type.GetMethod("Setup").Invoke(comp, new object[] { visuals.ToArray(), radii.ToArray(),
+                plan.wheels.Select(w => w.steer).ToArray(), plan.wheels.Select(w => w.drive).ToArray(), size });
+            report.driveNotes.AddRange(plan.notes);
+            PrefabUtility.SaveAsPrefabAsset(root, drivePath);
+            report.drivePrefab = drivePath;
+        }
+        catch (Exception e)
+        {
+            No("Building it failed: " + (e.InnerException ?? e).Message);
+        }
+        finally
+        {
+            if (root != null) UnityEngine.Object.DestroyImmediate(root);
+        }
     }
 
     // The collision meshes' drawings, switched off: the shapes themselves are the colliders under Colliders. A moving piece's
@@ -2214,6 +2376,17 @@ public static class VgacImport
         return c.speed_mps > 0f ? (float?)c.speed_mps : null;
     }
 
+    // The Speed values of walk and run in the blend tree. A measured speed is already metres per second on this model; only the
+    // fall-backs (1.4 and 3.5 for a 1.8 m person) are scaled, and a fall-back stays on its side of a measured other.
+    public static float[] CycleSpeeds(float? walkMeasured, float? runMeasured, float speedScale)
+    {
+        float walk = walkMeasured ?? 1.4f * speedScale;
+        float run = runMeasured ?? 3.5f * speedScale;
+        if (!runMeasured.HasValue && walkMeasured.HasValue && run <= walk) run = walk * 3.5f / 1.4f;
+        if (!walkMeasured.HasValue && runMeasured.HasValue && walk >= run) walk = run * 1.4f / 3.5f;
+        return new[] { walk, run };
+    }
+
     static string SpeedText(AnimationClip clip, float? measured, string dflt)
     {
         if (clip == null) return "none";
@@ -2573,8 +2746,9 @@ public static class VgacImport
         // (Version 26) a shared-library walk whose row says source "library". A run from the shared library keeps its default.
         var walkMeasured = MeasuredSpeed(side, "walk", walk, ownFbx);
         var runMeasured = MeasuredSpeed(side, "run", run, ownFbx);
-        if (walk) cycle.Add((walk, (walkMeasured ?? 1.4f) * speedScale));
-        if (run) cycle.Add((run, (runMeasured ?? 3.5f) * speedScale));
+        var speeds = CycleSpeeds(walkMeasured, runMeasured, speedScale);
+        if (walk) cycle.Add((walk, speeds[0]));
+        if (run) cycle.Add((run, speeds[1]));
         info.speedSource = "walk " + SpeedText(walk, walkMeasured, "1.4") + "; run " + SpeedText(run, runMeasured, "3.5");
         if (side != null && side.TryGetValue("attack", out var atk) && atk.hit_frame >= 0)
             info.attackHit = "frame " + atk.hit_frame + " at " + atk.hit_time.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " s (" + atk.hit_end + ")";

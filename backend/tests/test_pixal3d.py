@@ -377,7 +377,12 @@ def test_a_refine_of_a_pixal3d_version_does_not_edit_the_front_picture(build_env
     sc = _SC(build_env.dir, {}, build_env.files)
     sc.parent = SimpleNamespace(id="parent01", stage="mesh", params={"engine": "trellis", "builder": "pixal3d", "input_view": "front"})
     sc.settings = SimpleNamespace(stage_instances={})
-    asyncio.run(mesh_stage.refine(sc, "make the boots red", None, None, {}))
+    # Words alone would change nothing in a four-view build: refused, with nothing built.
+    with pytest.raises(ValueError, match="Nothing was started"):
+        asyncio.run(mesh_stage.refine(sc, "make the boots red", None, None, {}))
+    assert not built
+    # A refine that does run (no words) builds from the four views and edits no picture.
+    asyncio.run(mesh_stage.refine(sc, "", None, None, {}))
     assert built and built[0]["builder"] == "pixal3d"
 
 

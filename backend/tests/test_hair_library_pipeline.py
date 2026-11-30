@@ -846,13 +846,13 @@ def test_autopilot_end_to_end_with_a_poor_fit_warns_and_does_not_pause_then_the_
     assert set(sel) == {"concept", "turnaround", "mesh", "prep", "rig", "export"}
     fit = next(x for x in sel["mesh"]["metrics"]["checks"] if x["name"] == "hair_fit")
     assert not fit["passed"] and fit["severity"] == "warn"
-    assert sel["prep"]["metrics"]["hair_library"]["attached"] and sel["prep"]["params"]["hair_style_source"] == "best"
+    assert sel["prep"]["metrics"]["hair_library"]["attached"] and ran(sel["prep"])["hair_style_source"] == "best"
     # The panel says nothing fits well and offers the picks.
     panel = c.get(f"/api/assets/{aid}/hair").json()
     assert panel["source"] == "library" and panel["available"] and panel["nothing_fits"] and panel["best"] == CARDS
     assert [x["style"] for x in panel["candidates"]] == [CARDS, SHELL] and panel["candidates"][0]["picture_url"].startswith("/api/library/")
     assert panel["applied"]["style"] == CARDS and panel["family"] == "ponytail"
-    assert panel["allowance"] == sel["prep"]["params"]["hair_allowance"] == expected_allowance()
+    assert panel["allowance"] == ran(sel["prep"])["hair_allowance"] == expected_allowance()
     assert f'"{CATALOGUE[CARDS]["name"]}"' in panel["sentence"] and CARDS not in panel["sentence"]
     # The Fix on hair_fit: today's hair comes back and the asset setting flips to model.
     fix = {k: v for k, v in fit["fix"].items() if k != "label"}
@@ -864,8 +864,8 @@ def test_autopilot_end_to_end_with_a_poor_fit_warns_and_does_not_pause_then_the_
     assert full["hair"]["source"] == "model" and full["hair"]["changed_by"] == "fix"
     mesh = next(v for v in full["stages"]["mesh"] if v["id"] == full["selected"]["mesh"])
     prep = next(v for v in full["stages"]["prep"] if v["id"] == full["selected"]["prep"])
-    assert mesh["params"]["hair_source"] == "model" and "hair_library" not in mesh["metrics"]
-    assert "hair_library" not in prep["metrics"] and "hair_style" not in prep["params"]
+    assert ran(mesh)["hair_source"] == "model" and "hair_library" not in mesh["metrics"]
+    assert "hair_library" not in prep["metrics"] and "hair_style" not in ran(prep)
     assert prep["metrics"]["hair_detail"]["skipped"] != "library"
     assert c.get(f"/api/assets/{aid}/hair").json()["rebuild"] is None
 
@@ -884,7 +884,7 @@ def test_off_through_the_app_all_six_steps_carry_no_hair_keys(app_client, lane1,
     new_files = set().union(*(ADDED_ON[s]["files"] for s in ADDED_ON))
     for stage, versions in full["stages"].items():
         for v in versions:
-            assert not new_params & set(v["params"]), stage
+            assert not new_params & set(ran(v)), stage
             assert not new_files & set(v["files"]), stage
             assert not {"hair_library", "bald", "body_glb_hash", "hair_library_note"} & set(v["metrics"]), stage
             job = c.get(f"/api/jobs/{v['job_id']}").json() if v.get("job_id") else None
@@ -906,15 +906,15 @@ def test_stop_and_resume_through_the_app_keeps_the_bald_seed(app_client, engines
     engines.hold_edit = True
     out = c.post(f"/api/assets/{aid}/stages/turnaround/run", json={}).json()
     vid = out["version"]["id"]
-    _until(lambda: c.get(f"/api/versions/{vid}").json()["params"].get("bald_seed") and engines.in_edit)
-    seed = c.get(f"/api/versions/{vid}").json()["params"]["bald_seed"]
+    _until(lambda: ran(c.get(f"/api/versions/{vid}").json()).get("bald_seed") and engines.in_edit)
+    seed = ran(c.get(f"/api/versions/{vid}").json())["bald_seed"]
     c.post(f"/api/assets/{aid}/stop", json={"stage": "turnaround"})
     _until(lambda: c.get(f"/api/versions/{vid}").json()["stopped"])
     engines.hold_edit = False
     c.post(f"/api/assets/{aid}/resume", json={"stage": "turnaround"})
     _until(lambda: c.get(f"/api/versions/{vid}").json()["status"] == "done")
     v = c.get(f"/api/versions/{vid}").json()
-    assert v["params"]["bald_seed"] == seed and v["metrics"]["bald"]["seed"] == seed
+    assert ran(v)["bald_seed"] == seed and v["metrics"]["bald"]["seed"] == seed
     assert c.get(f"/api/jobs/{out['job']['id']}").json()["status"] == "done"
 
 
@@ -1222,6 +1222,11 @@ def test_a_bearded_bald_picture_warns_as_face_changed_and_the_redraw_keeps_the_c
 # --- a Fix is the person's decision: its result is kept, never re-ranked against older versions ----------------------------
 
 
+def ran(v: dict) -> dict:
+    """Every setting a version (as the API gives it) ran with: chosen and worked out."""
+    return {**v["params"], **(v.get("resolved") or {})}
+
+
 def _kept(c, aid, stage):
     full = c.get(f"/api/assets/{aid}").json()
     return next(v for v in full["stages"][stage] if v["id"] == full["selected"][stage]), full
@@ -1246,11 +1251,11 @@ def test_use_the_hair_built_with_the_3d_model_keeps_todays_chain_even_when_the_b
     lane1.score = 0.77
     aid = _library_asset_done(c)
     old_mesh, _ = _kept(c, aid, "mesh")
-    assert old_mesh["params"]["hair_source"] == "library" and "hair_fit" not in old_mesh["metrics"]["checks_failed"]
+    assert ran(old_mesh)["hair_source"] == "library" and "hair_fit" not in old_mesh["metrics"]["checks_failed"]
     st = _fix(c, aid, {"stage": "mesh", "params": {"hair_source": "model"}})
     assert st["status"] == "done" and st["reason"] is None, st
     mesh, full = _kept(c, aid, "mesh")
-    assert mesh["id"] != old_mesh["id"] and mesh["params"]["hair_source"] == "model"
+    assert mesh["id"] != old_mesh["id"] and ran(mesh)["hair_source"] == "model"
     assert mesh["metrics"]["checks_passed"] < old_mesh["metrics"]["checks_passed"]
     assert {v["id"]: v for v in full["stages"]["mesh"]}[old_mesh["id"]]["status"] == "rejected"
     assert full["hair"]["source"] == "model"
@@ -1267,7 +1272,7 @@ def test_fit_the_hair_again_with_more_cover_is_kept_though_it_passes_fewer_check
     st = _fix(c, aid, {"stage": "prep", "params": {"hair_cover": "more"}})
     assert st["status"] == "done", st
     prep, full = _kept(c, aid, "prep")
-    assert prep["id"] != old_prep["id"] and prep["params"]["hair_cover"] == "more"
+    assert prep["id"] != old_prep["id"] and ran(prep)["hair_cover"] == "more"
     assert prep["metrics"]["checks_passed"] < old_prep["metrics"]["checks_passed"] and "hair_fit" in prep["metrics"]["checks_failed"]
     assert prep["metrics"]["hair_library"]["reused_body_of"] == old_prep["id"]  # only the hair was fitted again
     rig, _ = _kept(c, aid, "rig")
@@ -1285,10 +1290,10 @@ def test_make_the_bald_picture_again_is_kept_and_the_3d_model_is_built_from_it(a
     st = _fix(c, aid, {"stage": "turnaround", "params": {"bald_only": True, "bald_seed": None}})
     assert st["status"] == "done", st
     turn, full = _kept(c, aid, "turnaround")
-    assert turn["id"] != old_turn["id"] and turn["params"]["bald_seed"] != old_turn["params"]["bald_seed"]
+    assert turn["id"] != old_turn["id"] and ran(turn)["bald_seed"] != ran(old_turn)["bald_seed"]
     assert "bald_picture" in turn["metrics"]["checks_failed"] and not old_turn["metrics"]["checks_failed"]
     mesh, _ = _kept(c, aid, "mesh")
-    assert mesh["parent_version_id"] == turn["id"] and mesh["params"]["hair_source"] == "library"
+    assert mesh["parent_version_id"] == turn["id"] and ran(mesh)["hair_source"] == "library"
     from vgac.config import get_settings
 
     lib = get_settings().library_path

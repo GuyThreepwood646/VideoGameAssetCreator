@@ -60,7 +60,7 @@ def test_several_views_go_to_the_job_once_each(client):  # noqa: F811
 
 def test_all_views_go_to_the_job(client):  # noqa: F811
     aid, tid = _turnaround_version(client)
-    every = list(client.get(f"/api/versions/{tid}").json()["params"]["views"])
+    every = list(turnaround.DEFAULT_VIEWS)  # none was chosen; the stand-in engine records nothing
     out = client.post(f"/api/versions/{tid}/refine", json={"instruction": "remove the people", "views": every}).json()
     assert _payload(out["job"]["id"])["views"] == every and len(every) >= 3
 

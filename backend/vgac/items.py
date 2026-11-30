@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import library, reference, sockets
+from . import library, redo, reference, sockets
 from .blender import itemfit
 from .config import get_settings
 from .db import Asset, Version, asset_to_dict, get_session, session_factory
@@ -606,8 +606,8 @@ def _unique_name(db: Session, project_id: str, name: str) -> str:
 
 
 def make_item(db: Session, character: Asset, tid: str, phrase: str | None = None, description: str | None = None) -> Asset:
-    """A new item asset linked to the character: "<Character> - <item>", prop_rigid, the character's style, platform
-    and painter. Created, not run."""
+    """A new item asset linked to the character: "<Character> - <item>", prop_rigid, the character's style, platform,
+    painter and folder, and Make it move as any other solid object starts. Created, not run."""
     t = item_type(tid)
     if not t:
         raise ValueError(f"unknown item type {tid!r}")
@@ -618,6 +618,8 @@ def make_item(db: Session, character: Asset, tid: str, phrase: str | None = None
                  category="prop_rigid", style_preset=character.style_preset, platform_target=character.platform_target, prompt=prompt)
     item.parts = []
     item.concept_model = character.concept_model
+    item.folder_id = character.folder_id
+    item.make_it_move = bool(reference.category(item.category).get("moves_by_default", True))
     item.held_item = {"type": tid, "label": label, "kind": t.get("kind"), "phrase": phrase, "character_id": character.id,
                       "character_name": character.name}
     db.add(item)
@@ -830,7 +832,7 @@ def after_autopilot(aid: str) -> None:
         if not p["needs_update"]:
             _set_build(aid, {"status": "done"})
             return
-        v = pipeline.new_version(db, a, "export", ex, dict(ex.params))
+        v = pipeline.new_version(db, a, "export", ex, redo.carried(db, ex, "tune")[0])
         job = pipeline.submit(db, a, v, "adjust", {"params": {}})
         _set_build(aid, {"status": "equipping", "version_id": v.id, "job_id": job.id})
 
@@ -1059,7 +1061,7 @@ async def equip(sc: Any, name: str) -> dict[str, Any] | None:
             continue
         # The folder is the item's id, not its export name: the export name repeats in every file name, and the path
         # must stay under the library folder limit (library.py). The stored relative paths are what readers use.
-        export_name = ex.params.get("export_name") or Path(files["glb"]).stem
+        export_name = redo.used(ex).get("export_name") or Path(files["glb"]).stem
         folder = str(it.id)[:library.ID_CHARS]
         d = items_dir / folder
         d.mkdir(parents=True, exist_ok=True)
@@ -1417,7 +1419,7 @@ def fit_attachment(aid: str, att_id: str, db: Session = Depends(get_session)) ->
         raise HTTPException(409, "finish the character first")
     at["fit_request"] = True
     _save_att(db, a, i, at)
-    v = pipeline.new_version(db, a, "export", ex, {k: x for k, x in dict(ex.params).items() if k != "fit_items"})
+    v = pipeline.new_version(db, a, "export", ex, {k: x for k, x in redo.carried(db, ex, "tune")[0].items() if k != "fit_items"})
     job = pipeline.submit(db, a, v, "adjust", {"params": {}})
     _set_build(a.id, {"status": "equipping", "version_id": v.id, "job_id": job.id, "fitting": at["id"]})
     return {"job": job_to_dict(job), "version": version_to_dict(v), "attachment": at}
@@ -1445,7 +1447,7 @@ def apply_items(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
     ex = pipeline.selected(db, a.id, "export")
     if ex is None or ex.status != "done":
         raise HTTPException(409, "finish the character first")
-    v = pipeline.new_version(db, a, "export", ex, dict(ex.params))
+    v = pipeline.new_version(db, a, "export", ex, redo.carried(db, ex, "tune")[0])
     job = pipeline.submit(db, a, v, "adjust", {"params": {}})
     _set_build(a.id, {"status": "equipping", "version_id": v.id, "job_id": job.id})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}

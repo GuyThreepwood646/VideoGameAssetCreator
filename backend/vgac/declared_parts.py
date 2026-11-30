@@ -16,8 +16,8 @@ Two levels, both plain JSON:
   drawer -> slide), else separate.
 - A finished rig version places them: its own parts.json, a list of {name, kind, location}. A location is a point on
   the model in its rest pose, in metres, in the rig GLB's own frame (glTF: Y up, the character facing +Z). The
-  location lives on the version because a new mesh moves every point; a location is only ever read from the version
-  it was set on.
+  location lives on the version because a new mesh moves every point. A rig made again takes the earlier points, and
+  where the model's shape or front changed they are carried onto the new one first (stages/rig.py carry_points).
 
 Nothing here touches Blender. blender/springs.py reads the rig's declared list through rig.py, which calls
 `for_springs` below.

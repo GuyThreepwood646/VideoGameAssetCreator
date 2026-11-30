@@ -1,6 +1,6 @@
-"""F18: a common object named in the description takes its real size (data/object_sizes.yaml), on object categories
-only. A size written in the text still wins, the subject of the description wins over other named objects, and
-creatures, people and buildings keep their category size."""
+"""A common thing named in the description takes its real size (data/object_sizes.yaml). A size written in the text
+still wins, the subject of the description wins over other named things, and a category uses only the entries that
+apply to it; people keep their category size."""
 
 from __future__ import annotations
 
@@ -50,9 +50,9 @@ def test_a_whole_word_only():
 
 @pytest.mark.parametrize("category, text, default", [
     ("humanoid", "a knight with a wooden chair", 1.8),  # a person keeps the humanoid size, whatever else is named
-    ("environment", "a cottage with a gate and a barrel", 3.0),  # a building keeps its size
-    ("serpent", "a dragon guarding a chest", 2.0),  # a creature keeps its size
-    ("winged", "a dragon guarding a chest", 1.5),
+    ("environment", "a heap of rubble with a gate and a barrel", 3.0),  # no building entry names it
+    ("serpent", "a dragon guarding a chest", 2.0),  # no entry for a serpent dragon
+    ("multileg", "a spider guarding a chest", 1.0),
 ])
 def test_creatures_people_and_buildings_keep_their_category_size(category, text, default):
     size = prep_stage.resolve_size(category, {}, text)
@@ -68,3 +68,28 @@ def test_the_table_only_names_categories_and_sizes_that_exist():
     for obj in table["objects"]:
         assert obj["axis"] in reference.SIZE_AXES, obj["label"]
         assert 0.01 <= obj["size_m"] <= 100, obj["label"]
+
+
+@pytest.mark.parametrize("category, text, size", [
+    ("quadruped", "a small brown dog with a red collar", 0.9),
+    ("quadruped", "a horse", 2.4),
+    ("winged", "a sparrow", 0.22),
+    ("winged", "a dragon guarding a chest", 8.0),
+    ("quadruped", "a dragon", 6.0),
+    ("environment", "a cottage with a gate and a barrel", 8.0),
+    ("environment", "a corner shop", 10.0),
+])
+def test_animals_and_buildings_have_usual_sizes(category, text, size):
+    got = prep_stage.resolve_size(category, {}, text)
+    assert got["size_m"] == pytest.approx(size) and got["size_source"] == "object"
+
+
+@pytest.mark.parametrize("category, text", [
+    ("quadruped", "a giant rat"),  # not the usual size
+    ("environment", "a toy house"),
+    ("prop_rigid", "a dog bowl"),  # the bowl is the thing, and a prop never takes an animal's size
+    ("prop_rigid", "a toy dog"),
+    ("quadruped", "a creature beside a dog"),
+])
+def test_what_is_not_the_usual_thing_keeps_the_category_size(category, text):
+    assert prep_stage.resolve_size(category, {}, text)["size_source"] == "category"

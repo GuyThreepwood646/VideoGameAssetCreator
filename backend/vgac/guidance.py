@@ -198,6 +198,10 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "formats": {"simple": True, "help": {"meaning": "Which file types to write.", "why": "FBX for Unity, GLB for Godot and the web.", "technical": "Export formats"},
                 "options": {"fbx": "FBX (Unity, Godot)", "glb": "GLB (web, Godot, Blender)"}},
     "unity": {"simple": True, "help": {"meaning": "Also build and check a Unity prefab.", "why": "Confirms the asset works in an engine and gives you a ready prefab.", "technical": "Unity batch import"}},
+    "drive_prefab": {"simple": True, "help": {
+        "meaning": 'Also builds a second prefab, "(drive)", for a vehicle on wheels: put it above ground in Unity, press Play and drive with the arrow keys or W A S D, Space to brake. Off unless you tick it, and the normal prefab is not changed.',
+        "why": 'It needs at least 3 wheels that turn, front and back and left and right, each facing another across the vehicle. Hover, tracks, legs, boats and aircraft get none. When none can be built the "Using it in Unity" lines say why. Weight, springs and speed are worked out from the size of the model and can be changed in Unity.',
+        "technical": "drive_prefab; drive.json; -vgacDrive; WheelCollider, VgacDrive.cs"}},
     "clips_library": {"simple": True, "help": {"meaning": "Which free animation set to attach to a human-style skeleton.", "why": "Gives walk, run, jump and more without any animation work.", "technical": "CC0 clip library retargeted through Humanoid"},
                       "options": {"ual1": "Standard human moves (42 animations)", "ual2": "Extra human moves (second library)", "none": "Only its own walk and idle"}},
     "sprites": {"simple": True, "help": {"meaning": "Also render 2D sprite sheets.", "why": "For 2D or top-down games that draw pictures instead of 3D models.", "technical": "8-direction sprite sheets with atlas"}},
@@ -238,7 +242,7 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
                                                 "technical": "Second material slot on the hair triangles (triangles across the hairline stay with the body), own UV layout and 1024 px maps (2048 on Showcase), flow map, KHR_materials_anisotropy in the GLB, VGAC/Hair Kajiya-Kay shader on the Unity built-in pipeline"},
                       "options": {"auto": "Automatic (PC and Showcase on, Phone off)", "on": "On", "off": "Off"}},
     "head_triangles": {"simple": False, "help": {"meaning": "When the model is shrunk to your platform's triangle budget, the head keeps about twice the triangles an even shrink would leave it, so the face and hair stay round; the body gives them up and the total stays inside the budget.",
-                                                 "why": "Players look at the head first. Characters in the Low-poly and Retro 64 looks never get it.",
+                                                 "why": "Players look at the head first. Characters in the Low-poly and Retro 64 looks never get it. Left alone, it is off when The face matters is off.",
                                                  "technical": "Weighted decimation: the 3D step builds 2.5 times the target; Blender's Decimate (collapse) with an inverted vertex group on the top 13 percent of the height, then one rebake"}},
     "hand_triangles": {"simple": False, "help": {"meaning": "The head's weighted decimation, for the hands: they keep about three times the triangles an even shrink would leave them, so separate fingers survive the shrink.",
                                                  "why": "Fingers are thin, and an even shrink melts them back into mittens. Works only while Weighted decimation (more triangles on the head) is on; the total stays inside the budget.",
@@ -623,8 +627,8 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     },
     "size_m": {
         "severity": "warn",
-        "ok": "The model is {value:m} m {axis_word}, as intended.",
-        "fail": "The model is {value:m} m {axis_word}; it should be {limit:m} m.",
+        "ok": lambda c: "The model is {value:m} m {axis_word}, as intended." + _size_was(c),
+        "fail": lambda c: "The model is {value:m} m {axis_word}; it should be {limit:m} m." + _size_was(c),
         "fix": _size_fix,
         "fix_label": "Set the size",
     },
@@ -1233,7 +1237,8 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     "detail_size": {
         "severity": "warn",
         "ok": "The subject is {value:n} pixels {measure}, the size the later steps are made for.",
-        "fail": "The subject is {value:n} pixels {measure}. The pictures that make good models here are about 1 megapixel with the subject at least {limit:n} pixels {measure}; smaller, the face and small parts come out soft. Upscaling it to about {target:n} pixels adds the detail back.",
+        "fail": "The subject is {value:n} pixels {measure}. The pictures that make good models here are about 1 megapixel with the subject at least {limit:n} pixels {measure}; smaller, {soft} come out soft. Upscaling it to about {target:n} pixels adds the detail back.",
+        "vars": lambda c: {"soft": (c.get("vars") or {}).get("soft") or "the face and small parts"},
         "fix": lambda c: {"stage": "concept", "op": "upscale", "params": {}},
         "fix_label": "Upscale it",
     },
@@ -1662,6 +1667,18 @@ class _CheckFormatter(string.Formatter):
 _FORMATTER = _CheckFormatter()
 
 
+SIZE_READ_FROM = {"description": "read from your description", "object": "read from the object named in your description",
+                  "category": "the usual size for this kind of asset"}
+
+
+def _size_was(c: dict[str, Any]) -> str:
+    """The line on a clean-up whose size is read differently from the one before it."""
+    v = c.get("vars") or {}
+    if v.get("was") is None:
+        return ""
+    return f" The size was {float(v['was']):g} m before, now {{limit:m}} m: {SIZE_READ_FROM.get(v.get('size_from'), 'worked out again')}."
+
+
 def format_check_text(template: str, values: dict[str, Any]) -> str:
     """Fill a check sentence. Never raises: a broken template comes back as written."""
     try:
@@ -1764,14 +1781,17 @@ def model_label_long(mid: str) -> str:
 
 
 def suggest(category: str, style: str, platform: str, categories: list[dict[str, Any]], styles: list[dict[str, Any]],
-            platforms: list[dict[str, Any]]) -> dict[str, Any]:
+            platforms: list[dict[str, Any]], project_lock: dict[str, Any] | None = None) -> dict[str, Any]:
+    from . import reference
+
     cat = next((c for c in categories if c["id"] == category), None) or {}
     sty = next((s for s in styles if s["id"] == style), None) or {}
     plat = next((p for p in platforms if p["id"] == platform), None) or {}
-    model = sty.get("model") or "zturbo"
+    model, why = reference.painter(reference.step1_lock(project_lock, style), style, platform)
     reasons = []
-    if style == "painted" and platform in ("high",):
-        model = "zbase"
+    if why == "project":
+        reasons.append("it is the painter this project's look names")
+    elif why == "showcase":
         reasons.append("a showcase target deserves the slower, higher-quality model")
     elif style == "painted":
         reasons.append("the fastest painted look at this size")

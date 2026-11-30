@@ -197,7 +197,7 @@ def arms_measure(mask: np.ndarray) -> dict[str, float]:
 
 
 def concept_checks(cutout: Path | str | Image.Image, category: dict[str, Any] | None,
-                   held_item: str | None = None) -> list[dict[str, Any]]:
+                   held_item: str | None = None, face_matters: bool = True) -> list[dict[str, Any]]:
     """Readiness checks for a concept picture's cutout (RGBA). Every check is severity warn; failing ones carry the
     redraw instruction their Fix sends (pose_for_3d: step 2's guarded pose redraw). held_item: the label of an item the
     asset holds, named in the pose check's caution."""
@@ -235,7 +235,8 @@ def concept_checks(cutout: Path | str | Image.Image, category: dict[str, Any] | 
         # The size limit was measured on characters only; objects and scenery are framed whole with margin, so a
         # small-in-frame picture of one is normal and the "Upscale it" advice would be wrong for it (F5).
         out.append(quality.check("detail_size", size_px >= DETAIL_SUBJECT_PX, size_px, DETAIL_SUBJECT_PX,
-                                 vars={"measure": "tall", "target": UPSCALE_TARGET_PX}))
+                                 vars={"measure": "tall", "target": UPSCALE_TARGET_PX,
+                                       **({} if face_matters else {"soft": "small parts"})}))
         out.append(buildpose.pose_check(buildpose.measure(cutout), held_item))
     return out
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import shutil
 import time
 from pathlib import Path
@@ -34,12 +35,14 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from .. import declared_parts, grip_guard, guidance, headtris, imaging, library, limbjoins, quality, reference, steptime
+from .. import declared_parts, grip_guard, guidance, hairlib, handwork, headtris, imaging, library, limbjoins, quality, redo, reference, steptime
 from ..comfy import ComfyClient, ComfyError
 from ..moves import move_label
 from ..graphs.skintoken import TEMPLATES, rig_graph
 from ..imaging import contact_sheet
 from .base import StageContext
+
+log = logging.getLogger(__name__)
 
 # Most SkinToken runs per rig; a second run is made only when the first is missing a body-plan part (see rig()).
 RIG_TRIES = 2
@@ -334,7 +337,7 @@ def guard_budget(sc: StageContext, src: Path) -> None:
     prep_tris = (prep_v.metrics or {}).get("triangles") if from_prep else None
     if from_prep and prep_tris is None:
         return  # an older clean-up version without a count: nothing to judge by
-    problem = headtris.handoff_problem(mesh_v.params, (mesh_v.metrics or {}).get("triangles"), prep_tris, sc.budget.get("triangles"))
+    problem = headtris.handoff_problem(redo.used(mesh_v), (mesh_v.metrics or {}).get("triangles"), prep_tris, sc.budget.get("triangles"))
     if problem:
         raise ValueError(problem)
 
@@ -387,7 +390,7 @@ def _rig_candidates(sc: StageContext, root: Any, template: str, gpv: int) -> lis
     for r in rigs:
         if r.id == sc.version.id or (r.metrics or {}).get("rigid"):
             continue
-        p = r.params or {}
+        p = redo.used(r)
         if p.get("template_label") != template or int(p.get("group_per_vertex") or 4) != gpv:
             continue
         if library.version_file(r, "glb", sc.settings) is None:
@@ -456,10 +459,10 @@ async def retexture(sc: StageContext, template: str, gpv: int, params: dict[str,
         sc.set_metrics(retexture_why="a fresh attempt was asked for, so the rig is made again")
         return False
     root = paintsave.geometry_root(sc.db, painted)
-    mine = dict(sc.version.params or {})
+    mine = redo.used(sc.version)
     why = "no finished rig of this model was found"
     for donor in _rig_candidates(sc, root, template, gpv):
-        diff = reuse_differences(mine, donor.params or {})
+        diff = reuse_differences(mine, redo.used(donor))
         if diff:
             why = "the settings differ from " + "the earlier rig: " + ", ".join(diff)
             continue
@@ -554,10 +557,10 @@ def carry_donor(sc: StageContext, template: str, gpv: int, params: dict[str, Any
         return None, None, None, "the separated model has no weights to keep"
     if (donor.metrics or {}).get("hair_bind") or library_hair(sc) is not None:
         return None, None, None, "hair from the library is bound to the body"
-    dp = donor.params or {}
+    dp = redo.used(donor)
     if dp.get("template_label") != template or int(dp.get("group_per_vertex") or 4) != gpv:
         return None, None, None, "a different rig template was chosen"
-    diff = reuse_differences(dict(sc.version.params or {}), dp)
+    diff = reuse_differences(redo.used(sc.version), dp)
     if diff:
         sc.set_metrics(carry_settings_changed=diff)  # the setting names, for checks; the page shows the plain line
         return None, None, None, "the rig settings were changed since that rig"
@@ -626,6 +629,7 @@ async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
     if src is None:
         raise FileNotFoundError("no prep or mesh glb in lineage")
     guard_budget(sc, src)
+    carry_points(sc)  # before anything reads the placed points
     template = resolve_template(sc, params)
     target_faces = int(params.get("target_faces") or 0)
     gpv = int(params.get("group_per_vertex") or 4)
@@ -910,6 +914,7 @@ def _reuse_parent(sc: StageContext, parent: Any, skip: tuple[str, ...] = HITBOX_
     """Copy the parent rig version's files (all but `skip`, by default its hit boxes) into this version at the same
     relative paths and carry its metrics over, so deleting the parent later cannot break this version. -> the copied
     rig GLB."""
+    redo.adopt(sc, parent)
     parent_dir = library.version_dir(sc.asset, parent, sc.settings, create=False).resolve()
     for key in list(parent.files):
         if key in skip:
@@ -1394,7 +1399,7 @@ def find_donor(sc: Any, template: str, gpv: int, body_hash: str | None) -> Any:
     rows = sc.db.scalars(select(Version).where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.status == "done",
                                                Version.id != sc.version.id).order_by(Version.created_at.desc())).all()
     for v in rows:
-        m, p = v.metrics or {}, v.params or {}
+        m, p = v.metrics or {}, redo.used(v)
         if m.get("rigid") or m.get("body_glb_hash") != body_hash or needs_weights_fix(m):
             continue
         if p.get("template_label") != template or int(p.get("group_per_vertex") or 4) != gpv:
@@ -1409,7 +1414,7 @@ async def rig_from_donor(sc: StageContext, donor: Any, params: dict[str, Any], b
     """Only the hair changed: reuse the donor's rigged body (rig.glb, rig_fix, rig_info, hit boxes; no SkinToken). When
     the moves settings match, start from the donor's anim_body.glb and only bind the hair, add the spring bones and
     render the strip; otherwise make the moves again on the donor's skeleton."""
-    same = _same_moves(sc.category, params, donor.params or {}) and library.version_file(donor, "anim_body", sc.settings) is not None
+    same = _same_moves(sc.category, {**redo.used(sc.version), **params}, redo.used(donor)) and library.version_file(donor, "anim_body", sc.settings) is not None
     skip = ("anim_glb", "anim_strip", "springs", "springs_found", "springs_report", "hair_bind") if same else ANIM_FILES
     skip_m = ("springs", "hair_bind") if same else _ANIM_METRICS
     rig_glb = _reuse_parent(sc, donor, skip, skip_m)
@@ -2053,12 +2058,169 @@ def stiff_parts_path(sc: StageContext) -> Path | None:
 
     from ..db import Version
 
-    sel = sc.db.scalars(select(Version).where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.selected.is_(True))).first()
-    if sel is not None and sel.id != sc.version.id:
-        found = library.version_file(sel, "parts", sc.settings)
-        if found is not None:
-            return Path(found)
+    earlier = parts_owner(sc)
+    if earlier is not None:
+        return Path(library.version_file(earlier, "parts", sc.settings))
     return None
+
+
+def parts_owner(sc: StageContext) -> Any:
+    """The rig whose placed points a new one takes: the one Try again repeats, else the asset's newest that holds any
+    (the kept one first, else one an automatic rebuild set aside). Never one the person rejected."""
+    from sqlalchemy import select
+
+    from ..db import Version
+
+    again = (getattr(sc.version, "params", None) or {}).get("again_of")
+    if again:
+        v = sc.db.get(Version, again)
+        return v if v is not None and library.version_file(v, "parts", sc.settings) is not None else None
+    rows = sc.db.scalars(select(Version).where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.id != sc.version.id,
+                                               Version.status.in_(("done", "rejected"))).order_by(Version.created_at.desc())).all()
+    rows = sorted((v for v in rows if not handwork.thrown_out(v)), key=lambda v: not v.selected)  # stable: newest first
+    return next((v for v in rows if _holds_points(sc, v)), None)
+
+
+def _holds_points(sc: StageContext, v: Any) -> bool:
+    """The version has a parts file; one that could not take the points counts only once some are placed on it."""
+    found = library.version_file(v, "parts", sc.settings)
+    return found is not None and (not (v.metrics or {}).get(NOT_CARRIED) or bool(declared_parts.read_placed(found)))
+
+
+def _prep_of(sc: StageContext, v: Any) -> Any:
+    """The clean-up version a rig was made on."""
+    from ..db import Version
+
+    seen: set[str] = set()
+    while v is not None and v.id not in seen:
+        if v.stage == "prep":
+            return v
+        seen.add(v.id)
+        v = sc.db.get(Version, v.parent_version_id) if v.parent_version_id else None
+    return None
+
+
+def same_shape(a: Any, b: Any, near: float = 1e-3) -> bool:
+    """Both meshes have their corners in the same places (within `near` metres), however the file stores them: a painted
+    copy splits and reorders them without moving any."""
+    import itertools
+
+    import numpy as np
+
+    def cells(mesh: Any) -> set[tuple[int, ...]]:
+        return set(map(tuple, np.floor(np.asarray(mesh.vertices, dtype=float) / near).astype(int).tolist()))
+
+    ca, cb = cells(a), cells(b)
+    steps = list(itertools.product((-1, 0, 1), repeat=3))
+
+    def covered(these: set, those: set) -> bool:
+        return all(c in those or any((c[0] + x, c[1] + y, c[2] + z) in those for x, y, z in steps) for c in these)
+
+    return covered(ca, cb) and covered(cb, ca)
+
+
+def carry_to(rows: list[dict[str, Any]], old: Any, new: Any, turn_deg: float = 0.0) -> tuple[list[dict[str, Any]], int, float]:
+    """Placed points of `old` put on `new`: turned about the upright axis by `turn_deg` (a front chosen anew), carried
+    from the old model's box to the new one's (a new size or proportion), then set on the nearest point of the new
+    surface. Points are where the person clicked on the surface, not corners of it. Returns (rows, points, the longest
+    last step onto the surface in metres)."""
+    import numpy as np
+    import trimesh
+
+    angle = np.radians(turn_deg)
+    turn = np.array([[np.cos(angle), 0.0, np.sin(angle)], [0.0, 1.0, 0.0], [-np.sin(angle), 0.0, np.cos(angle)]])
+    before = np.asarray(old.vertices, dtype=float) @ turn.T
+    after = np.asarray(new.vertices, dtype=float)
+    low, size = before.min(axis=0), np.ptp(before, axis=0)
+    scale = np.divide(np.ptp(after, axis=0), size, out=np.ones(3), where=size > 1e-9)
+    triangles = np.asarray(new.triangles, dtype=float)
+    count, longest = 0, 0.0
+
+    def place(point: Any) -> list[float]:
+        nonlocal count, longest
+        mapped = after.min(axis=0) + (turn @ np.asarray(point, dtype=float) - low) * scale
+        on = trimesh.triangles.closest_point(triangles, np.tile(mapped, (len(triangles), 1)))
+        distance = np.linalg.norm(on - mapped, axis=1)
+        i = int(np.nanargmin(distance))
+        count += 1
+        longest = max(longest, float(distance[i]))
+        return [round(float(x), 5) for x in on[i]]
+
+    out = []
+    for row in rows:
+        row = dict(row)
+        if row.get("location"):
+            row["location"] = place(row["location"])
+        if row.get("locations"):
+            row["locations"] = [place(p) for p in row["locations"]]
+        out.append(row)
+    return out, count, longest
+
+
+def _hold(sc: StageContext, found: Path) -> None:
+    """Copy a parts file onto this rig version as it is."""
+    dest = sc.dir / declared_parts.FILE
+    shutil.copyfile(found, dest)
+    sc.register("parts", dest)  # the key parts_api and stiff_parts_path read
+
+
+# The metric of a rig that could not take the earlier points.
+NOT_CARRIED = "points_not_carried"
+
+
+def carry_points(sc: StageContext) -> None:
+    """Take the earlier placed points onto the rig being made. Failing to is no reason to lose the rig: this version then
+    holds none and says so, and the earlier version keeps them."""
+    try:
+        _carry_points(sc)
+    except Exception:  # noqa: BLE001  (an unreadable or empty model, or anything else in the geometry)
+        log.exception("placed points not carried to version %s", sc.version.id)
+        # an empty file of its own, so the rest of the step does not take the earlier points uncarried
+        sc.register("parts", declared_parts.write_placed(sc.dir / declared_parts.FILE, []))
+        sc.set_metrics(**{NOT_CARRIED: True}, points_note="Your placed points could not be carried to this model. "
+                                                          "Place them again on this step; the earlier version still has them.")
+
+
+def _carry_points(sc: StageContext) -> None:
+    """On a model whose shape or front changed the points are carried onto it and the version says so; otherwise
+    (painted only) they are copied as they are."""
+    if sc.file("parts") is not None or sc.parent is None or getattr(sc, "db", None) is None:
+        return
+    owner = parts_owner(sc)
+    if owner is None:
+        return
+    path = Path(library.version_file(owner, "parts", sc.settings))
+    before, now = _prep_of(sc, owner), _prep_of(sc, sc.parent)
+    if before is None or now is None:
+        return
+    if before.id == now.id:
+        _hold(sc, path)
+        return
+    old_glb, new_glb = library.version_file(before, "glb", sc.settings), library.version_file(now, "glb", sc.settings)
+    if old_glb is None or new_glb is None:
+        return
+    turn = 0.0
+    if handwork.mesh_of(sc.db, before) == handwork.mesh_of(sc.db, now):
+        # On one 3D model a different front turns the result; two 3D models are each turned to face forward already.
+        turn = float((now.metrics or {}).get("face_yaw_applied") or 0) - float((before.metrics or {}).get("face_yaw_applied") or 0)
+    import trimesh
+
+    old, new = (trimesh.load(str(f), force="mesh", process=False) for f in (old_glb, new_glb))
+    if not len(old.faces) or not len(new.faces):
+        raise ValueError("a clean-up model with no surface")
+    if turn % 360 == 0 and same_shape(old, new):
+        _hold(sc, path)
+        return
+    moved, count, longest = carry_to(declared_parts.read_placed(path), old, new, turn)
+    if not count:
+        _hold(sc, path)  # only a hover setting: no points to move
+        return
+    dest = declared_parts.write_placed(sc.dir / declared_parts.FILE, moved, hover=declared_parts.read_hover(path))
+    sc.register("parts", dest)
+    sc.set_metrics(points_carried={"points": count, "longest_to_surface_m": round(longest, 4), "turned_deg": turn % 360},
+                   points_note=f"Your {count} placed point{'s were' if count > 1 else ' was'} moved with the changed model and "
+                               f"set on its surface. Look at {'them' if count > 1 else 'it'} on this step and move any that "
+                               f"{'are' if count > 1 else 'is'} off.")
 
 
 def stiff_points_for(sc: StageContext) -> list[dict[str, Any]]:
@@ -2073,11 +2235,8 @@ def _keep_parts_file(sc: StageContext) -> None:
     if sc.file("parts") is not None:
         return
     found = stiff_parts_path(sc)
-    if found is None or not Path(found).is_file():
-        return
-    dest = sc.dir / declared_parts.FILE
-    shutil.copyfile(found, dest)
-    sc.register("parts", dest)  # the key parts_api and stiff_parts_path read
+    if found is not None and Path(found).is_file():
+        _hold(sc, Path(found))
 
 
 def record_stiff_points(sc: StageContext) -> list[dict[str, Any]]:
@@ -2423,7 +2582,7 @@ async def judge(sc: StageContext) -> None:
                                     moving_parts=sc.version.metrics.get("moving_parts"))
     elif info_path is not None:
         checks = quality.rig_checks(json.loads(Path(info_path).read_text()), rig_expected=True,
-                                    group_per_vertex=sc.version.params.get("group_per_vertex"))
+                                    group_per_vertex=redo.used(sc.version).get("group_per_vertex"))
     else:
         checks = quality.rig_checks({"bones": sc.version.metrics.get("bones", 0)}, rig_expected=True)
     if sc.version.metrics.get("anim_glb") or sc.file("anim_glb") or sc.version.metrics.get("anim_error"):
@@ -2483,14 +2642,14 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
 
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params, "instruction": instruction}
+    merged = {**redo.for_run(sc, {}), **params, "instruction": instruction}
     await _rig(sc, merged)
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    parent_params = parent.params if parent else {}
-    merged = {**parent_params, **params}
+    parent_params = redo.used(parent)
+    merged = {**redo.for_run(sc, {}), **params}
     if parent is not None and only_hitbox_change(parent_params, params) and await refit(sc, parent, merged):
         return
     parts = reuse_change(parent_params, params) if parent is not None else None

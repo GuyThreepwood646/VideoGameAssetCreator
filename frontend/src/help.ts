@@ -28,6 +28,8 @@ const H = (plain: string, meaning: string, why: string, technical: string): Help
 // Stages
 // ---------------------------------------------------------------------------
 
+// The Describe the change box where typed changes are not used (steps 4 to 6, and a four-view build at step 3).
+export const WORDS_NOT_READ = 'Typed changes are not used here yet. See below.'
 // placeholder: the example shown in the empty "Describe the change" box of this step.
 // Time estimates are not kept here: they come from GET /api/stages (see stageEstimate).
 export type StageText = { plain: string; tech: string; verb: string; gerund: string; help: HelpEntry; placeholder: string }
@@ -61,7 +63,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Clean up for the game',
     verb: 'Clean up for the game',
     gerund: 'Cleaning up for the game',
-    placeholder: 'e.g. more wear on the armour',
+    placeholder: WORDS_NOT_READ,
     tech: 'Retopology, UV unwrap, texture bake',
     help: H('Clean up for the game', 'Turns the model to face forward, sets its real size, puts its anchor point at the base, removes stray bits and checks the textures.', 'Game engines expect models at the right scale, facing the right way, with a clean surface and textures painted for that surface.', 'Retopology, UV unwrap, texture bake'),
   },
@@ -69,7 +71,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Make it move',
     verb: 'Make it move',
     gerund: 'Adding a skeleton',
-    placeholder: 'e.g. smoother bending at the left elbow',
+    placeholder: WORDS_NOT_READ,
     tech: 'Rigging, skin weights, animation',
     help: H('Make it move', 'Puts a skeleton inside the model, joins the surface to it, and makes the full set of moves for it.', 'Without a skeleton the model cannot animate.', 'Rigging, skin weights, animation'),
   },
@@ -77,7 +79,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Hand off to the game',
     verb: 'Hand off to the game',
     gerund: 'Packing the files for the game',
-    placeholder: 'e.g. drop the sprite sheet, add another detail level',
+    placeholder: WORDS_NOT_READ,
     tech: 'Export: FBX / GLB, LODs, colliders, Unity prefab',
     help: H('Hand off to the game', 'Packages the model with detail levels, a collider, textures and animations, and checks it in Unity.', 'This is what you drop into your game project.', 'Export: FBX / GLB, LODs, colliders, Unity prefab'),
   },
@@ -165,11 +167,15 @@ export const RESTART_TEXT = {
 export const PICTURE_POSITION_GUIDE =
   'Best: the whole item in the picture, centred and not cropped, on a simple background that is neither cluttered nor plain white. For a person, a front view, standing, with the arms away from the sides. One item per picture.'
 
-// What the Try again button will do, said on the button (UX-11). Null where it could do nothing useful: a step 1 made
-// from a picture the person brought has no description to paint new pictures from.
-export function tryAgainLabel(stage: StageId, opts: { count?: number; fromPicture?: boolean; hasDescription?: boolean } = {}): string | null {
+// What the Try again button will do, said on the button (UX-11). Null where it could do nothing useful: a step 1 picture
+// the person brought cannot be made again.
+// One picture comes of it, so the count of pictures is not asked.
+export const COMBINE_AGAIN = 'Combine your pictures again'
+export function tryAgainLabel(stage: StageId, opts: { count?: number; picture?: 'own' | 'combined' | null } = {}): string | null {
   if (stage === 'concept') {
-    if (opts.fromPicture && !opts.hasDescription) return null
+    // Never a new picture from the description in place of the person's own.
+    if (opts.picture === 'own') return null
+    if (opts.picture === 'combined') return COMBINE_AGAIN
     const n = opts.count ?? 1
     return `Draw ${n} new picture${n > 1 ? 's' : ''} from the description`
   }
@@ -182,12 +188,13 @@ export function stageVerb(stage: StageId, info?: StageInfo | null): string {
 
 // The example in the Describe the change box. It fits the kind of thing being made, so a chest is not offered a helmet (UI-36).
 const CHANGE_EXAMPLES: Record<string, Partial<Record<StageId, string>>> = {
-  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base', prep: 'e.g. more wear on the edges', export: 'e.g. drop the sprite sheet' },
-  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs', prep: 'e.g. more scuffs on the scales', rig: 'e.g. smoother bending in the tail' },
-  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood', prep: 'e.g. more dirt near the wheels' },
-  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls', prep: 'e.g. more weathering on the stone' },
+  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base' },
+  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs' },
+  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood' },
+  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls' },
 }
-export function stagePlaceholder(stage: StageId, category?: string): string {
+export function stagePlaceholder(stage: StageId, category?: string, reads = true): string {
+  if (!reads) return WORDS_NOT_READ
   const group = !category || category === 'humanoid' ? null : /prop|material/.test(category) ? 'prop' : /vehicle|mech/.test(category) ? 'vehicle' : /environment|scenery/.test(category) ? 'scenery' : 'creature'
   return (group && CHANGE_EXAMPLES[group]?.[stage]) || STAGE_TEXT[stage].placeholder
 }
@@ -439,7 +446,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   // Prep
   height_m: H('Size', 'How big the asset is in the game, in metres, measured the way that makes sense for it: height for people, length for cars and snakes.', 'Keeps everything in proportion, so a car is car-sized next to your character.', 'height_m (older name of size_m)'),
   size_m: H('Size', 'How big the asset is in the game, in metres, measured the way that makes sense for it: height for people, length for cars and snakes.', 'Keeps everything in proportion, so a car is car-sized next to your character.', 'Uniform scale so the extent on size_axis equals size_m'),
-  face_yaw: H('Forward direction (front)', 'Which side of the model the game treats as its front.', 'Characters walk and cars drive toward their front; if it is wrong, they move sideways.', 'Yaw about Y so the concept front faces +Z'),
+  face_yaw: H('Forward direction (front)', 'Which side of the model the game treats as its front.', 'Characters walk and cars drive toward their front; if it is wrong, they move sideways. A side you choose stays when the clean-up is made again from the same 3D model.', 'Yaw about Y so the concept front faces +Z'),
   symmetric: H('Mirror the halves (symmetrize)', 'Mirror one half of the model onto the other.', 'Fixes mismatched arms or legs, but the two halves then share one painted side, so it is off unless you turn it on.', 'Symmetrize across X, then re-bake the maps onto the mirrored mesh'),
   // Textures and light (3.9)
   padding: H('Seam space (UV padding)', 'Extra painted space around each piece of the texture.', 'Stops thin dark lines appearing at seams when the model is far away.', 'UV island padding and edge dilation, in texels'),
@@ -456,7 +463,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   face_density: H('Face sharpness (texel density)', 'How many texture pixels the face gets. Standard is an eighth of the texture\'s width; High is about 512 across the face, or as many as the picture has detail for.', 'More texels make the eyes and mouth crisp up close. Where the texture budget is 4096, High ships the colour texture at 4096; at 2048 and 1024 the face takes a larger share and the rest of the body gives up at most 12 percent of its sharpness.', 'Face UV island scale and repack (max loss 12 percent), base colour at 4096 on 4096 budgets'),
   face_closeup: H('Close-up source (a larger picture of the face)', 'When the face in the picture is small, the image model draws a close-up of the same head and the face is painted from it.', 'A small painted face has too few pixels to fill the texture. The close-up is used only if it is still the same face; otherwise the painting is used.', 'Qwen-Image-Edit close-up at 1024 (drawn once more in the look\'s own words if the first drifts from the painting); each eye and the mouth found again by block matching at the painting\'s resolution and moved back if a little off; checked by likeness, eye, skin and hair colour, and skin texture (a photograph-like close-up is not used)'),
   hair_detail: H('Hair detail (strands and shading painted on)', 'Gives the hair strands and clumps along the way it falls, darker roots and under-layers, lighter tips and, for painted looks, a soft highlight band.', 'The 3D builder makes hair as one flat-coloured shape; this makes it read as hair without adding to the shape. It stands back when hair cannot be told from skin or clothes.', 'Colour vote over the model and turnaround pictures; flow from oriented line filters or down from the crown; line integral convolution in 3D; strand height in the normal map; more texels in the face relayout'),
-  head_triangles: H('More triangles on the head (weighted decimation)', 'When the model is shrunk to your platform\'s triangle budget, the head keeps about twice the triangles an even shrink would leave it, and the body gives them up.', 'Players look at the head; with more triangles the outline of the hair and the face is rounder. The total stays inside the budget. Turning it off also turns off the hands\' share. Characters in the Low-poly and Retro 64 looks never get it.', 'The 3D step builds 2.5 times the target; Blender Decimate (collapse) with an inverted vertex group on the top 13 percent of the height, then one rebake'),
+  head_triangles: H('More triangles on the head (weighted decimation)', 'When the model is shrunk to your platform\'s triangle budget, the head keeps about twice the triangles an even shrink would leave it, and the body gives them up.', 'Players look at the head; with more triangles the outline of the hair and the face is rounder. The total stays inside the budget. Turning it off here also turns off the hands\' share. Left alone, it is off when The face matters is off, and the hands keep theirs. Characters in the Low-poly and Retro 64 looks never get it.', 'The 3D step builds 2.5 times the target; Blender Decimate (collapse) with an inverted vertex group on the top 13 percent of the height, then one rebake'),
   hand_triangles: H('More triangles on the hands (weighted decimation)', 'The same for the hands: they keep about three times the triangles an even shrink would leave them, so separate fingers survive the shrink.', 'Fingers are thin, and an even shrink melts them back into mittens. Works only while the head\'s weighted decimation is on; the total stays inside the budget.', 'The hands join the head\'s vertex group (blender/headweight.py hand_zones), hand gain 3.0'),
   hair_strength: H('Hair strength', 'How strongly the hair detail is painted: 1 is full, 0 changes nothing.', 'Lower it if the strands look too busy for your look.', 'Blend weight of the colour, normal, roughness and metallic changes on the hair, 0 to 1'),
   hair_material: H('Hair material (its own texture and shader)', 'The hair gets a second material with its own texture, so it holds about three times the texels and, in Unity, a highlight that stretches across the strands.', 'Hair is what people look at up close. It costs one more draw call per character, so Automatic turns it on for PC and Showcase and leaves Phone with one material.', 'Second material slot on the hair triangles (straddling triangles stay with the body), own UV layout and 1024 px maps (2048 on Showcase), flow map, KHR_materials_anisotropy in the GLB, VGAC/Hair Kajiya-Kay shader on the Unity built-in pipeline'),
@@ -564,6 +571,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   avatar: H('Skeleton in Unity', 'Whether Unity reads the skeleton as a person (Humanoid) or as its own shape (Generic).', 'Humanoid skeletons can play every shared human animation; Generic ones play only their own.', 'Unity Avatar: Humanoid (HumanDescription) or Generic'),
   what_you_get: H('What you get', 'A short list of what the finished asset does in a game: its size, its surface, how it moves and what it bumps into.', 'Each line is checked; a line with a yellow dot has a problem, and the button next to it fixes it.', 'metrics.finish_lines (export stage)'),
   unity_howto: H('Using it in Unity', 'The few things to do in Unity to put this asset in your game.', 'The prefab is already set up; these lines say how to drive it from your own scripts.', 'metrics.unity_howto (export stage)'),
+  drive_prefab: H('Make it drivable in Unity', 'Also builds a second prefab, "(drive)", for a vehicle on wheels: put it above ground in Unity, press Play and drive with the arrow keys or W A S D, Space to brake. Off unless you tick it, and the normal prefab is not changed.', 'It needs at least 3 wheels that turn, front and back and left and right, each facing another across the vehicle. Hover, tracks, legs, boats and aircraft get none. When none can be built the "Using it in Unity" lines say why. Weight, springs and speed are worked out from the size of the model and can be changed in Unity.', 'drive_prefab; drive.json; -vgacDrive; WheelCollider, VgacDrive.cs'),
   formats: H('File formats', 'Which file types to write: FBX for most engines, GLB for the web.', 'Pick what your engine imports.', 'formats (fbx | glb)'),
   unity: H('Unity check', 'Import the asset into Unity and build a ready-to-use prefab.', 'Proves the asset works in a real engine.', 'unity'),
   unity_import: H('Unity imported it', 'Whether Unity loaded the files without errors.', 'If this fails the asset needs fixing before use.', 'unity_import'),
@@ -659,7 +667,8 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   even_lighting: H('Even light', 'Whether the photo is about as bright on one side as on the other.', 'A tiling texture repeats the photo side by side, so a bright side and a dark side show as stripes.', 'brightness plane fitted across the photo'),
   straight_on: H('Taken straight on', 'Whether the photo looks at the surface square on, not at an angle.', 'A photo taken at an angle has finer detail at the far side, and the texture looks stretched.', 'local detail in opposite thirds of the photo'),
   body_material: H('What the character is made of', 'Two tick boxes on the first step: wears metal armour, and its body is metal.', 'Colour alone cannot tell steel plate from grey cloth, so the clean-up (step 4) asks you. Neither ticked means a person in ordinary clothes: any metal the 3D step spread over the skin is cleared. Wears metal armour keeps the metal on the body and clears it only from the face, neck and hands. Its body is metal (a robot, a statue) keeps all of it. For a described character the boxes start ticked when the description already says so; change them if the app read it wrong. Your description is never rewritten.', 'asset.wears_armour, asset.body_is_metal; the clean-up reads them before the description'),
-  face_matters: H('The face matters', 'Whether this character\'s face should be sharpened and matched to the picture on the 3D model.', 'On (the default), each clean-up paints the face from the picture and, when the face is small, draws a close-up for more detail: a few minutes per run. Turn it off for a character whose face is hidden or too simple to gain from it (a hood with glowing eyes, a mask, a helmet, a robot); the face then stays as the 3D step made it. A run can still turn the face pass on in its own settings.', 'asset.face_matters; prep param face_detail when not set on the run'),
+  asset_size: H('How big is it?', 'The real size of the asset. The field shows what the app reads from your description, and where it read it.', 'Leave it alone and step 4 reads the description as usual. Type a size and every clean-up from then on uses it; a size you set in step 4 is the same answer. A building answers in squares on the grid.', 'assets.size; prep size_m, grid_footprint, grid_height'),
+  face_matters: H('The face matters', 'Whether this character\'s face should be sharpened and matched to the picture on the 3D model.', 'On (the default), each clean-up paints the face from the picture and, when the face is small, draws a close-up for more detail: a few minutes per run. Turn it off for a character whose face is hidden or too simple to gain from it (a hood with glowing eyes, a mask, a helmet, a robot); the face then stays as the 3D step made it, the head gets no extra triangles (the hands still do) and step 1 does not warn about hair over the eyes. The box decides at every new clean-up. A run can still turn the face pass on in its own settings.', 'asset.face_matters; prep param face_detail when not set on the run'),
   movement: H('How does it move?', 'How a vehicle gets about: wheels, tracks, hover, rockets or jets, legs, rails, sails or water, wings, propellers or rotors, or not at all. Tick all that fit.', 'The step 1 picture is asked to show it, wheels and rail wheels become parts that spin (step 5 looks for round pieces that stand on the ground), and hover, sails or water, and rotors without wings make the whole vehicle bob. Tracks, legs, wings, rotors and rockets are part of the body and do not move. The hand off tells the game how it moves. With nothing ticked the app reads your description, and a vehicle that says nothing gets wheels as moving parts. You can change it on the asset page.', 'asset.movement; declared_parts.MOVEMENTS, item_defaults, default_hover; the movement sentences in data/categories/vehicle.yaml'),
   hover: H('Hover', 'Whether this object moves as a whole loop, the way a craft, orb, drone or boat hovers: side to side (Bob X), up and down (Bob Y), forward and back (Bob Z) and rocking in place (Tilt). X, Y and Z are the directions Unity uses, with Y pointing up.', 'It is on by default with a gentle bob up and down when the name or description says it floats, hovers, or is a drone, and with tilt as well when it is a boat. A vehicle goes by "How does it move?": hover bobs, sails or water bobs and tilts. Each slider sets how much; none on all of them turns it off. With both Bob X and Bob Z up, Move in a circle makes them take turns, so the object goes round. Turning hover on also turns Make it move on, because the motion is part of the rig step.', 'asset.hover; declared_parts.HOVER_MOTIONS, default_hover; the hover key in the rig version parts.json'),
   make_it_move: H('Make it move on this object', 'Whether this object gets a skeleton and the moves that go with it (step 5, Make it move).', 'Off is the default for a solid object or a building: the clean-up then goes straight to Hand off, which is what most of these need. Turn it on for an object that moves, such as a lid, a door or a wheel. A step left off is not counted as unfinished, and it can be turned on later from the More menu on the asset card.', 'asset.make_it_move; step rig skipped by pipeline.skipped_stages'),
@@ -667,7 +676,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   different_face: H('Try a different face', 'Runs the clean-up again on the version shown with the same settings, but the face is drawn anew.', 'Running the clean-up again with nothing changed draws nearly the same face, because it reuses the seeds of the face pass. This gives the face pass new ones, so you see another attempt; your close-up, if you added one, is still used. Each run makes a new version, so you can keep the best.', 'adjust with face_fresh: the face_seed, face_closeup_seed and face_detail_seed of the version are dropped'),
   own_model: H('Use my own 3D model', 'Start step 3 from a 3D model you already have (GLB, glTF, FBX or OBJ) instead of building one.', 'Blender joins its parts, puts its colours in one set of texture maps and takes pictures of it for steps 1 and 2; then clean-up, rigging and the hand-off work on it as on a built model.', 'POST /api/assets/{id}/stages/mesh/upload, blender/modelimport.py'),
   model_front: H('Which side is the front', 'Files from other programs face different ways; the app treats the side in the step 1 picture as the front.', 'Clean-up turns the model to face that way, and the rig and the game rely on it. Choosing another side makes a new version from the same file, turned.', 'POST /api/versions/{id}/turn-model, params.turn'),
-  own_views: H('Your own side or back views', 'Pictures you already have of the other sides of the same subject.', 'The app uses yours as they are and draws only the sides you leave out. A picture that does not match the front gets a warning but is kept.', 'turnaround provided_views, POST /api/versions/{id}/views/{view}/upload'),
+  own_views: H('Your own side or back views', 'Pictures you already have of the other sides of the same subject.', 'The app uses yours as they are and draws only the sides you leave out. A picture that does not match the front gets a warning but is kept. They stay when this step is made again from the same step 1 picture; for another step 1 picture the new version says they were not used. To have the app draw one of those sides again, tick it on this step and redraw it, then keep that version.', 'turnaround provided_views, POST /api/versions/{id}/views/{view}/upload'),
   body_marks: H('Mark the body', 'Where the chin, shoulders, elbows, wrists, groin, knees and ankles are on each picture of this step, placed by the app and movable by you. Left and right are the character\'s own, so on the back their left is on your left.', 'The app finds them on its own after the views are drawn and says which ones it is not sure about, such as knees hidden under a robe. Drag a mark to move it, or place one the app could not see; your moves are kept apart from the ones the app placed, which are always kept, so you can put them back, one at a time (Remove, or Delete on the mark) or all together. Nothing uses the marks yet: they are kept with this version for the steps that will.', 'marks.json on the step 2 version; GET/PUT /api/versions/{id}/marks'),
   supplied_view: H('Your view', 'A side you supplied yourself, not drawn by the app.', 'It is cut out and checked against the front like a drawn one, but never redrawn on its own.', 'metrics.views.<view>.supplied'),
   match_picture: H('Match a picture', 'Take the colours or the look of a picture you like and use them for this project.', 'Nothing changes until you press Apply, and you can edit the result first.', 'POST /api/palette-from-image, POST /api/projects/{id}/style-from-image'),
@@ -1356,7 +1365,7 @@ export const SIMPLE_PARAMS: Record<StageId, string[]> = {
   mesh: ['engine', 'builder', 'target_faces', 'head_build'],
   prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'delight', 'face_detail', 'hair_detail'],
   rig: ['template', 'motion', 'moves', 'clips_source', 'hitboxes', 'hitbox_fit'],
-  export: ['lods', 'collider', 'formats', 'sprites'],
+  export: ['lods', 'collider', 'formats', 'drive_prefab', 'sprites'],
 }
 
 // ---------------------------------------------------------------------------
@@ -1706,16 +1715,78 @@ const UNITS: Record<string, number> = { m: 1, metre: 1, metres: 1, meter: 1, met
 const AXIS_WORDS: Record<string, ['height' | 'horizontal', string]> = { tall: ['height', 'tall'], high: ['height', 'tall'], long: ['horizontal', 'long'], wide: ['horizontal', 'across'], across: ['horizontal', 'across'] }
 // Longer number words first so "seventeen" is not read as "seven".
 const NUM_ALT = [...NUMBER_WORDS].sort((a, b) => b.length - a.length).join('|')
-const SIZE_RE = new RegExp(`(?<![\\w.])(\\d+(?:\\.\\d+)?|${NUM_ALT})\\s*-?\\s*(metres|metre|meters|meter|feet|foot|cm|ft|m)\\b(?:\\s*-?\\s*(tall|high|long|wide|across)\\b)?`, 'gi')
+const NUM = String.raw`(?:\d+(?:\.\d+)?|${NUM_ALT})`
+const INCH = 0.0254
+const SIZE_RE = new RegExp(
+  String.raw`(?<![\w.])(?:` +
+    // 5 ft 8 in, five feet eight inches
+    String.raw`(?<feet>${NUM})\s*-?\s*(?:feet|foot|ft\.?)\s*-?\s*(?:and\s+)?(?<inches>${NUM})\s*-?\s*(?:inches\b|inch\b|in\b|["”″])` +
+    // 5'8", 5' 8"
+    String.raw`|(?<qfeet>\d{1,2})\s*['’′]\s*(?<qinches>1[01]|\d)(?![\d.])(?:\s*["”″])?` +
+    String.raw`|(?<num>${NUM})\s*-?\s*(?<unit>metres|metre|meters|meter|feet|foot|cm|ft|m)\b` +
+    // inches alone only with an axis word, so "2 in a row" is not a size
+    String.raw`|(?<only>${NUM})\s*-?\s*(?:inches|inch|in)\b(?=\s*-?\s*(?:tall|high|long|wide|across)\b)` +
+    String.raw`)(?:\s*-?\s*(?<axis>tall|high|long|wide|across)\b)?`,
+  'gi',
+)
+
+function metresOf(g: Record<string, string | undefined>): number {
+  const n = (raw: string) => (NUMBER_WORDS.includes(raw.toLowerCase()) ? NUMBER_WORDS.indexOf(raw.toLowerCase()) + 1 : Number(raw))
+  if (g.feet ?? g.qfeet) return n((g.feet ?? g.qfeet)!) * UNITS.ft + n((g.inches ?? g.qinches)!) * INCH
+  if (g.only) return n(g.only) * INCH
+  return n(g.num!) * UNITS[g.unit!.toLowerCase()]
+}
+
+// Only a size of the whole subject is read, not one of a part, a held item or another object (reference._of_the_subject).
+const CLAUSE_END = String.raw`\.(?!\d)|[,;()!?\n]|\s[-–—]\s`
+const CLAUSE_END_RE = new RegExp(CLAUSE_END, 'g')
+// The first of these may also be a colon, which ends the subject's name ("Reading lamp: base only 15 cm wide").
+const NAME_END = String.raw`${CLAUSE_END}|:(?!\d)`
+const TURNS_AWAY = String.raw`\b(?:with|without|has|have|having|had|holding|holds|held|carrying|carries|wearing|wears|featuring|features|including|includes|plus|on|upon|onto|atop|beside|besides|near|next|behind|around|under|beneath|above|below|between|against|by|at|from|to|into|inside|outside|of|for|in|its|his|her|their|whose|where|guarding|guards|pulling|pulls|riding|rides|leaning|surrounded|topped|and\s+(?:a|an|the|some|its|his|her|their))\b|(?<!\bit)['’]s\b`
+const TURNS_AWAY_RE = new RegExp(TURNS_AWAY, 'i')
+const TURNS_AWAY_START_RE = new RegExp(`^(?:${TURNS_AWAY})`, 'i')
+const MEASURING_RE = /\b(?:that|which|who)\s+(?:is|stands|measures)\b|\b(?:stands?|standing|measures?|measuring|sized)(?:\s+at)?\b|\b(?:height|length|width|size)\s+of\b/gi
+const ROUGHLY_RE = /(?:\b(?:about|around|roughly|approximately|approx|nearly|almost|just|over|under|up\s+to|close\s+to|only|some|at\s+least)[\s.]*)+$/i
+const SIZE_FILLER = new Set("a an the and or is are it it's he she they very in at of total overall real life height length width size tall high long wide across x".split(' '))
+const words = (s: string): string[] => (s.match(/[A-Za-z][A-Za-z'’]*/g) ?? []).map((w) => w.toLowerCase())
+
+// The first clause, up to the first word that turns to something else.
+function headPhrase(text: string): string {
+  const clause = text.replace(/^[ \t\r\n.,;-]+/, '').split(new RegExp(NAME_END))[0]
+  const turn = TURNS_AWAY_RE.exec(clause)
+  return turn ? clause.slice(0, turn.index) : clause
+}
+
+// In the first clause: nothing before the size turns to something else. In a later clause: the clause says nothing but
+// the size (and may name the subject again).
+function ofTheSubject(text: string, from: number, to: number): boolean {
+  let start = 0
+  for (const e of text.slice(0, from).matchAll(CLAUSE_END_RE)) start = e.index + e[0].length
+  const nameEnd = new RegExp(NAME_END).exec(text.slice(0, from))
+  const colon = nameEnd?.[0] === ':' ? nameEnd.index + 1 : null
+  if (colon !== null) start = Math.max(start, colon)
+  const before = text.slice(start, from).replace(MEASURING_RE, ' ').replace(ROUGHLY_RE, '')
+  if (TURNS_AWAY_RE.test(before)) return false
+  // The first clause; a bare name before it ("Old Moss, a 6 ft tall sailor") does not count.
+  const opening = text.slice(0, start).match(/[A-Za-z][A-Za-z'’]*/g) ?? []
+  // After a colon the name is only skipped when what follows starts the subject afresh ("Sir Aldo: a ... knight").
+  const named = opening.length <= 5 && opening.every((w) => w[0] !== w[0].toLowerCase())
+  if (!opening.length || (named && (start !== colon || /^\s*an?\b/i.test(text.slice(start))))) return true
+  const after = text.slice(to).split(new RegExp(CLAUSE_END))[0]
+  const subject = new Set(words(headPhrase(text)))
+  const known = (w: string) => SIZE_FILLER.has(w) || subject.has(w)
+  if (!words(before).every(known)) return false
+  const first = words(after)[0]
+  return first === undefined || known(first) || TURNS_AWAY_START_RE.test(after.trimStart())
+}
 
 export function sizeFromDescription(text: string, defaultM?: number | null): { value: number; axis: 'height' | 'horizontal' | null; word: string | null } | null {
   const found: { value: number; axis: 'height' | 'horizontal' | null; word: string | null }[] = []
   for (const m of (text ?? '').matchAll(SIZE_RE)) {
-    const raw = m[1].toLowerCase()
-    const n = NUMBER_WORDS.includes(raw) ? NUMBER_WORDS.indexOf(raw) + 1 : Number(raw)
-    const metresValue = Math.round(n * UNITS[m[2].toLowerCase()] * 1000) / 1000
+    if (!ofTheSubject(text, m.index, m.index + m[0].length)) continue
+    const metresValue = Math.round(metresOf(m.groups!) * 1000) / 1000
     if (!(metresValue >= 0.01 && metresValue <= 100)) continue
-    const aw = m[3] ? AXIS_WORDS[m[3].toLowerCase()] : undefined
+    const aw = m.groups!.axis ? AXIS_WORDS[m.groups!.axis.toLowerCase()] : undefined
     if (!aw && defaultM && !(metresValue >= defaultM / 4 && metresValue <= defaultM * 4)) continue
     found.push({ value: metresValue, axis: aw?.[0] ?? null, word: aw?.[1] ?? null })
   }

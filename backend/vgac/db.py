@@ -128,6 +128,8 @@ class Asset(Base):
     # Hover: the settings from the setup form (declared_parts.HOVER_OFF), NULL = off. The rig step's own settings (the
     # version's parts file) win over these.
     hover_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "How big is it?" (asset_size.py): the person's answer; NULL = not answered, step 4 reads the description.
+    size_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # "How does it move?" for a vehicle (declared_parts.MOVEMENTS), NULL = not answered.
     movement_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the character is made of, the person's own answer from the two tick boxes on step 1 (never a rewrite of the
@@ -190,6 +192,14 @@ class Asset(Base):
         self.hover_json = _dumps(value) if value is not None else None
 
     @property
+    def size(self) -> dict[str, Any] | None:
+        return _loads(self.size_json, None) if self.size_json else None
+
+    @size.setter
+    def size(self, value: dict[str, Any] | None) -> None:
+        self.size_json = _dumps(value) if value else None
+
+    @property
     def movement(self) -> list[str] | None:
         """The answer to "How does it move?" (declared_parts.MOVEMENTS), None when not answered."""
         return _loads(self.movement_json, None) if self.movement_json else None
@@ -232,6 +242,8 @@ class Version(Base):
     params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     files_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     metrics_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # What the step worked out (redo.py); NULL for a version made before params held only what the person set.
+    resolved_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -263,6 +275,14 @@ class Version(Base):
     @metrics.setter
     def metrics(self, value: dict[str, Any]) -> None:
         self.metrics_json = _dumps(value or {})
+
+    @property
+    def resolved(self) -> dict[str, Any] | None:
+        return None if self.resolved_json is None else _loads(self.resolved_json, {})
+
+    @resolved.setter
+    def resolved(self, value: dict[str, Any] | None) -> None:
+        self.resolved_json = None if value is None else _dumps(value)
 
 
 class Job(Base):
@@ -354,10 +374,10 @@ def unkeep_stopped_and_failed(engine) -> int:
 
 _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json": "TEXT"}, "asset": {"base_asset_id": "VARCHAR(36)", "variant_change": "TEXT", "concept_model": "VARCHAR(50)", "autopilot_json": "TEXT",
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
-                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT",
+                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT", "size_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
                                                                                           "folder_id": "VARCHAR(36)"},
-                  "job": {"result_json": "TEXT"}}
+                  "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
 
 
 # One list of looks (UI-01): the old look ids a project's style lock carried now name the style they were paired with, so a
@@ -503,6 +523,7 @@ def version_to_dict(v: Version) -> dict[str, Any]:
         "parent_version_id": v.parent_version_id,
         "status": v.status,
         "params": v.params,
+        "resolved": v.resolved,
         "files": v.files,
         "metrics": _with_fix_notes(v.metrics, v.params),
         "job_id": v.job_id,
@@ -536,6 +557,7 @@ def asset_to_dict(a: Asset, with_stages: bool = True) -> dict[str, Any]:
         "face_matters": a.face_matters is not False,
         "make_it_move": bool(a.make_it_move),
         "hover": a.hover,
+        "size": a.size,
         # The answer, else what the name and description say; movement_set says which.
         "movement": declared_parts.movement_in_force(a.category, a.movement, a.name, a.prompt),
         "movement_set": a.movement is not None,

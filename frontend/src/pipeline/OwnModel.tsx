@@ -3,13 +3,13 @@
 // and the model, its pictures and its checks arrive as one kept result. ModelFacing then offers to use another side as
 // the front, because files from other programs face different ways.
 import { useRef, useState } from 'react'
-import { api, MODEL_KINDS, MODEL_MAX_MB, versionsOf, type Asset, type Version } from '../api'
+import { api, MODEL_KINDS, MODEL_MAX_MB, versionsOf, type Asset, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 
 type Act = (fn: () => Promise<unknown>) => Promise<void> | void
 
 export function isOwnModel(v: Pick<Version, 'params'> | undefined | null): boolean {
-  return v?.params?.source === 'upload' && v?.params?.engine === 'upload'
+  return !!v && settingsOf(v).source === 'upload' && settingsOf(v).engine === 'upload'
 }
 
 export function OwnModel({ asset, busy, act, onCreated }: { asset: Asset; busy: boolean; act: Act; onCreated: (versionId: string) => void }) {
