@@ -198,6 +198,10 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "formats": {"simple": True, "help": {"meaning": "Which file types to write.", "why": "FBX for Unity, GLB for Godot and the web.", "technical": "Export formats"},
                 "options": {"fbx": "FBX (Unity, Godot)", "glb": "GLB (web, Godot, Blender)"}},
     "unity": {"simple": True, "help": {"meaning": "Also build and check a Unity prefab.", "why": "Confirms the asset works in an engine and gives you a ready prefab.", "technical": "Unity batch import"}},
+    "drive_prefab": {"simple": True, "help": {
+        "meaning": 'Also builds a second prefab, "(drive)", for a vehicle on wheels: put it above ground in Unity, press Play and drive with the arrow keys or W A S D, Space to brake. Off unless you tick it, and the normal prefab is not changed.',
+        "why": 'It needs at least 3 wheels that turn, front and back and left and right, each facing another across the vehicle. Hover, tracks, legs, boats and aircraft get none. When none can be built the "Using it in Unity" lines say why. Weight, springs and speed are worked out from the size of the model and can be changed in Unity.',
+        "technical": "drive_prefab; drive.json; -vgacDrive; WheelCollider, VgacDrive.cs"}},
     "clips_library": {"simple": True, "help": {"meaning": "Which free animation set to attach to a human-style skeleton.", "why": "Gives walk, run, jump and more without any animation work.", "technical": "CC0 clip library retargeted through Humanoid"},
                       "options": {"ual1": "Standard human moves (42 animations)", "ual2": "Extra human moves (second library)", "none": "Only its own walk and idle"}},
     "sprites": {"simple": True, "help": {"meaning": "Also render 2D sprite sheets.", "why": "For 2D or top-down games that draw pictures instead of 3D models.", "technical": "8-direction sprite sheets with atlas"}},
