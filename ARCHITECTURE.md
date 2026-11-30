@@ -86,7 +86,7 @@ Face and hair passes skip (reason recorded) for non-humanoids, flat looks, when 
 | Looks (styles, "presets" in the UI) | `backend/vgac/data/styles.yaml` |
 | Platforms (size tiers: triangle and texture budgets) | `data/platforms.yaml` |
 | Categories (rig engine, size axis, pose block, clips, LODs, budgets) | `data/categories/*.yaml` |
-| Real size of a named object (step 1 size; F18) | `data/object_sizes.yaml`, read by `reference.object_size()` and `stages/prep.py resolve_size()`: object categories only, after a size written in the text and before the category default |
+| Size read from the description (a written size, then a named object; F18) | `reference.parse_size()` and `object_size()` (`data/object_sizes.yaml`), used by `stages/prep.py resolve_size()` before the category default. Only a size of the whole subject counts: one in the first clause with nothing before it that turns to a part or another object, or a later clause that says only the size; a named object must be that clause's head noun. Object categories only for the table. `frontend/src/help.ts sizeFromDescription` repeats the written-size rules; both run `backend/tests/data/size_sentences.json` |
 | Recipe for look x category x platform | `reference.recipe()`; each step records what it used in `metrics.recipe`; optional per-look fields (`RECIPE_OPTIONAL`: `mesh.triangle_cap`, `mesh.bake_texture`, `surface.face_layout`, `colour_per_face`, `face_keeps_texture`) appear only when a look sets them |
 | Models and licences; add-ons | `data/models.yaml`; `data/addons.yaml` |
 | Item words; hair library; credits | `data/items.yaml`; `data/hairlib/`, `hairstyles.py`; `data/credits.yaml` |

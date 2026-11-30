@@ -1028,15 +1028,71 @@ _SIZE_RE = re.compile(
     re.IGNORECASE)
 
 
+# A description is read clause by clause. The first clause names the subject; its head phrase ends at the first word that
+# turns to something else (a part, a held item, a neighbour). frontend/src/help.ts has the same rules.
+_CLAUSE_END = r"\.(?!\d)|[,;()!?\n]|\s[-–—]\s"
+_CLAUSE_END_RE = re.compile(_CLAUSE_END)
+_TURNS_AWAY = (r"\b(?:with|without|has|have|having|had|holding|holds|held|carrying|carries|wearing|wears|featuring|features|"
+               r"including|includes|plus|on|upon|onto|atop|beside|besides|near|next|behind|around|under|beneath|above|below|"
+               r"between|against|by|at|from|to|into|inside|outside|of|for|in|its|his|her|their|whose|where|guarding|guards|"
+               r"pulling|pulls|riding|rides|leaning|surrounded|topped|and\s+(?:a|an|the|some|its|his|her|their))\b"
+               r"|(?<!\bit)['’]s\b")
+_TURNS_AWAY_RE = re.compile(_TURNS_AWAY, re.IGNORECASE)
+# Words that only introduce a measurement of the subject, taken out before looking for the words above.
+_MEASURING_RE = re.compile(
+    r"\b(?:that|which|who)\s+(?:is|stands|measures)\b|\b(?:stands?|standing|measures?|measuring|sized)(?:\s+at)?\b"
+    r"|\b(?:height|length|width|size)\s+of\b", re.IGNORECASE)
+_ROUGHLY_RE = re.compile(
+    r"(?:\b(?:about|around|roughly|approximately|approx|nearly|almost|just|over|under|up\s+to|close\s+to|only|some|at\s+least)"
+    r"[\s.]*)+$", re.IGNORECASE)
+# The only words a later clause may hold before its size, besides the subject's own words.
+_SIZE_FILLER = frozenset("a an the and or is are it its it's he she they very in at of total overall real life height length "
+                         "width size tall high long wide across x".split()) - {"its"}
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’]*")
+
+
+def _of_the_subject(text: str, m: re.Match) -> bool:
+    """Whether this size is about the whole subject. In the first clause: nothing before it turns to something else.
+    In a later clause: the clause says nothing but the size (and may name the subject again)."""
+    ends = [e.end() for e in _CLAUSE_END_RE.finditer(text, 0, m.start())]
+    start = ends[-1] if ends else 0
+    opening = _WORD_RE.findall(text[:start])
+    before = _ROUGHLY_RE.sub("", _MEASURING_RE.sub(" ", text[start:m.start()]))
+    if _TURNS_AWAY_RE.search(before):
+        return False
+    # The first clause; a bare name before it ("Old Moss, a 6 ft tall sailor") does not count.
+    if not opening or (len(opening) <= 5 and all(w[0].isupper() for w in opening)):
+        return True
+    stop = _CLAUSE_END_RE.search(text, m.end())
+    after = text[m.end():stop.start() if stop else len(text)]
+    subject = {w.lower() for w in _WORD_RE.findall(_head_phrase(text))}
+    if any(w.lower() not in _SIZE_FILLER and w.lower() not in subject for w in _WORD_RE.findall(before)):
+        return False
+    first = _WORD_RE.search(after)
+    return (first is None or first.group(0).lower() in _SIZE_FILLER or first.group(0).lower() in subject
+            or bool(_TURNS_AWAY_RE.match(after.lstrip())))
+
+
+def _head_phrase(text: str) -> str:
+    """The first clause, up to the first word that turns to something else."""
+    text = text.lstrip(" \t\r\n.,;-")
+    end = _CLAUSE_END_RE.search(text)
+    clause = text[:end.start()] if end else text
+    turn = _TURNS_AWAY_RE.search(clause)
+    return clause[:turn.start()] if turn else clause
+
+
 def parse_size(text: str | None, default_m: float | None = None) -> dict[str, Any] | None:
     """A size written in a description ("two metres wide", "6 ft tall", "4.5 m long"): {size_m, axis, word, text}, or
     None. Digits or the words one to twenty; units m, metre(s), meter(s), cm, ft, foot, feet; axis words tall or high
-    (height), long, wide or across (horizontal), and nothing else. A size with an axis word wins over one without;
+    (height), long, wide or across (horizontal), and nothing else. Only a size of the whole subject is read
+    (_of_the_subject): not one of a part, a held item or another object. A size with an axis word wins over one without;
     axis and word are None when no axis word follows. Sizes outside 0.01 to 100 m are ignored. With default_m (the
-    category size), a size without an axis word is ignored unless it is within a factor of four of it, so a detail
-    such as "2 cm iron bands" does not size the whole chest."""
+    category size), a size without an axis word is ignored unless it is within a factor of four of it."""
     found = []
     for m in _SIZE_RE.finditer(text or ""):
+        if not _of_the_subject(text, m):
+            continue
         raw = m.group("num").lower()
         n = float(_NUMBER_WORDS[raw]) if raw in _NUMBER_WORDS else float(raw)
         metres = round(n * _UNITS[m.group("unit").lower()], 3)
@@ -1059,26 +1115,36 @@ def _object_sizes() -> dict[str, Any]:
     objects = []
     for label, row in (raw.get("objects") or {}).items():
         words = sorted((w.lower() for w in row["words"]), key=len, reverse=True)
-        pattern = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(w) for w in words) + r")(?![\w-])", re.IGNORECASE)
+        pattern = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(w) for w in words) + r")\s*$", re.IGNORECASE)
         objects.append({"label": label, "pattern": pattern, "size_m": float(row["size_m"]), "axis": row["axis"]})
     return {"categories": set(raw.get("categories") or []), "objects": objects}
 
 
+# Words that may follow the subject's noun in its phrase ("a barrel prop", "an old gate hanging open").
+_AFTER_NOUN = frozenset("full open closed empty prop model asset piece object item game".split())
+# Where the subject's phrase stops besides _TURNS_AWAY: what follows describes it.
+_DESCRIBING_RE = re.compile(r"\b(?:that|which|who|is|are|made|full|and)\b", re.IGNORECASE)
+
+
 def object_size(category_id: str, description: str | None) -> dict[str, Any] | None:
-    """A common object named in the description, for an object category (data/object_sizes.yaml): {size_m, axis,
+    """A common object the description is about, for an object category (data/object_sizes.yaml): {size_m, axis,
     label, text}, or None. Only the categories listed in the table use it; creatures, people and buildings never do.
-    The object named first in the text is the subject ("a wheelbarrow full of apples"); on a tie the longer name wins."""
+    The object must be the head noun of the first clause ("a wheelbarrow full of apples"), not a part of it, something
+    it carries or stands by, or a word that only describes another noun ("a box truck")."""
     table = _object_sizes()
     if category_id not in table["categories"] or not description:
         return None
-    best = None
-    for obj in table["objects"]:
-        for m in obj["pattern"].finditer(description):
-            key = (m.start(), -len(m.group(0)))
-            if best is None or key < best[0]:
-                best = (key, obj, m.group(0))
-            break  # only the first mention of this object can be the subject
-    if best is None:
-        return None
-    _, obj, text = best
-    return {"size_m": obj["size_m"], "axis": obj["axis"], "label": obj["label"], "text": text}
+    phrase = _SIZE_RE.sub(" ", _head_phrase(description))
+    cut = _DESCRIBING_RE.search(phrase)
+    words = (phrase[:cut.start()] if cut else phrase).split()
+    while words:
+        tail = " ".join(words)
+        named = [(m, obj) for obj in table["objects"] if (m := obj["pattern"].search(tail))]
+        if named:
+            m, obj = max(named, key=lambda x: len(x[0].group(0)))  # the longer name wins
+            return {"size_m": obj["size_m"], "axis": obj["axis"], "label": obj["label"], "text": m.group(0).strip()}
+        last = words[-1].strip("'\"").lower()
+        if not (last in _AFTER_NOUN or last in _SIZE_FILLER or last.endswith(("ing", "ed", "ly"))):
+            return None
+        words.pop()
+    return None

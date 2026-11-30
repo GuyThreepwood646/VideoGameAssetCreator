@@ -1707,9 +1707,46 @@ const AXIS_WORDS: Record<string, ['height' | 'horizontal', string]> = { tall: ['
 const NUM_ALT = [...NUMBER_WORDS].sort((a, b) => b.length - a.length).join('|')
 const SIZE_RE = new RegExp(`(?<![\\w.])(\\d+(?:\\.\\d+)?|${NUM_ALT})\\s*-?\\s*(metres|metre|meters|meter|feet|foot|cm|ft|m)\\b(?:\\s*-?\\s*(tall|high|long|wide|across)\\b)?`, 'gi')
 
+// Only a size of the whole subject is read, not one of a part, a held item or another object (reference._of_the_subject).
+const CLAUSE_END = String.raw`\.(?!\d)|[,;()!?\n]|\s[-–—]\s`
+const CLAUSE_END_RE = new RegExp(CLAUSE_END, 'g')
+const TURNS_AWAY = String.raw`\b(?:with|without|has|have|having|had|holding|holds|held|carrying|carries|wearing|wears|featuring|features|including|includes|plus|on|upon|onto|atop|beside|besides|near|next|behind|around|under|beneath|above|below|between|against|by|at|from|to|into|inside|outside|of|for|in|its|his|her|their|whose|where|guarding|guards|pulling|pulls|riding|rides|leaning|surrounded|topped|and\s+(?:a|an|the|some|its|his|her|their))\b|(?<!\bit)['’]s\b`
+const TURNS_AWAY_RE = new RegExp(TURNS_AWAY, 'i')
+const TURNS_AWAY_START_RE = new RegExp(`^(?:${TURNS_AWAY})`, 'i')
+const MEASURING_RE = /\b(?:that|which|who)\s+(?:is|stands|measures)\b|\b(?:stands?|standing|measures?|measuring|sized)(?:\s+at)?\b|\b(?:height|length|width|size)\s+of\b/gi
+const ROUGHLY_RE = /(?:\b(?:about|around|roughly|approximately|approx|nearly|almost|just|over|under|up\s+to|close\s+to|only|some|at\s+least)[\s.]*)+$/i
+const SIZE_FILLER = new Set("a an the and or is are it it's he she they very in at of total overall real life height length width size tall high long wide across x".split(' '))
+const words = (s: string): string[] => (s.match(/[A-Za-z][A-Za-z'’]*/g) ?? []).map((w) => w.toLowerCase())
+
+// The first clause, up to the first word that turns to something else.
+function headPhrase(text: string): string {
+  const clause = text.replace(/^[ \t\r\n.,;-]+/, '').split(new RegExp(CLAUSE_END))[0]
+  const turn = TURNS_AWAY_RE.exec(clause)
+  return turn ? clause.slice(0, turn.index) : clause
+}
+
+// In the first clause: nothing before the size turns to something else. In a later clause: the clause says nothing but
+// the size (and may name the subject again).
+function ofTheSubject(text: string, from: number, to: number): boolean {
+  let start = 0
+  for (const e of text.slice(0, from).matchAll(CLAUSE_END_RE)) start = e.index + e[0].length
+  const before = text.slice(start, from).replace(MEASURING_RE, ' ').replace(ROUGHLY_RE, '')
+  if (TURNS_AWAY_RE.test(before)) return false
+  // The first clause; a bare name before it ("Old Moss, a 6 ft tall sailor") does not count.
+  const opening = text.slice(0, start).match(/[A-Za-z][A-Za-z'’]*/g) ?? []
+  if (!opening.length || (opening.length <= 5 && opening.every((w) => w[0] !== w[0].toLowerCase()))) return true
+  const after = text.slice(to).split(new RegExp(CLAUSE_END))[0]
+  const subject = new Set(words(headPhrase(text)))
+  const known = (w: string) => SIZE_FILLER.has(w) || subject.has(w)
+  if (!words(before).every(known)) return false
+  const first = words(after)[0]
+  return first === undefined || known(first) || TURNS_AWAY_START_RE.test(after.trimStart())
+}
+
 export function sizeFromDescription(text: string, defaultM?: number | null): { value: number; axis: 'height' | 'horizontal' | null; word: string | null } | null {
   const found: { value: number; axis: 'height' | 'horizontal' | null; word: string | null }[] = []
   for (const m of (text ?? '').matchAll(SIZE_RE)) {
+    if (!ofTheSubject(text, m.index, m.index + m[0].length)) continue
     const raw = m[1].toLowerCase()
     const n = NUMBER_WORDS.includes(raw) ? NUMBER_WORDS.indexOf(raw) + 1 : Number(raw)
     const metresValue = Math.round(n * UNITS[m[2].toLowerCase()] * 1000) / 1000
