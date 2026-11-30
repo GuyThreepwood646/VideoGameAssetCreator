@@ -1,5 +1,5 @@
 """Lip points: both mouth corners, the middle of the upper and the lower lip and the inner opening, found on a face
-picture, for measuring how far the model's mouth is from the picture's (docs/MOUTH-PLAN.md, phase 0).
+picture, for measuring how far the model's mouth is from the picture's.
 
 facemarks.py asks the ComfyUI MediaPipe nodes, but those return masks only (MediaPipeFaceLandmarker's outputs are
 FACE_LANDMARKS and BOUNDING_BOX, which no node turns into numbers; the lips come out as a mask, and the face pass reduces
@@ -11,7 +11,8 @@ valley_row(), the dark crease between the lips on a shaded render.
 Points are dicts of pixel coordinates (x right, y down): left and right (the corners, left = smaller x), upper and
 lower (the outer lips' middle, top of the upper and bottom of the lower), inner_upper and inner_lower (the lips'
 inner edges in the middle), opening_px (their gap, 0 when closed), line_y (the lip line, between the inner edges), eye_mid
-and eye_px (the eyes' middle and distance), face_w (the face contour's width) and how.
+and eye_px (the eyes' middle and distance), face_w (the face contour's width), outline (the face contour's points in
+order), cheeks (the corners of four patches of cheek) and how.
 """
 
 from __future__ import annotations
@@ -32,6 +33,11 @@ UPPER_INNER, LOWER_INNER = 13, 14
 EYE_A = (33, 133)  # outer and inner corner of one eye
 EYE_B = (362, 263)
 FACE_A, FACE_B = 234, 454
+FACE_OUTLINE = (10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,  # round the face,
+                152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109)     # from the brow
+CHEEKS = ((116, 117, 118, 119, 100, 142, 203, 206, 207, 187, 123), (345, 346, 347, 348, 329, 371, 423, 426, 427, 411, 352),
+          (123, 187, 207, 216, 212, 202, 210, 169, 135, 138, 215, 177, 147),   # upper, then lower, on each side
+          (352, 411, 427, 436, 432, 422, 430, 394, 364, 367, 435, 401, 376))
 
 MODEL_NAME = "face_landmarker.task"
 RETRY_SECONDS = 60.0  # after a failed load, try again this long after; a failure is never kept for the process's life
@@ -67,7 +73,14 @@ def from_mesh_points(P: np.ndarray) -> dict[str, Any]:
         "line_y": float((iu[1] + il[1]) / 2), "eye_mid": _pt((ea + eb) / 2), "eye_px": float(np.linalg.norm(eb - ea)),
         "face_w": float(np.linalg.norm(P[FACE_B] - P[FACE_A])), "how": "mediapipe",
         "eyes": [_pt(ea), _pt(eb)], "mouth": _pt([(left[0] + right[0]) / 2, (P[UPPER_OUTER][1] + P[LOWER_OUTER][1]) / 2]),
+        "outline": [_pt(P[i]) for i in FACE_OUTLINE], "cheeks": [_around(P[list(ring)]) for ring in CHEEKS],
     }
+
+
+def _around(pts: np.ndarray) -> list[tuple[float, float]]:
+    """pts in order of their angle round their middle (a simple polygon of them)."""
+    c = pts.mean(axis=0)
+    return [_pt(p) for p in pts[np.argsort(np.arctan2(pts[:, 1] - c[1], pts[:, 0] - c[0]))]]
 
 
 def _pt(p: Any) -> tuple[float, float]:
