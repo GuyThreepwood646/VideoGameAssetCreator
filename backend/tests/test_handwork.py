@@ -456,3 +456,186 @@ def test_points_that_cannot_be_carried_do_not_fail_the_step_and_stay_on_the_old_
     assert got == [] and "could not be carried" in metrics["points_note"] and "again" in metrics["points_note"]
     m.set_aside(new)
     assert run()[3] == old  # the next rebuild still finds the points where they were placed
+
+
+# --- placed points on a rigged character: carried between the rig surfaces ------------------------------------------------
+
+
+def _figure(flat_hand: bool, k: float = 1.0):
+    """A body with a flat hand sticking out. A clean-up holds the hand flat; a rig that turned it holds it upright."""
+    import trimesh
+
+    body = trimesh.creation.box(extents=(0.4, 1.0, 0.2))
+    body.apply_translation((0, 0.5, 0))
+    hand = trimesh.creation.box(extents=(0.4, 0.04, 0.1) if flat_hand else (0.4, 0.1, 0.04))
+    hand.apply_translation((0.4, 0.8, 0))
+    mesh = trimesh.util.concatenate([body, hand])
+    mesh.apply_scale(k)
+    return mesh.export(file_type="glb")
+
+
+TURNED = {"palm_down": {"Left": {"path": "turned"}, "Right": {"path": "turned"}}}
+ON_HAND = [0.5, 0.85, 0.0]  # the top edge of the upright hand: 3 cm above the flat one
+
+
+def _remade(settings, new_metrics=TURNED, old_rig="turned", new_rig=None, new_k=1.4, kind="stiff"):
+    """A point placed on a rig's turned hand, then the character made bigger. Returns (the points the clean-up carry
+    gives, the points after the rig carry, the recorded settings, whether the parts file stayed byte for byte)."""
+    from vgac import declared_parts, redo
+    from vgac.jobs import JobContext
+    from vgac.stages import base, rig
+
+    m = Made(settings)
+    row = {"name": "pack", "kind": kind, "locations": [ON_HAND]} if kind == "stiff" else {"name": "tie", "kind": kind, "location": ON_HAND}
+    stored = json.dumps({"parts": [row]}).encode()
+    first = m.version("prep", files={"glb": _figure(True)}, selected=False)
+    files = {"parts": stored}
+    if old_rig:
+        files["glb"] = _figure(False) if old_rig == "turned" else _figure(False, 1.2)
+    old = m.version("rig", first, files=files, metrics=TURNED)
+    m.set_aside(old)
+    prep = m.version("prep", files={"glb": _figure(True, new_k)})
+    new = m.version("rig", prep, status="running", selected=False)
+    with session_factory()() as db:
+        ctx = JobContext(job_id="j", instance="host", payload={}, settings=settings, clients={}, _progress_cb=lambda f, msg: None)
+        sc = base.StageContext(ctx, db, db.get(Version, new))
+
+        def read():
+            r = declared_parts.read_placed(rig.stiff_parts_path(sc))[0]
+            return r["locations"][0] if r.get("locations") else r["location"]
+
+        rig.carry_points(sc)
+        rig.record_stiff_points(sc)
+        before, bytes_before = read(), Path(rig.stiff_parts_path(sc)).read_bytes()
+        sc.set_metrics(**new_metrics)
+        rig_glb = sc.dir / "rig.glb"
+        rig_glb.write_bytes(_figure(False, new_k) if new_rig is None else new_rig)
+        rig.carry_points_to_rig(sc, rig_glb)
+        same = Path(rig.stiff_parts_path(sc)).read_bytes() == bytes_before
+        return before, read(), redo.used(sc.version), same, stored
+
+
+def test_a_point_on_a_turned_hand_stays_there_when_the_character_changes_size(settings):
+    from vgac.stages import rig
+
+    before, after, params, same, _ = _remade(settings)
+    truth = [v * 1.4 for v in ON_HAND]
+    assert before == pytest.approx([0.7, 1.148, 0.0], abs=2e-3)  # set down on the flat hand of the clean-up
+    assert after == pytest.approx(truth, abs=5e-3) and not same
+    # the version records the points the passes use, so a rig recorded with the others is not taken for it
+    assert params[rig.STIFF_PARAM] == [{"name": "pack", "locations": [[round(v, 4) for v in after]]}]
+    assert rig.reuse_differences(params, {**params, rig.STIFF_PARAM: [{"name": "pack", "locations": [before]}]}) == [rig.STIFF_PARAM]
+
+
+@pytest.mark.parametrize("case", [
+    {"new_metrics": {}},  # the new rig left the hands as they were
+    {"new_metrics": {**TURNED, "separation": {"changed": True}}},  # one has a separated arm, the other not
+    {"old_rig": None},  # no earlier rig model
+    {"old_rig": "other frame"},  # the earlier rig stands at another size than its clean-up
+    {"new_rig": b"not a model"},
+])
+def test_the_clean_up_carry_stands_where_the_rigs_cannot_be_compared(settings, case):
+    before, after, params, same, _ = _remade(settings, **case)
+    assert same and after == before
+
+
+def test_an_unchanged_shape_copies_the_points_and_nothing_carries_them_again(settings):
+    before, after, params, same, stored = _remade(settings, new_k=1.0)
+    assert same and after == before == ON_HAND
+
+
+def test_a_hanging_point_may_be_set_on_further_surface_without_stretching_the_rest():
+    from vgac.stages import rig
+
+    old, new = _box((1.0, 1.0, 1.0)), _box((1.0, 1.0, 1.0))
+    above = _box((0.2, 0.2, 0.2))
+    above.apply_translation((0, 1.0, 0))  # stands on top, as hair does
+    rows = [{"name": "tie", "kind": "sway", "location": [0.0, 1.2, 0.0]}, {"name": "tail", "kind": "sway", "location": [0.5, 0.5, 0.3]}]
+    moved, _, _ = rig.carry_to(rows, old, new, 0, also=above.triangles)
+    assert moved[0]["location"] == pytest.approx([0.0, 1.2, 0.0], abs=1e-3)
+    assert moved[1]["location"] == pytest.approx([0.5, 0.5, 0.3], abs=1e-3)
+
+
+def test_a_point_on_library_hair_is_set_on_the_new_hair_not_on_the_head(settings):
+    import io
+
+    import numpy as np
+
+    from vgac import declared_parts
+    from vgac.jobs import JobContext
+    from vgac.stages import base, rig
+
+    hair = _box((0.2, 0.2, 0.2))  # from 1.34 to 1.54 once moved: it covers the head of the bigger body
+    hair.apply_translation((0, 1.34, 0))
+    stored = io.BytesIO()
+    np.savez(stored, verts=np.asarray(hair.vertices, dtype=np.float32), tris=np.asarray(hair.faces))
+    m = Made(settings)
+    first = m.version("prep", files={"glb": _figure(True)}, selected=False)
+    rows = [{"name": "tie", "kind": "sway", "location": [0.0, 1.1, 0.0]}]  # 10 cm above the old body, on its hair
+    old = m.version("rig", first, files={"glb": _figure(True), "parts": json.dumps({"parts": rows}).encode()})
+    m.set_aside(old)
+    prep = m.version("prep", files={"glb": _figure(True, 1.4), "hair_mesh": stored.getvalue()}, metrics={"hair_library": {"attached": True}})
+    new = m.version("rig", prep, status="running", selected=False)
+    with session_factory()() as db:
+        ctx = JobContext(job_id="j", instance="host", payload={}, settings=settings, clients={}, _progress_cb=lambda f, msg: None)
+        sc = base.StageContext(ctx, db, db.get(Version, new))
+        rig.carry_points(sc)
+        assert declared_parts.read_placed(rig.stiff_parts_path(sc))[0]["location"] == pytest.approx([0.0, 1.4, 0.0], abs=1e-3)
+        rig_glb = sc.dir / "rig.glb"
+        rig_glb.write_bytes(_figure(True, 1.4))
+        rig.carry_points_to_rig(sc, rig_glb)
+        assert declared_parts.read_placed(rig.stiff_parts_path(sc))[0]["location"] == pytest.approx([0.0, 1.54, 0.0], abs=1e-3)  # the top of the hair, where it was
+
+
+@pytest.mark.parametrize("category, engine, reached", [
+    ("humanoid", "skintoken_mixamo", True),  # the one case that carries between rig surfaces
+    ("quadruped", "skintoken", False),
+    ("prop_rigid", "none", False),
+])
+def test_only_a_humanoid_rig_carries_points_between_rig_surfaces(tmp_path, monkeypatch, category, engine, reached):
+    """The rig step run through with its card and Blender work stood in for, and a second carry waiting."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from vgac.stages import rig
+
+    async def nothing(*a, **k):
+        return None
+
+    async def no(*a, **k):
+        return False
+
+    for name in ("_joins", "_leg_skin", "_limb_joins", "_separate_joined", "_fingers", "_finger_rigid", "_palm_down", "_hand_skin",
+                 "_sleeve_skin", "_stretch_skin", "_eye_skin", "_worn_region", "_cut_pictures", "_inspect", "fit_hitboxes",
+                 "_animate", "_skin_stretch", "judge", "_skip"):
+        monkeypatch.setattr(rig, name, nothing)
+    for name in ("retexture", "carry"):
+        monkeypatch.setattr(rig, name, no)
+    for name in ("guard_budget", "record_stiff_points", "link_textures"):
+        monkeypatch.setattr(rig, name, lambda *a, **k: None)
+    monkeypatch.setattr(rig, "library_hair", lambda sc: None)
+    monkeypatch.setattr(rig, "_locate_output", lambda *a: tmp_path / "out.glb")
+    monkeypatch.setattr(rig, "glb_joint_count", lambda p: 5)
+    monkeypatch.setattr(rig, "_missing_parts", lambda *a: _done(0))
+    monkeypatch.setattr(rig.ComfyClient, "texts_of", staticmethod(lambda entry, key: ["1"]))
+
+    async def _done(value):
+        return value
+
+    def copy_in(src, name):
+        (tmp_path / name).write_bytes(b"glb")
+        return tmp_path / name
+
+    waiting = ("owner", "before", 0.0)
+    carried: list[Path] = []
+    monkeypatch.setattr(rig, "carry_points", lambda sc: setattr(sc, "points_plan", waiting))
+    monkeypatch.setattr(rig, "carry_points_to_rig", lambda sc, glb: carried.append(glb))
+    sc = SimpleNamespace(
+        asset=SimpleNamespace(category=category), category={"rig_engine": engine}, platform="pc_mid", dir=tmp_path,
+        settings=SimpleNamespace(blender_timeout_seconds=1), version=SimpleNamespace(id="v" * 36, metrics={}, params={}),
+        lineage_file=lambda *a, **k: tmp_path / "in.glb", stage_input=lambda *a: _done("in.glb"), prefix=lambda n: n,
+        comfy=lambda *a, **k: _done({}), blender=nothing, copy_in=copy_in, use_model=lambda *a: None,
+        set_params=lambda **k: None, set_metrics=lambda **k: None, register=lambda *a: None, progress=lambda *a: None,
+        file=lambda key: None, iter_lineage=lambda **k: iter(()))
+    asyncio.run(rig._rig(sc, {}))
+    assert sc.points_plan == waiting and bool(carried) == reached

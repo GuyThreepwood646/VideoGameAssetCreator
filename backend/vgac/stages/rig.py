@@ -739,6 +739,7 @@ async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
         await steptime.run(sc, "sleeve_skin", _sleeve_skin(sc, rig_glb))
         await steptime.run(sc, "stretch_skin", _stretch_skin(sc, rig_glb))
         await steptime.run(sc, "eye_skin", _eye_skin(sc, rig_glb))
+        carry_points_to_rig(sc, rig_glb)  # before the passes that read the placed points
         await steptime.run(sc, "worn_region", _worn_region(sc, rig_glb, params))
     sc.register("glb", rig_glb)
     link_textures(sc)
@@ -2130,11 +2131,13 @@ def same_shape(a: Any, b: Any, near: float = 1e-3) -> bool:
     return covered(ca, cb) and covered(cb, ca)
 
 
-def carry_to(rows: list[dict[str, Any]], old: Any, new: Any, turn_deg: float = 0.0) -> tuple[list[dict[str, Any]], int, float]:
+def carry_to(rows: list[dict[str, Any]], old: Any, new: Any, turn_deg: float = 0.0,
+             also: Any = None) -> tuple[list[dict[str, Any]], int, float]:
     """Placed points of `old` put on `new`: turned about the upright axis by `turn_deg` (a front chosen anew), carried
     from the old model's box to the new one's (a new size or proportion), then set on the nearest point of the new
-    surface. Points are where the person clicked on the surface, not corners of it. Returns (rows, points, the longest
-    last step onto the surface in metres)."""
+    surface. `also`: further triangles (n, 3, 3) a point may be set on, which take no part in the box. Points are where
+    the person clicked on the surface, not corners of it. Returns (rows, points, the longest last step onto the surface
+    in metres)."""
     import numpy as np
     import trimesh
 
@@ -2145,6 +2148,8 @@ def carry_to(rows: list[dict[str, Any]], old: Any, new: Any, turn_deg: float = 0
     low, size = before.min(axis=0), np.ptp(before, axis=0)
     scale = np.divide(np.ptp(after, axis=0), size, out=np.ones(3), where=size > 1e-9)
     triangles = np.asarray(new.triangles, dtype=float)
+    if also is not None:
+        triangles = np.concatenate([triangles, np.asarray(also, dtype=float)])
     count, longest = 0, 0.0
 
     def place(point: Any) -> list[float]:
@@ -2226,12 +2231,69 @@ def _carry_points(sc: StageContext) -> None:
     if not count:
         _hold(sc, path)  # only a hover setting: no points to move
         return
-    dest = declared_parts.write_placed(sc.dir / declared_parts.FILE, moved, hover=declared_parts.read_hover(path))
-    sc.register("parts", dest)
-    sc.set_metrics(points_carried={"points": count, "longest_to_surface_m": round(longest, 4), "turned_deg": turn % 360},
-                   points_note=f"Your {count} placed point{'s were' if count > 1 else ' was'} moved with the changed model and "
+    _store_carried(sc, path, moved, count, longest, turn)
+    sc.points_plan = (owner, before, turn)  # a rigged model may carry them again, between rig surfaces
+    sc.set_metrics(points_note=f"Your {count} placed point{'s were' if count > 1 else ' was'} moved with the changed model and "
                                f"set on its surface. Look at {'them' if count > 1 else 'it'} on this step and move any that "
                                f"{'are' if count > 1 else 'is'} off.")
+
+
+def _store_carried(sc: StageContext, path: Path, moved: list[dict[str, Any]], count: int, longest: float, turn: float) -> None:
+    """The carried points as this version's own parts file, with the hover setting of the file they came from."""
+    dest = declared_parts.write_placed(sc.dir / declared_parts.FILE, moved, hover=declared_parts.read_hover(path))
+    sc.register("parts", dest)
+    sc.set_metrics(points_carried={"points": count, "longest_to_surface_m": round(longest, 4), "turned_deg": turn % 360})
+
+
+# How far a rig's height may stand from its clean-up's for the two to be in one frame, metres.
+RIG_FRAME_M = 0.005
+
+
+def _pose_state(metrics: dict[str, Any] | None) -> tuple[bool, bool, bool]:
+    """What the skin passes did to a rig's surface: each hand turned, and an arm separated."""
+    m = metrics or {}
+    palm = m.get("palm_down") or {}
+    left, right = ((palm.get(side) or {}).get("path") == "turned" for side in ("Left", "Right"))
+    return left, right, bool((m.get("separation") or {}).get("changed"))
+
+
+def carry_points_to_rig(sc: StageContext, rig_glb: Path) -> None:
+    """A rigged character's points were placed on its rig's surface, which the skin passes move off the clean-up's. So
+    where the clean-up carry ran, carry them again from rig surface to rig surface, when the two can be compared."""
+    plan = getattr(sc, "points_plan", None)
+    if plan is None:
+        return
+    try:
+        _carry_points_to_rig(sc, Path(rig_glb), *plan)
+    except Exception:  # noqa: BLE001  (an unreadable or empty model, or anything else in the geometry)
+        log.exception("placed points not carried between rig surfaces for version %s", sc.version.id)
+
+
+def _carry_points_to_rig(sc: StageContext, rig_glb: Path, owner: Any, before: Any, turn: float) -> None:
+    import numpy as np
+    import trimesh
+
+    old_glb = library.version_file(owner, "glb", sc.settings)
+    old_clean = library.version_file(before, "glb", sc.settings)
+    if old_glb is None or old_clean is None or (owner.metrics or {}).get("rigid"):
+        return
+    if _pose_state(owner.metrics) != _pose_state(sc.version.metrics):
+        return  # turned against unturned, or cut against uncut: the surfaces differ by more than the shape change
+    old, clean, new = (trimesh.load(str(f), force="mesh", process=False) for f in (old_glb, old_clean, rig_glb))
+    if not len(old.faces) or not len(new.faces):
+        raise ValueError("a rig with no surface")
+    if abs(float(np.ptp(old.vertices[:, 1])) - float(np.ptp(clean.vertices[:, 1]))) > RIG_FRAME_M:
+        return  # an older rig kept in another frame than its clean-up
+    lib = library_hair(sc)
+    hair = None
+    if lib is not None:
+        with np.load(lib["mesh"]) as d:  # already in the model file's axes
+            hair = d["verts"][d["tris"]]
+    path = Path(library.version_file(owner, "parts", sc.settings))
+    moved, count, longest = carry_to(declared_parts.read_placed(path), old, new, turn, also=hair)
+    if count:
+        _store_carried(sc, path, moved, count, longest, turn)
+        record_stiff_points(sc)
 
 
 def stiff_points_for(sc: StageContext) -> list[dict[str, Any]]:
