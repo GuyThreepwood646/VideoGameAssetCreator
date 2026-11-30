@@ -27,7 +27,7 @@ import { firstStaleStage, isRemovable, isSetAside, isStopped, removeVersionQuest
 import { ResumeButton } from '../components/ui'
 import { ChecksList, Disclosure, isCheckList, MetricChips, PlainChecks, StatusBadge, SubmitTextarea, duration, madeAt, timeAgo, type FixRequest } from '../components/ui'
 import { conceptCountDefault, conceptCountLabel, preferredConceptModel, rememberConceptCount } from '../guide'
-import { COMBINE_AGAIN, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
+import { fmtDuration, COMBINE_AGAIN, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { isFinished, type AutopilotActions } from './AutopilotPanel'
@@ -45,7 +45,9 @@ import { editLoras, editLoraApplied, editLoraNotes } from '../editLoras'
 import { BriefCard } from './Brief'
 import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
 import { checksBelowBar, finishedBarShown, finishShown, FinishedChecks, GuidePanel, guideState, nextStage } from './GuidePanel'
-import { NOT_READ_NOTE, NOTHING_STARTED, waysHere, wordsReadHere, type Way } from './changeHere'
+import { ConfirmCard } from './ConfirmCard'
+import { confirm as confirmChange, confirmedHere, primaryOf, submitTyped, usualSeconds, type ReadItem, type ReadResult } from './changeConfirm'
+import { NOT_READ_NOTE, NOTHING_STARTED, READ_NOTE, waysHere, wordsReadHere, type Way } from './changeHere'
 import { opensInView, readToolState, toolPath, type ToolFocus } from './openTool'
 import { ConceptView } from './views/ConceptView'
 import { ExportView } from './views/ExportView'
@@ -129,6 +131,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const { ref } = useRefData()
   const stageInfo = ref?.stages.find((s) => s.id === stage) ?? null
   const schema = stageInfo?.adjust_schema ?? []
+  const usual = usualSeconds(stage, stageInfo, suggestion)
   const state = guideState(asset, stage, jobs, selected)
 
   useEffect(() => {
@@ -270,6 +273,8 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const [toolFocus, setToolFocus] = useState<ToolFocus | null>(null)
   // A tool inside the step's view (the hairstyle picker): the view opens it when this nonce changes.
   const [viewTool, setViewTool] = useState<number | null>(null)
+  // Words carried from the change box to Touch up's Describe a change.
+  const [describeWords, setDescribeWords] = useState<{ text: string; nonce: number } | null>(null)
   const openTool = (f: FixRequest) => {
     const { to, state: navState } = toolPath(asset.id, f)
     if (f.stage !== stage) {
@@ -665,7 +670,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 </div>
               </div>
             )}
-            <StageViewer stage={stage} version={active} asset={asset} viewTool={viewTool} onFix={fix} category={asset.category} assetName={asset.name} onChanged={onChanged} hideReady={hideReady} busy={busy} onRedrawViews={(views) => redrawViews(active, views)} words={changeText} onWords={setChangeText} />
+            <StageViewer describeWords={describeWords} stage={stage} version={active} asset={asset} viewTool={viewTool} onFix={fix} category={asset.category} assetName={asset.name} onChanged={onChanged} hideReady={hideReady} busy={busy} onRedrawViews={(views) => redrawViews(active, views)} words={changeText} onWords={setChangeText} />
             {checks && active.status === 'done' && (
               <div className="checks-block">
                 <div className="field-label">
@@ -716,7 +721,33 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                   setChangeText('')
                   await act(() => api.refine(active.id, { instruction, ...(params ? { params } : {}), ...(reference ? { reference_image: reference } : {}), ...(editAddons ? { edit_addons: editAddons } : {}), ...(mask ? { mask_png: mask } : {}) }))
                 }}
-                onAdjust={(params) => act(() => api.adjust(active.id, params))}
+                onAdjust={async (params) => {
+                  let taken = false
+                  await act(async () => {
+                    await api.adjust(active.id, params)
+                    taken = true
+                  })
+                  return taken
+                }}
+                onAgain={async () => {
+                  let taken = false
+                  await act(async () => {
+                    // As Try again: this version's choices, a new skeleton.
+                    followRun(await api.runStage(asset.id, stage, { again_of: active.id, params: stage === 'rig' ? { fresh_attempt: true } : {} }))
+                    taken = true
+                  })
+                  return taken
+                }}
+                wait={usual ? fmtDuration(usual) : ''}
+                onOpenItem={(item) => {
+                  if (item.ui) return openTool({ stage: (item.stage ?? stage) as StageId, ui: item.ui, params: {}, label: item.line })
+                  if (item.knob) return openTool({ stage, knob: item.knob, params: {}, label: item.line })
+                  if (item.stage) return navigate(`/assets/${asset.id}/${item.stage}`)
+                  if (item.find?.includes('describe-change')) setDescribeWords({ text: item.words, nonce: Date.now() })
+                  const el = item.find ? document.querySelector(item.find) : null
+                  if (el) el.scrollIntoView({ block: 'center' })
+                  else onError(new Error('That tool is not on this version of the page.'))
+                }}
                 onWay={(w) => {
                   if (w.knob) openTool({ stage, knob: w.knob, params: {}, label: w.label })
                   else if (w.to) navigate(`/assets/${asset.id}/${w.to}`)
@@ -830,7 +861,7 @@ function RunningPlaceholder({ version, asset }: { version: Version; asset: Asset
   )
 }
 
-function StageViewer({ stage, version, asset, viewTool, onFix, category, assetName, onChanged, hideReady, busy, onRedrawViews, words, onWords }: { words: string; onWords: (t: string) => void; stage: StageId; version: Version; asset: Asset; viewTool: number | null; onFix: (f: FixRequest) => void; category: string; assetName: string; onChanged: () => void; hideReady?: boolean; busy: boolean; onRedrawViews: (views: string[]) => Promise<boolean> | void }) {
+function StageViewer({ describeWords, stage, version, asset, viewTool, onFix, category, assetName, onChanged, hideReady, busy, onRedrawViews, words, onWords }: { describeWords: { text: string; nonce: number } | null; words: string; onWords: (t: string) => void; stage: StageId; version: Version; asset: Asset; viewTool: number | null; onFix: (f: FixRequest) => void; category: string; assetName: string; onChanged: () => void; hideReady?: boolean; busy: boolean; onRedrawViews: (views: string[]) => Promise<boolean> | void }) {
   const { ref } = useRefData()
   const hasSkeleton = (ref?.categories.find((c) => c.id === category)?.rig_engine ?? 'none') !== 'none'
   // A queued version cancelled before it ran is rejected with no files.
@@ -869,7 +900,7 @@ function StageViewer({ stage, version, asset, viewTool, onFix, category, assetNa
       )
     case 'mesh':
     case 'prep':
-      return <MeshView version={version} category={category} asset={asset} hairFocus={stage === 'mesh' ? viewTool : null} onFix={onFix} onChanged={onChanged} />
+      return <MeshView version={version} category={category} asset={asset} hairFocus={stage === 'mesh' ? viewTool : null} describeWords={describeWords} onFix={onFix} onChanged={onChanged} />
     case 'rig':
       return (
         <>
@@ -1135,6 +1166,9 @@ function ChangePanel({
   onText: setText,
   onRefine,
   onAdjust,
+  onAgain,
+  wait,
+  onOpenItem,
   onWay,
 }: {
   stage: StageId
@@ -1151,7 +1185,12 @@ function ChangePanel({
   // A described change, with any changed Fine-tune settings sent in the same new version. Step 2 also gets the
   // views it applies to: the one chosen, or every view for "all views".
   onRefine: (instruction: string, views?: string[], reference?: string, params?: Record<string, unknown>, editAddons?: Record<string, EditChoice>, mask?: string) => Promise<boolean | void> | void
-  onAdjust: (params: Record<string, unknown>) => void
+  onAdjust: (params: Record<string, unknown>) => Promise<boolean>
+  // Steps 4 and 5: a confirmed new skeleton, and a confirmed way to a tool.
+  onAgain: () => Promise<boolean>
+  // How long this step usually takes, in words.
+  wait: string
+  onOpenItem: (item: ReadItem) => void
   // Go to one of the ways that do work on a step where typed changes are not used.
   onWay: (w: Way) => void
 }) {
@@ -1191,12 +1230,46 @@ function ChangePanel({
   const reads = wordsReadHere(stage, asset.category, target)
   const ways = reads ? [] : waysHere(stage, asset.category, schema, target)
   const [refused, setRefused] = useState(false)
-  useEffect(() => setRefused(false), [target.id, text])
+  // Steps 4 and 5: the words are read first, and only a press on what was understood does anything.
+  const confirms = confirmedHere(stage, asset.category)
+  const [understood, setUnderstood] = useState<ReadResult | null>(null)
+  const [reading, setReading] = useState(false)
+  const [readError, setReadError] = useState<string | null>(null)
+  const asked = useRef('')
+  useEffect(() => {
+    asked.current = ''
+    setRefused(false)
+    setUnderstood(null)
+    setReading(false)
+    setReadError(null)
+  }, [target.id, text])
+  const read = () => {
+    const key = `${target.id} ${text}`
+    const pending = submitTyped({ read: (words) => api.readChange(target.id, words) }, text)
+    if (!pending) return
+    asked.current = key
+    setReading(true)
+    setRefused(false)
+    setReadError(null)
+    pending.then(
+      (result) => {
+        if (asked.current !== key) return // the words or the version changed while this was read
+        setReading(false)
+        if (result.actions.length) setUnderstood(result)
+        else setRefused(true)
+      },
+      (e: unknown) => {
+        if (asked.current !== key) return
+        setReading(false)
+        setReadError(e instanceof Error ? e.message : 'Could not read the words. Try again.')
+      },
+    )
+  }
   const availableViews = TURNAROUND_VIEWS.filter((v) => v in target.files)
   const chosenViews = stage === 'turnaround' ? (view ? [view] : availableViews) : undefined
   // Apply and re-run: with text waiting in Describe the change, both go in one new version.
   const adjustOrBoth = (params: Record<string, unknown>) => {
-    if (!ok || !reads) return onAdjust(params)
+    if (!ok || !reads) return void onAdjust(params)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setReference(null)
@@ -1209,6 +1282,7 @@ function ChangePanel({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!ok) return
+    if (confirms) return read()
     if (!reads) return setRefused(true)
     void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, pending?.params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
@@ -1242,7 +1316,7 @@ function ChangePanel({
           <Info term="term.instruction" />
         </div>
         <div className="refine-row">
-          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category, reads)} aria-label="Describe the change" />
+          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category, reads || confirms)} aria-label="Describe the change" />
           {stage === 'turnaround' && (
             <select value={view} onChange={(e) => { setView(e.target.value); setMarking(false); setMask(null) }} aria-label="Which view to change">
               <option value="">all views</option>
@@ -1253,8 +1327,8 @@ function ChangePanel({
               ))}
             </select>
           )}
-          <button type="submit" disabled={disabled || !ok} title={!reads ? NOT_READ_NOTE : pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
-            {pending && ok && reads ? 'Make both changes' : 'Make the change'}
+          <button type="submit" disabled={disabled || !ok || reading} title={confirms ? 'Shows what your words would do. Nothing starts.' : !reads ? NOT_READ_NOTE : pending ? 'Makes one new version with the change you described and your Fine-tune settings' : 'Makes one new version with the change you described'}>
+            {confirms ? (reading ? 'Reading...' : 'See what it does') : pending && ok && reads ? 'Make both changes' : 'Make the change'}
           </button>
         </div>
         {reads ? (
@@ -1270,7 +1344,35 @@ function ChangePanel({
                 {NOTHING_STARTED}
               </div>
             )}
-            <div className="muted small">{NOT_READ_NOTE} What does work here:</div>
+            {readError && (
+              <div className="warn-text" role="alert">
+                {readError}
+              </div>
+            )}
+            {understood && (
+              <ConfirmCard
+                result={understood}
+                typed={text}
+                pending={pending?.names ?? []}
+                wait={wait}
+                disabled={disabled}
+                onCancel={() => {
+                  setUnderstood(null)
+                  describeRef.current?.focus()
+                }}
+                onOpen={onOpenItem}
+                onConfirm={() => {
+                  const sendsPending = primaryOf(understood)?.kind === 'adjust' && !!pending
+                  void confirmChange({ adjust: onAdjust, again: onAgain, open: onOpenItem }, understood, pending?.params).then((taken) => {
+                    if (!taken) return // refused, or only a visit to a tool: the card and the words stay
+                    setUnderstood(null)
+                    setText('')
+                    if (sendsPending) setResetNonce((n) => n + 1)
+                  })
+                }}
+              />
+            )}
+            <div className="muted small">{confirms ? READ_NOTE + ' What also works here:' : `${NOT_READ_NOTE} What does work here:`}</div>
             <div className="change-way-list">
               {ways.map((w) => (
                 <button key={w.label} type="button" className="small-btn" onClick={() => onWay(w)} disabled={disabled}>
@@ -1290,6 +1392,9 @@ function ChangePanel({
           disabled={disabled}
           onChange={(id, choice) => setRefineLoras((cur) => ({ ...cur, [id]: choice }))}
         />
+      )}
+      {confirms && ok && pending && !understood && (
+        <div className="warn-text">Apply and re-run sends only the Fine-tune settings. Your typed words are not sent: they stay in the box.</div>
       )}
       <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
     </div>

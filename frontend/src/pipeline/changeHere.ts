@@ -15,6 +15,7 @@ export function wordsReadHere(stage: StageId, category: string, target: Pick<Ver
 }
 
 export const NOT_READ_NOTE = 'Typed changes are not used at this step yet, so Enter starts nothing.'
+export const READ_NOTE = 'Enter shows what your words would do. Nothing runs until you press the button under it.'
 export const NOTHING_STARTED = 'Nothing was started: your words would not change this result.'
 
 // One way that does work: a Fine-tune setting (knob), a tool on this page (find, a CSS selector) or another step (to).

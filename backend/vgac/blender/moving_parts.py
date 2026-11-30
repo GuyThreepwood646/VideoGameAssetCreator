@@ -13,7 +13,7 @@ hinge strip of a lid, the arch round a tyre), and a groove inside the part (a ba
 the far front even more to reach. Seeds that land in separate pieces give separate pieces (four wheels). One point
 on a chest's lid finds it (measured in bakeoff/wp29/trial, crease tolls 2 to 20 all pass).
 
-A turning part (spin) is found by its shape instead (spin_piece): every normal of a surface of revolution meets its
+A vehicle's rolling wheels are found as cylinders (wheelfit.py). Any other turning part (spin) is found by its shape (spin_piece): every normal of a surface of revolution meets its
 axis, so the axis comes from the normals near the seed, and the piece is the cylinder the tread spans round it.
 """
 import heapq
@@ -23,9 +23,13 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wheelfit  # noqa: E402
+
 CREASE_TOLL = 5.0  # times the asset's size, for a right-angle crease (2 to 20 passed the trial: bakeoff/wp29/trial)
 FAR_SHARE = 0.3  # share of the surface, furthest from the seeds, that the far front starts from
 WELD = 1e-5  # metres: seam copies closer than this are one surface point
+MIN_WHEEL = 8  # a rolling wheel is already measured by its surface: a plain box-like one has few points
 MIN_PIECE = 12  # a found piece with fewer welded points is dropped
 # Turning parts (spin_piece).
 BALLS = (0.03, 0.06, 0.1, 0.15, 0.22, 0.3)  # first guesses: the surface within these shares of the asset's size from the seed
@@ -50,8 +54,6 @@ CIRCLE_OUTER = 0.2  # a tyre rounder at its middle than at its sides reaches out
 CIRCLE_INNER = 0.5  # a tyre's rounded flank reaches in to this share of its radius
 CIRCLE_BINS = 24  # the circle is round when this many slices of the turn ...
 CIRCLE_COVER = 0.75  # ... have this share of them holding a point
-ROLL_DOT = 0.96  # a rolling wheel: its axle is within about 16 degrees of across the vehicle ...
-ROLL_GROUND = 0.5  # ... and its lowest point is within this share of its radius of the ground
 WHEEL_SHARE = 0.5  # a wheel is less than this share of the surface (a round body is not a wheel)
 SEAM_BIN = 0.01  # lid seam: the height the weld ring sits at is found in bins of this share of the asset's size
 SEAM_SHARE = 0.3  # a seam is a ring with at least this share of its points at one height
@@ -127,12 +129,14 @@ def spread(adj, sources, toll=None):
     return dist
 
 
-def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far_share=FAR_SHARE, info=False, rolls=False):
+def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far_share=FAR_SHARE, info=False, rolls=False, search=False, say=None):
     """The part the seeds sit on, as a bool mask over the given vertices, and a list of pieces (bool masks), one per
     separate region. co: (V, 3); faces: (F, 3); seeds: points in the same frame (nearest surface point each). A spin
     part takes each seed as its own turning piece (spin_piece); hinge and slide parts take all seeds together.
-    rolls: the part is what a vehicle rolls on, so with no points placed a round piece only counts when its axle is across
-    the vehicle and it stands on the ground (rolling): a mudguard, a lamp or a barrel end is round too, but is not a wheel.
+    rolls: the part is what a vehicle rolls on: each wheel is found as a cylinder (wheelfit), from a point placed on it, or by
+    search when none is (then it must stand on the ground). search: with points placed,
+    also search for the wheels that have none. say: a dict that receives {"not_cut": [{"point", "why"}] for each placed
+    point that gave no wheel, "missing": the places a found wheel points to where none was found}.
     info: also return, per piece, {axis, centre, radius} for a turning piece (None for the others)."""
     co = np.asarray(co, dtype=float).reshape(-1, 3)
     inv, wco = weld(co)
@@ -140,6 +144,8 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
     edges, length, _ = surface_graph(wco, wf)
     if size is None:
         size = float(np.ptp(wco, axis=0).max())
+    if rolls and kind == "spin":
+        return _rolling_pieces(wco, wf, inv, seeds, size, search or not len(seeds), info, say)
     adj = _adjacency(len(wco), edges, length)
     auto = len(seeds) == 0  # no points placed: the part is found from the shape alone
     if auto:
@@ -149,10 +155,8 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
     if not src:  # nothing to start from (a part of a kind that is only found from placed points)
         return (np.zeros(len(co), dtype=bool), [], []) if info else (np.zeros(len(co), dtype=bool), [])
     if kind == "spin":
-        ground = float(wco[:, 2].min())
         for s in src:
-            # a piece that will be dropped does not hide a wheel it overlaps
-            if any(f[0][s] for f in found if not (auto and rolls) or rolling(f[1], ground)):
+            if any(f[0][s] for f in found):
                 continue
             piece, a, c, R = spin_piece(wco, wf, edges, s, size, toll, far_share)
             found.append((piece, None if a is None else {"axis": a, "centre": c, "radius": R}))
@@ -161,14 +165,6 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
         if kind == "hinge":
             found = [(seam_cut(wco, edges, p, src, size), None) for p, _ in found]
     found = [f for f in found if f[0].sum() >= MIN_PIECE]
-    if auto and rolls and kind == "spin":
-        across = [f for f in found if rolling(f[1], ground)]
-        # a model that does not face the front rolls the other way: its wheels agree with each other, two or more of them
-        along = []
-        for f in found:  # one wheel cut from two of its points counts once
-            if rolling(f[1], ground, (0.0, 1.0, 0.0)) and not any(np.linalg.norm(f[1]["centre"] - g[1]["centre"]) < f[1]["radius"] for g in along):
-                along.append(f)
-        found = across or (along if len(along) > 1 else [])
     if auto:  # a found part must look like one: a wheel is round on a level axle and not the whole body; a lid is a piece of it
         keep = []
         for p, i in found:
@@ -189,6 +185,41 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
     if info:
         return wmask[inv], pieces, [i for _, i in found]
     return wmask[inv], pieces
+
+
+def _rolling_pieces(wco, wf, inv, seeds, size, search, info, say):
+    """find_pieces for the wheels a vehicle rolls on (wheelfit)."""
+    s = wheelfit.Surface(wco, wf, size)
+    found, missing = wheelfit.find(s) if search else ([], [])
+    wheels, not_cut = [], []
+    for p in seeds:
+        if any(wheelfit.holds(w, p) for w in wheels):
+            continue  # a second point on a wheel that has one
+        hit = [w for w in found if wheelfit.holds(w, p)]
+        if hit:
+            wheels.append(hit[0])
+            continue
+        w, why = wheelfit.at(s, p)
+        if w is None:
+            not_cut.append({"point": blender_to_gltf(p), "why": why})
+        elif not any(wheelfit.same(w, o) for o in wheels):
+            wheels.append(w)
+    if search:
+        new = [w for w in wheels if not any(w is f for f in found)]
+        wheels, missing = wheelfit.find(s, wheels) if new else (found, missing)  # a clicked wheel points to its partners
+        not_cut = [x for x in not_cut if not any(wheelfit.holds(w, gltf_to_blender(x["point"])) for w in wheels)]
+    if say is not None:
+        say.update(not_cut=not_cut, missing=[blender_to_gltf(m) for m in missing])
+    taken = np.zeros(len(wco), dtype=bool)
+    masks, infos = [], []
+    for w in wheels:
+        m = wheelfit.inside(s, w) & ~taken
+        if m.sum() < MIN_WHEEL:
+            continue
+        taken |= m
+        masks.append(m[inv])
+        infos.append({"axis": w["axis"], "centre": w["centre"], "radius": w["outer"], "wheel": w, "region": wheelfit.region(s, w)})
+    return (taken[inv], masks, infos) if info else (taken[inv], masks)
 
 
 def seam_cut(wco, edges, piece, seeds, size, up=2):
@@ -216,14 +247,6 @@ def seam_cut(wco, edges, piece, seeds, size, up=2):
     above = (wco[:, up] > h + SEAM_TOL * size) | piece
     out = _split(above, edges, [int(s) for s in seeds if above[int(s)]])
     return out[0] if out else piece
-
-
-def rolling(info, ground, axle=(1.0, 0.0, 0.0)):
-    """True when a turning piece can roll the vehicle along: its axle lies across it and it reaches the ground."""
-    if info is None:
-        return False
-    return (abs(float(np.dot(info["axis"], axle))) >= ROLL_DOT
-            and float(info["centre"][2]) - info["radius"] - ground <= ROLL_GROUND * info["radius"])
 
 
 def _surface_seed(wco, p):
@@ -683,10 +706,14 @@ def main():  # pragma: no cover - runs inside Blender
     pieces = []  # {part, n, mask, info}
     for part in parts:
         seeds = [gltf_to_blender(p) for p in part.get("locations") or []]  # none placed: find_pieces looks for it by shape
-        _, masks, infos = find_pieces(co, tri, seeds, kind=part["kind"], size=size, info=True, rolls=bool(part.get("rolls")))
+        said = {}
+        _, masks, infos = find_pieces(co, tri, seeds, kind=part["kind"], size=size, info=True, rolls=bool(part.get("rolls")),
+                                      search=bool(part.get("search")), say=said)
+        for k, v in said.items():
+            report.setdefault(k, []).extend({**x, "name": part["name"]} if isinstance(x, dict) else x for x in v)
         for n, (m, inf) in enumerate(zip(masks, infos), start=1):
             m = m & (owner < 0)
-            if m.sum() < MIN_PIECE:
+            if m.sum() < (MIN_WHEEL if part.get("rolls") else MIN_PIECE):
                 continue
             owner[m] = len(pieces)
             pieces.append({"part": part, "n": n, "mask": m, "info": inf})
@@ -698,11 +725,46 @@ def main():  # pragma: no cover - runs inside Blender
         report["reason"] = "no piece found at the points"
         return _write(report, report_path)
     rest_co = co.copy()
+    rollers = [pc["info"] for pc in pieces if "region" in (pc["info"] or {})]
+    for inf in rollers:  # read before the cut, which changes the mesh
+        inf["wheel"]["profile"] = wheelfit.profile(wheelfit.Surface(co, tri, size), inf["wheel"])
+    if rollers:  # the mesh is cut along each wheel's flat ends, so its face is flat and no piece of the axle goes with it
+        for inf in rollers:
+            _slice(body, inf["wheel"], inf["region"])
+        me = body.data
+        tri = np.array([p.vertices[:] for p in me.polygons], dtype=int)
+        co = np.array([v.co[:] for v in me.vertices], dtype=float)
+        owner = np.r_[owner, np.full(len(co) - len(owner), -1, dtype=int)]
+        cut = wheelfit.Surface(co, tri, size)
     # Faces: a face goes to the piece holding two or three of its corners. Mark them, then separate piece by piece.
     tag = me.attributes.get("vgac_piece") or me.attributes.new("vgac_piece", "INT", "FACE")
     fo = np.full(len(tri), -1, dtype=int)
-    for i in range(len(pieces)):
-        fo[(owner[tri] == i).sum(axis=1) >= 2] = i
+    for i, pc in enumerate(pieces):
+        if "region" in (pc["info"] or {}):  # a rolling wheel: the faces within its own cylinder
+            fo[wheelfit.faces(cut, pc["info"]["wheel"], pc["info"]["region"]) & (fo < 0)] = i
+        else:
+            fo[(owner[tri] == i).sum(axis=1) >= 2] = i
+    mine = [i for i, pc in enumerate(pieces) if "region" in (pc["info"] or {})]
+    if mine:
+        for i in list(mine):  # a wheel that cannot be cut without taking something fixed is left on, and named
+            w = pieces[i]["info"]["wheel"]
+            if not wheelfit.clean(cut, fo == i, w):
+                fo[fo == i] = -1
+                mine.remove(i)
+                hit = [p for p in pieces[i]["part"].get("locations") or [] if wheelfit.holds(w, gltf_to_blender(p))]
+                report["not_cut"] = (report.get("not_cut") or []) + [{"point": p, "why": "joined", "name": pieces[i]["part"]["name"]} for p in hit]
+                report["missing"] = (report.get("missing") or []) + [blender_to_gltf(w["centre"])]
+        if not mine and all("region" in (pc["info"] or {}) for pc in pieces) and not hover_any:
+            report["reason"] = "no piece found at the points"
+            return _write(report, report_path)
+        area = np.linalg.norm(np.cross(co[tri[:, 1]] - co[tri[:, 0]], co[tri[:, 2]] - co[tri[:, 0]]), axis=1)
+        loose = wheelfit.scraps(cut, fo < 0, [(pieces[i]["info"]["wheel"], pieces[i]["info"]["region"], area[fo == i].sum()) for i in mine])
+        fo[loose >= 0] = np.array(mine)[loose[loose >= 0]]
+        for i in mine:  # what the bits bring past the wheel's own shape goes back to the body
+            w = pieces[i]["info"]["wheel"]
+            keep = wheelfit.trim(cut, fo == i, w)
+            fo[(fo == i) & ~keep] = -1
+        fo = wheelfit.lone(cut, fo, mine)
     tag.data.foreach_set("value", fo.tolist())
     objs = []
     for i, pc in enumerate(pieces):
@@ -740,7 +802,7 @@ def main():  # pragma: no cover - runs inside Blender
     for pc in pieces:
         if "obj" in pc:
             pc["ring"] = _cap(pc["obj"])
-    if pieces:  # nothing was cut: leave the model as it came
+    if objs:  # nothing was cut: leave the model as it came
         _cap(body)
     body_pts = np.array([v.co[:] for v in body.data.vertices], dtype=float)
     centre_body = body_pts.mean(axis=0)
@@ -987,6 +1049,59 @@ def _round_caps(ob, axis, centre):  # pragma: no cover
     ob.data.update()
 
 
+def _slice(ob, wheel, region):  # pragma: no cover
+    """Cut the mesh's faces along the flat ends of a wheel's region, within its rim (the rest of the model is not touched)."""
+    import bmesh
+    from mathutils import Vector
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    c, a = np.asarray(wheel["centre"], dtype=float), np.asarray(wheel["axis"], dtype=float)
+    for key in ("lo", "hi", "lo2", "hi2"):
+        t = region[key]
+        if key in ("lo2", "hi2") and t == region[key[:2]]:
+            continue
+        bm.verts.ensure_lookup_table()
+        co = np.array([v.co[:] for v in bm.verts], dtype=float) - c
+        along = co @ a
+        near = np.linalg.norm(co - np.outer(along, a), axis=1) <= region["rim"]
+        fs = [f for f in bm.faces if any(near[v.index] for v in f.verts)
+              and min(along[v.index] for v in f.verts) < t < max(along[v.index] for v in f.verts)]
+        if not fs:
+            continue
+        geom = list({v for f in fs for v in f.verts}) + list({e for f in fs for e in f.edges}) + fs
+        bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-7, plane_co=Vector((c + a * t).tolist()), plane_no=Vector(a.tolist()))
+        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+        bm.verts.index_update()
+    if wheel.get("guard"):  # a mudguard joined to the tyre is parted from it along the tyre's round
+        _part_round(bm, c, a, region)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def _part_round(bm, c, a, region, turns=64):  # pragma: no cover
+    """Cut the faces that cross the rim (the distance from the axle a wheel ends at), a chord of the round at a time."""
+    import bmesh
+    from mathutils import Vector
+    f1 = np.cross(a, (0.0, 0.0, 1.0))
+    f1 /= np.linalg.norm(f1)
+    f2 = np.cross(f1, a)
+    for k in range(turns):
+        th = 2 * np.pi * (k + 0.5) / turns
+        u = f1 * np.cos(th) + f2 * np.sin(th)
+        bm.verts.ensure_lookup_table()
+        bm.verts.index_update()
+        rel = np.array([v.co[:] for v in bm.verts], dtype=float) - c
+        t, d = rel @ a, rel @ u
+        off = np.abs(rel @ np.cross(a, u))
+        ok = (t >= region["lo"] - 1e-6) & (t <= region["hi"] + 1e-6) & (d > 0) & (off <= 1.05 * np.tan(np.pi / turns) * region["rim"])
+        fs = [f for f in bm.faces if any(ok[v.index] for v in f.verts) and min(d[v.index] for v in f.verts) < region["rim"] < max(d[v.index] for v in f.verts)]
+        if fs:
+            geom = list({v for f in fs for v in f.verts}) + list({e for f in fs for e in f.edges}) + fs
+            bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-7, plane_co=Vector((c + u * region["rim"]).tolist()), plane_no=Vector(u.tolist()))
+            bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+
+
 def _boundary_loops(bm):  # pragma: no cover
     """Each opening's edge as an ordered list of vertices."""
     left = {e for e in bm.edges if e.is_boundary}
@@ -1003,6 +1118,11 @@ def _boundary_loops(bm):  # pragma: no cover
             w = nxt.other_vert(v)
             if w is loop[0]:
                 break
+            if w in loop:  # two openings that touch at one point are two loops
+                k = loop.index(w)
+                loops.append(loop[k:])
+                del loop[k + 1:]
+                continue
             loop.append(w)
         loops.append(loop)
     return loops

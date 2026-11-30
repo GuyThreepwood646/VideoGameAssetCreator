@@ -862,6 +862,11 @@ def _can_add(asset: Any) -> tuple[bool, str]:
     return True, ""
 
 
+def takes_library_moves(category: dict[str, Any]) -> bool:
+    """Whether this kind of asset takes library moves, and so has moves that can be taken off and put back."""
+    return category.get("rig_engine") == "skintoken_mixamo" and bool(category.get("library_clips"))
+
+
 PLAIN_MOVE = {"idle": "stand still", "walk": "walk", "run": "run", "turn_left": "turn", "turn_right": "turn", "attack": "attack",
               "hit": "get hit", "death": "die", "flap": "fly", "glide": "glide", "takeoff": "take off", "land": "land",
               "slither": "slither"}

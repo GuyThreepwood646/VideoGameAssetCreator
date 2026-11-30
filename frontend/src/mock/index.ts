@@ -751,6 +751,23 @@ on('DELETE', '/api/versions/:vid', (m) => {
   store.jobs = store.jobs.filter((j) => j.version_id !== version.id)
   return { ok: true, deleted: version.id }
 })
+// Typed words at steps 4 and 5, in canned form for the demo data (the real reader is the server's).
+on('POST', '/api/versions/:vid/read-change', (m, body) => {
+  const { version } = findVersion(m.groups!.vid)
+  const text = String(body.text ?? '')
+  const item = (kind: string, line: string, scope: string, keeps: string, extra: Record<string, unknown> = {}) => ({ action: 'demo', kind, line, scope, keeps, words: text, ...extra })
+  const actions: Record<string, unknown>[] = []
+  let params: Record<string, unknown> = {}
+  if (version.stage === 'rig' && /sway/i.test(text)) {
+    params = { springs: false }
+    actions.push(item('adjust', 'Spring bones, for the whole character: turn off.', 'Every part that sways (hair, capes, tails, straps and the like). One part cannot be switched alone.', 'The skeleton, the skin and your other settings stay.', { params }))
+  } else if (version.stage === 'rig' && /stiff|door|lid/i.test(text)) {
+    actions.push(item('open', 'Place the part with the parts editor.', 'Nothing runs: this only takes you there.', '', { find: '[data-testid="declared-points"]' }))
+  } else if (version.stage === 'prep' && /scratch|dirt|rust|moss|stripe/i.test(text)) {
+    actions.push(item('open', 'Open Touch up, Describe a change, for the spot on the left.', 'Nothing runs: this only takes you there.', '', { find: '[data-testid="describe-change"]' }))
+  }
+  return { actions, params, not_understood: actions.length ? [] : [text], instead: '' }
+})
 on('POST', '/api/versions/:vid/refine', (m, body) => {
   const { asset, version } = findVersion(m.groups!.vid)
   const instruction = String(body.instruction ?? '').trim()

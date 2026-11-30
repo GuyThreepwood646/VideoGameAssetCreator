@@ -160,6 +160,8 @@ Under every result is a **"Happy with this?"** bar:
 | **Change something** | Describe a change in words, such as *"make the helmet open-faced"*, or fine-tune the settings |
 | **Thumbs up / down** | Tell the app what you liked, so it can suggest better settings later. Stays on your PC |
 
+At steps 4 and 5 a typed change is read first, and nothing runs until you press the button under what the app understood. It reads a limited set of requests: check each line before you press, because it can understand a sentence wrongly, and it often understands nothing and says so. Step 6 does not read typed changes, and neither does a four-view 3D build at step 3.
+
 Nothing you kept is lost. Every finished try is kept as a version you can go back to. A try you stop, or one that fails, is not kept.
 
 - **Mark an area** (on step 1, Describe): paint over the part of the picture the change may touch, then type the change. Only the painted part changes; the edge is soft, so the join does not show a line. Zoom with + and -, or the mouse wheel, or two fingers on a touch screen. Move pans the picture; Erase takes paint away; Undo goes back one stroke. Nothing is painted over the rest of the picture.

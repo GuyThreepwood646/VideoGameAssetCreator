@@ -38,7 +38,7 @@ export function movementHover(list: string[]): HoverValues | null {
 }
 
 const NOTES: Record<string, string> = {
-  wheels: 'Wheels: step 5 cuts each wheel free so it spins, and step 6 says how fast to turn them for the speed it drives. If one is missed, click on it there.',
+  wheels: 'Wheels: step 5 cuts each wheel free so it spins, and step 6 says how fast to turn them for the speed it drives. If one is missed, click on it there: the wheels already found are kept.',
   rails: 'Rails: step 5 cuts each wheel free so it spins. No track is drawn or made.',
   tracks: 'Tracks: they are part of the body and do not turn or roll.',
   hover: 'Hover: the whole vehicle bobs gently. Change how much on step 5.',

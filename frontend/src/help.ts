@@ -28,7 +28,7 @@ const H = (plain: string, meaning: string, why: string, technical: string): Help
 // Stages
 // ---------------------------------------------------------------------------
 
-// The Describe the change box where typed changes are not used (steps 4 to 6, and a four-view build at step 3).
+// The Describe the change box where typed changes are not used (step 6, a four-view build at step 3, a material).
 export const WORDS_NOT_READ = 'Typed changes are not used here yet. See below.'
 // placeholder: the example shown in the empty "Describe the change" box of this step.
 // Time estimates are not kept here: they come from GET /api/stages (see stageEstimate).
@@ -63,7 +63,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Clean up for the game',
     verb: 'Clean up for the game',
     gerund: 'Cleaning up for the game',
-    placeholder: WORDS_NOT_READ,
+    placeholder: 'e.g. more scratches on the left shoulder',
     tech: 'Retopology, UV unwrap, texture bake',
     help: H('Clean up for the game', 'Turns the model to face forward, sets its real size, puts its anchor point at the base, removes stray bits and checks the textures.', 'Game engines expect models at the right scale, facing the right way, with a clean surface and textures painted for that surface.', 'Retopology, UV unwrap, texture bake'),
   },
@@ -71,7 +71,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Make it move',
     verb: 'Make it move',
     gerund: 'Adding a skeleton',
-    placeholder: WORDS_NOT_READ,
+    placeholder: 'e.g. the backpack should be stiff',
     tech: 'Rigging, skin weights, animation',
     help: H('Make it move', 'Puts a skeleton inside the model, joins the surface to it, and makes the full set of moves for it.', 'Without a skeleton the model cannot animate.', 'Rigging, skin weights, animation'),
   },
@@ -188,10 +188,10 @@ export function stageVerb(stage: StageId, info?: StageInfo | null): string {
 
 // The example in the Describe the change box. It fits the kind of thing being made, so a chest is not offered a helmet (UI-36).
 const CHANGE_EXAMPLES: Record<string, Partial<Record<StageId, string>>> = {
-  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base' },
-  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs' },
-  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood' },
-  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls' },
+  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base', prep: 'e.g. dirt on the left side', rig: 'e.g. the lid should open' },
+  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs', prep: 'e.g. darker stripes on the back', rig: 'e.g. the saddle should be stiff' },
+  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood', prep: 'e.g. rust on the front', rig: 'e.g. the left door should open' },
+  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls', prep: 'e.g. moss on the left wall', rig: 'e.g. the gate should slide open' },
 }
 export function stagePlaceholder(stage: StageId, category?: string, reads = true): string {
   if (!reads) return WORDS_NOT_READ
@@ -669,7 +669,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   body_material: H('What the character is made of', 'Two tick boxes on the first step: wears metal armour, and its body is metal.', 'Colour alone cannot tell steel plate from grey cloth, so the clean-up (step 4) asks you. Neither ticked means a person in ordinary clothes: any metal the 3D step spread over the skin is cleared. Wears metal armour keeps the metal on the body and clears it only from the face, neck and hands. Its body is metal (a robot, a statue) keeps all of it. For a described character the boxes start ticked when the description already says so; change them if the app read it wrong. Your description is never rewritten.', 'asset.wears_armour, asset.body_is_metal; the clean-up reads them before the description'),
   asset_size: H('How big is it?', 'The real size of the asset. The field shows what the app reads from your description, and where it read it.', 'Leave it alone and step 4 reads the description as usual. Type a size and every clean-up from then on uses it; a size you set in step 4 is the same answer. A building answers in squares on the grid.', 'assets.size; prep size_m, grid_footprint, grid_height'),
   face_matters: H('The face matters', 'Whether this character\'s face should be sharpened and matched to the picture on the 3D model.', 'On (the default), each clean-up paints the face from the picture and, when the face is small, draws a close-up for more detail: a few minutes per run. Turn it off for a character whose face is hidden or too simple to gain from it (a hood with glowing eyes, a mask, a helmet, a robot); the face then stays as the 3D step made it, the head gets no extra triangles (the hands still do) and step 1 does not warn about hair over the eyes. The box decides at every new clean-up. A run can still turn the face pass on in its own settings.', 'asset.face_matters; prep param face_detail when not set on the run'),
-  movement: H('How does it move?', 'How a vehicle gets about: wheels, tracks, hover, rockets or jets, legs, rails, sails or water, wings, propellers or rotors, or not at all. Tick all that fit.', 'The step 1 picture is asked to show it, wheels and rail wheels become parts that spin (step 5 looks for round pieces that stand on the ground), and hover, sails or water, and rotors without wings make the whole vehicle bob. Tracks, legs, wings, rotors and rockets are part of the body and do not move. The hand off tells the game how it moves. With nothing ticked the app reads your description, and a vehicle that says nothing gets wheels as moving parts. You can change it on the asset page.', 'asset.movement; declared_parts.MOVEMENTS, item_defaults, default_hover; the movement sentences in data/categories/vehicle.yaml'),
+  movement: H('How does it move?', 'How a vehicle gets about: wheels, tracks, hover, rockets or jets, legs, rails, sails or water, wings, propellers or rotors, or not at all. Tick all that fit.', 'The step 1 picture is asked to show it, wheels and rail wheels become parts that spin (step 5 looks for round pieces that stand on the ground; clicking one it missed adds that wheel and keeps the others), and hover, sails or water, and rotors without wings make the whole vehicle bob. Tracks, legs, wings, rotors and rockets are part of the body and do not move. The hand off tells the game how it moves. With nothing ticked the app reads your description, and a vehicle that says nothing gets wheels as moving parts. You can change it on the asset page.', 'asset.movement; declared_parts.MOVEMENTS, item_defaults, default_hover; the movement sentences in data/categories/vehicle.yaml'),
   hover: H('Hover', 'Whether this object moves as a whole loop, the way a craft, orb, drone or boat hovers: side to side (Bob X), up and down (Bob Y), forward and back (Bob Z) and rocking in place (Tilt). X, Y and Z are the directions Unity uses, with Y pointing up.', 'It is on by default with a gentle bob up and down when the name or description says it floats, hovers, or is a drone, and with tilt as well when it is a boat. A vehicle goes by "How does it move?": hover bobs, sails or water bobs and tilts. Each slider sets how much; none on all of them turns it off. With both Bob X and Bob Z up, Move in a circle makes them take turns, so the object goes round. Turning hover on also turns Make it move on, because the motion is part of the rig step.', 'asset.hover; declared_parts.HOVER_MOTIONS, default_hover; the hover key in the rig version parts.json'),
   make_it_move: H('Make it move on this object', 'Whether this object gets a skeleton and the moves that go with it (step 5, Make it move).', 'Off is the default for a solid object or a building: the clean-up then goes straight to Hand off, which is what most of these need. Turn it on for an object that moves, such as a lid, a door or a wheel. A step left off is not counted as unfinished, and it can be turned on later from the More menu on the asset card.', 'asset.make_it_move; step rig skipped by pipeline.skipped_stages'),
   own_face_closeup: H('Your own face close-up', 'A close-up picture of the face of this character that you already have, used instead of the one the app draws.', 'The clean-up step draws a close-up of the painted face with your picture\'s features (the painting\'s pose, expression and light, your picture\'s eyes, nose, mouth and skin); the colours and light stay those of the painting, so the face matches the body. If that close-up does not pass the checks, your picture is lined up with the painted face directly; if that fails too it is not used, and the quality checks say why. It is kept with the asset, so every later clean-up uses it until you remove it.', 'POST /api/assets/{id}/face-closeup, prep param face_closeup_own'),

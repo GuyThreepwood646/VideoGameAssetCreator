@@ -2331,9 +2331,44 @@ button.btn-lg {
   flex-wrap: wrap;
   gap: var(--s2);
 }
+.change-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.change-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.change-confirm-line {
+  font-weight: 600;
+}
+.change-confirm-typed {
+  padding: var(--s2);
+  border-left: 3px solid var(--border-strong);
+}
+.change-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
 @media (max-width: 700px), (pointer: coarse) {
-  .change-way-list button {
+  .change-way-list button,
+  .change-confirm button {
     min-height: 44px;
+  }
+}
+@media (max-width: 700px) {
+  .change-confirm-buttons .btn {
+    flex: 1 1 100%;
   }
 }
 .finetune {

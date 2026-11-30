@@ -456,6 +456,8 @@ def _moving_fail(c: dict[str, Any]) -> str:
         out.append(f"Mark these moving parts in step 5 (one click on each piece), then press Make it move again: {_names(c, 'unplaced')}. Until then they stay fixed in the game.")
     if _var(c, "not_found"):
         out.append(f"No piece was found at the points of: {_names(c, 'not_found')}, so they stay fixed.")
+    if _var(c, "not_cut"):
+        out.append(f"A point placed on a wheel cut nothing ({'; '.join(str(x) for x in _var(c, 'not_cut'))}). Move it onto the wheel's face, or take it off if there is no wheel.")
     out = out or ["The moving parts could not be cut free, so they stay fixed."]
     return " ".join(x for x in (*out, _left_out(c)) if x)
 
@@ -719,11 +721,11 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
         "ok": lambda c: "One wheel is cut free to spin." if c.get("value") == 1 else "{value:n} wheels are cut free to spin.",
         "fail": lambda c: ("This vehicle runs on wheels, but none were found, so none will spin. Click once on each wheel in step 5, then press Make it move again."
                            if not c.get("value") else
-                           "Only one wheel was found. Look at it in step 5: if it is not a wheel, or others are missing, click once on every wheel there, "
+                           "Only one wheel was found. Look at it in step 5: if others are missing, click once on each of them there, "
                            "then press Make it move again."
                            if _var(c, "single") else
-                           f"A wheel may have been missed: nothing faces the {_names(c, 'alone')} wheel on the other side. If there is a wheel there, "
-                           "click once on every wheel in step 5, then press Make it move again."),
+                           f"A wheel may have been missed here: {_names(c, 'alone')}. If there is a wheel there, click once on it in step 5, "
+                           "then press Make it move again. The wheels already found are kept."),
     },
     "moving_cut": {
         "severity": "warn",
