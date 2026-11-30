@@ -230,11 +230,15 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     moves step writes for characters). -> the moving_parts check, or None when the asset declared no such part (then
     nothing here touches the version: no param, no metric, no file). metrics.moving_cut: the pass's report."""
     declared = [p for p in (sc.asset.parts or []) if p.get("kind") in declared_parts.MOVING_KINDS]
-    points = moving_points_for(sc)
+    answer = getattr(sc.asset, "movement", None) or []
+    points = [] if "none" in answer else moving_points_for(sc)
     # a part the description says the item has none of is left alone unless the person placed points for it
     placed = {p["name"].lower() for p in points}
+    # (a "wheels" answer to "How does it move?" wins over the description)
+    wheeled = set(answer).intersection(declared_parts.WHEELED)
     none_said = [p["name"] for p in declared
-                 if p["name"].lower() not in placed and declared_parts.said_none(p["name"], getattr(sc.asset, "prompt", None))]
+                 if p["name"].lower() not in placed and declared_parts.said_none(p["name"], getattr(sc.asset, "prompt", None))
+                 and not (wheeled and p["name"].lower() in ("wheel", declared_parts.WHEEL_PART))]
     declared = [p for p in declared if p["name"] not in none_said]
     note = [quality.check("moving_parts", True, 0, 0, vars={"moved": [], "none_said": none_said})] if none_said else []
     hover = hover_for(sc)
@@ -249,6 +253,8 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     unplaced = declared_parts.unplaced_moving(declared, points)
     searched: list[str] = []  # parts the app looked for by shape and did not find: left out, with a note
     done: list[str] = []
+    rep_rows: list[dict[str, Any]] = []  # the pieces the pass cut
+    size_m: float | None = None
     pass_failed: str | None = None  # why the Blender pass could not run (moving_cut), when it could not
     if (run or on) and src is not None:
         sc.progress(0.3, "cutting the moving parts free")
@@ -280,6 +286,7 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
         cut["parts"] = [{k: r.get(k) for k in ("name", "kind", "piece", "node", "how", "amount", "unit", "clips")} for r in rep.get("parts", [])]
         cut["clips"] = [c.get("name") for c in rep.get("clips", [])]
         sc.set_metrics(moving_cut=cut)
+        rep_rows, size_m = rep.get("parts") or [], rep.get("size_m")
         if rep.get("ok"):
             done = sorted({r["name"] for r in rep.get("parts", [])})
             unplaced = [n for n in unplaced if n not in done]  # a part the shape search found needs no click
@@ -300,6 +307,15 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
                                     vars={"moved": done, "unplaced": unplaced, "not_found": missing, "searched": searched}))
     else:
         checks += note
+    # wheels_found: a vehicle that runs on wheels has some, and each side wheel has one facing it.
+    force = declared_parts.movement_in_force(sc.asset.category, answer, getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None))
+    wheel_parts = [p for p in declared if p.get("kind") == "spin" and declared_parts.names_wheel(p["name"])]
+    if wheel_parts and set(force).intersection(declared_parts.WHEELED) and not pass_failed:
+        n = sum(1 for r in rep_rows if r.get("kind") == "spin" and declared_parts.names_wheel(r.get("name")))
+        alone = declared_parts.unmatched_wheels(rep_rows, size_m)
+        # One wheel is right for a wheelbarrow; on anything else it is a round piece of the body or the others were missed.
+        single = n == 1 and not declared_parts.one_wheeled(getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None))
+        checks.append(quality.check("wheels_found", n > 0 and not alone and not single, n, 1, vars={"alone": alone, "single": single}))
     if pass_failed:
         checks.append(quality.check("moving_cut", False, 0, len(run), vars={"reason": pass_failed}))
     return checks

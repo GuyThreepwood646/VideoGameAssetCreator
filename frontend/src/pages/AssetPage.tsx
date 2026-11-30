@@ -14,6 +14,8 @@ import { DescriptionEdit, DescriptionReach } from '../pipeline/Brief'
 import { showsDescriptionNote } from '../pipeline/descriptionNote'
 import { ViewerLookContext, ViewerPausedContext } from '../previewLight'
 import { categoryLabel, useRefData, type RefData } from '../refdata'
+import { hoverOn } from '../pipeline/hover'
+import { MovementSetting } from '../pipeline/MovementQuestion'
 
 // A narrow window lets the whole page scroll instead of the step's own box (styles.css), so the step box only
 // scrolls when its overflow says so.
@@ -440,6 +442,7 @@ export default function AssetPage() {
             </div>
           )}
           {hair.panel && <HairRailLine panel={hair.panel} open={hairOpen} onToggle={() => setHairOpen((v) => !v)} />}
+          <MovementSetting asset={asset} onSaved={reload} onError={setError} />
           {asset.parts.length > 0 && (
             <div className="muted small">
               Moving parts: {asset.parts.map((p) => p.name).join(', ')}
@@ -458,7 +461,7 @@ export default function AssetPage() {
             const stopped = st !== 'running' && stoppedVersions(asset, s).length > 0
             // A step with a Stop or Resume button next to it needs no status word: the button says it.
             // Step 5 for a category with no skeleton engine only runs when the asset declares moving parts (WP-29).
-            const movingPartsOnly = s === 'rig' && !reached && ref !== null && ref.categories.find((c) => c.id === asset.category)?.rig_engine === 'none' && asset.parts.length === 0
+            const movingPartsOnly = s === 'rig' && !reached && ref !== null && ref.categories.find((c) => c.id === asset.category)?.rig_engine === 'none' && asset.parts.length === 0 && !hoverOn(asset.hover)
             const meta = movingPartsOnly ? 'Only for moving parts' : st === 'running' ? '' : stopped ? 'stopped' : st === 'error' ? 'failed' : kept ? 'kept' : st === 'done' ? 'choose one' : ''
             const help = stageInfo(s)
             return (

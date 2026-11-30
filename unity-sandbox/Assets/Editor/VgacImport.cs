@@ -133,7 +133,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "28";
+    public const string Version = "29";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -1088,6 +1088,28 @@ public static class VgacImport
         var parts = movers.Select(m => { var i = m.name.LastIndexOf('_'); return i > 0 ? m.name.Substring(0, i) : m.name; })
                           .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         bool first = true;
+        // Version 29: the hover of an object that also has moving parts. A layer of its own that moves the Hover node only:
+        // state Hover plays the loop, its speed the float HoverSpeed (0 stops it).
+        var hoverClip = Clip("hover");
+        var hoverNode = root.GetComponentsInChildren<Transform>(true).FirstOrDefault(t => t.name == "Hover");
+        if (hoverClip != null && hoverNode != null)
+        {
+            var mask = new AvatarMask { name = "HoverMask" };
+            mask.AddTransformPath(root, true);
+            var only = AnimationUtility.CalculateTransformPath(hoverNode, root);
+            for (int i = 0; i < mask.transformCount; i++) mask.SetTransformActive(i, mask.GetTransformPath(i) == only);
+            AssetDatabase.AddObjectToAsset(mask, ctrl);
+            var l0 = ctrl.layers; l0[0].name = "Hover"; l0[0].avatarMask = mask; ctrl.layers = l0;
+            ctrl.AddParameter(new AnimatorControllerParameter { name = "HoverSpeed", type = AnimatorControllerParameterType.Float, defaultFloat = 1f });
+            var st = ctrl.layers[0].stateMachine.AddState("Hover");
+            st.motion = hoverClip;
+            st.speedParameterActive = true;
+            st.speedParameter = "HoverSpeed";
+            ctrl.layers[0].stateMachine.defaultState = st;
+            report.partLayers.Add("Hover: Hover (HoverSpeed)");
+            first = false;
+        }
+        else if (hoverClip != null) report.warnings.Add("the hover clip has no Hover node to move");
         foreach (var part in parts)
         {
             var nodes = movers.Where(m => m.name.StartsWith(part + "_", StringComparison.OrdinalIgnoreCase)).ToList();

@@ -81,14 +81,35 @@ def normalise_mode(value: Any) -> str:
 
 # --- Loading -----------------------------------------------------------------------------------------------------------
 
+def _moving_nodes(scene: Any) -> set[str]:
+    """The nodes under a moving part's '<part>_<n>_Pivot' node (blender/moving_parts.py)."""
+    parents = scene.graph.transforms.parents
+    out = set()
+    for node in scene.graph.nodes_geometry:
+        up = parents.get(node)
+        while up is not None:
+            if str(up).endswith("_Pivot"):
+                out.add(node)
+                break
+            up = parents.get(up)
+    return out
+
+
 def load_glb_zup(path: Path | str) -> tuple[np.ndarray, np.ndarray]:
-    """(vertices n x 3 float64, faces m x 3 int64) of every mesh in the GLB with its node transforms, in Blender's
-    frame, with vertices split along texture seams welded back together."""
+    """(vertices n x 3 float64, faces m x 3 int64) of the GLB's meshes with their node transforms, in Blender's frame,
+    with vertices split along texture seams welded back together. Moving parts are left out: each rides with a hull of
+    its own (blender/pack.py), and pack.py fits these shapes to the body alone, so counting the wheels of a car here
+    squashed its body shapes upward."""
     import trimesh
 
     scene = trimesh.load(str(path), force="scene")
     geoms = []
+    moving = _moving_nodes(scene)
+    if len(moving) == len(scene.graph.nodes_geometry):
+        moving = set()  # nothing but moving parts: shape them as one
     for node in scene.graph.nodes_geometry:
+        if node in moving:
+            continue
         transform, gname = scene.graph[node]
         g = scene.geometry.get(gname)
         if g is None or not hasattr(g, "faces") or len(g.faces) == 0:

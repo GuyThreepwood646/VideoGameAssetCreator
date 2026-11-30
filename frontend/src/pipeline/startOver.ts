@@ -29,12 +29,16 @@ export function isSeedName(name: string): boolean {
 
 // The settings "Try again" sends: the version's own values, only for settings in this step's schema, with every seed
 // left out. Stored params also hold internal markers (refine_of, instruction, supplied_views) that are not settings.
+// A choice the step does not offer is left out too: some steps record what drew or built the version under a setting's
+// name (the picture editor as the painter, "material" as the engine), and the backend refuses it as a choice.
 export function freshParams(params: Record<string, unknown> | null | undefined, schema: AdjustParam[]): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (!params) return out
   for (const p of schema) {
     if (isSeedName(p.name) || !Object.prototype.hasOwnProperty.call(params, p.name)) continue
-    out[p.name] = params[p.name]
+    const value = params[p.name]
+    if (p.type === 'select' && p.options?.length && value != null && !p.options.some((o) => String(o) === String(value))) continue
+    out[p.name] = value
   }
   return out
 }

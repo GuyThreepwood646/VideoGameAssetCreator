@@ -710,6 +710,17 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
         "ok": _moving_ok,
         "fail": _moving_fail,
     },
+    "wheels_found": {
+        "severity": "warn",
+        "ok": lambda c: "One wheel is cut free to spin." if c.get("value") == 1 else "{value:n} wheels are cut free to spin.",
+        "fail": lambda c: ("This vehicle runs on wheels, but none were found, so none will spin. Click once on each wheel in step 5, then press Make it move again."
+                           if not c.get("value") else
+                           "Only one wheel was found. Look at it in step 5: if it is not a wheel, or others are missing, click once on every wheel there, "
+                           "then press Make it move again."
+                           if _var(c, "single") else
+                           f"A wheel may have been missed: nothing faces the {_names(c, 'alone')} wheel on the other side. If there is a wheel there, "
+                           "click once on every wheel in step 5, then press Make it move again."),
+    },
     "moving_cut": {
         "severity": "warn",
         "ok": "The moving parts are cut free.",

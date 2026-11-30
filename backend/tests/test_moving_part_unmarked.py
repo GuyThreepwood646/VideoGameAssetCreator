@@ -172,3 +172,17 @@ def test_a_placed_point_that_finds_nothing_is_still_reported(tmp_path, monkeypat
     checks = asyncio.run(rig._cut_moving_parts(_sc(tmp_path, [{"name": "wheel", "kind": "spin"}], blender, "vehicle"), tmp_path / "m.glb"))
     assert [(c["name"], c["passed"]) for c in checks] == [("moving_parts", False)]
     assert "No piece was found at the points of: wheel" in guidance.describe_check(checks[0])["help"]
+
+
+def test_a_wheels_answer_wins_over_a_description_that_says_none(tmp_path, monkeypatch):
+    sent = []
+
+    async def blender(script, args, **kwargs):
+        sent.extend(json.loads(Path(args[args.index("--parts") + 1]).read_text(encoding="utf-8"))["parts"])
+        Path(args[args.index("--report") + 1]).write_text(json.dumps({"ok": True, "parts": [], "clips": []}), encoding="utf-8")
+
+    monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
+    sc = _sc(tmp_path, [{"name": "wheels", "kind": "spin"}], blender, "vehicle")
+    sc.asset.prompt, sc.asset.movement = "a pod with no wheels", ["wheels"]
+    asyncio.run(rig._cut_moving_parts(sc, tmp_path / "m.glb"))
+    assert [p["name"] for p in sent] == ["wheels"]

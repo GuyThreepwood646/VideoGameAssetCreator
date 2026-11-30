@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .. import imaging, reference
+from .. import declared_parts, imaging, reference
 from ..graphs.concept import concept_graph, prompt_with_triggers, save_node
 from ..graphs.qwen_edit import edit_graph
 from .picture_loras import edit_loras
@@ -84,6 +84,13 @@ def long_body(category: dict[str, Any], description: str) -> bool:
     if not words:
         return False
     return re.search(rf"\b(?:{'|'.join(map(re.escape, words))})(?:e?s)?\b", description or "", re.IGNORECASE) is not None
+
+
+def movement_of(sc: StageContext, description: str) -> list[str]:
+    """How this vehicle moves: the person's answer, else what the name and description say."""
+    asset = sc.asset
+    return declared_parts.movement_in_force(getattr(asset, "category", None), getattr(asset, "movement", None),
+                                            getattr(asset, "name", None), description)
 
 
 def pose_block_for(category: dict[str, Any], description: str) -> str:
@@ -185,7 +192,8 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     uses_category = params.get("readiness_block", True) and not (held or {}).get("pose_block") and sc.category.get("pose_block")
     if lead and uses_category and not base.startswith(lead):
         base = f"{lead} {base}"
-    parts = [full_stop(base)]
+    force = movement_of(sc, description)
+    parts = [full_stop(base), declared_parts.movement_prompt(sc.category, force)[0]]
     style_block = (lock.get("prompt_block") or "").strip() or (sc.style.get("prompt_block") or "").strip()
     if style_block:
         parts.append(style_block)
@@ -204,7 +212,8 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     if params.get("readiness_block", True) and (held or {}).get("pose_block"):
         parts.append(held["pose_block"])
     elif params.get("readiness_block", True) and sc.category.get("pose_block"):
-        parts.append(pose_block_for(sc.category, description))
+        floating = sc.category.get("pose_block_floating") if declared_parts.floats_clear(force) else None
+        parts.append(floating or pose_block_for(sc.category, description))
         category_wording = True
     if (held or {}).get("sentence"):
         parts.append(held["sentence"])
@@ -299,6 +308,9 @@ async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
     if aside.get("negative") and (reference.models().get(model) or {}).get("negative"):
         # Painters that take a negative prompt are also told not to paint the items set aside.
         negative = ", ".join(x for x in (negative, aside["negative"]) if x)
+    moves_neg = declared_parts.movement_prompt(sc.category, movement_of(sc, _description(sc, params)))[1]
+    if moves_neg and (reference.models().get(model) or {}).get("negative"):
+        negative = ", ".join(x for x in (negative, moves_neg) if x)
     hair_neg = hair_negative(sc, params) if (reference.models().get(model) or {}).get("negative") else ""
     if hair_neg:
         # Painters that take a negative prompt are told what hair converts badly (vgac/hairpic.py).

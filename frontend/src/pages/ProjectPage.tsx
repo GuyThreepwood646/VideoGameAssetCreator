@@ -20,6 +20,8 @@ import { useMyAddons } from '../pipeline/AddMyAddon'
 import { HairFormRow, hairFormState, hairLibraryOffer, useHairLibraryCheck } from '../pipeline/HairSetting'
 import { StepSettingsChoice } from '../pipeline/StepSettingsChoice'
 import { HOVER_OFF, HOVER_START, type HoverValues, hoverCategory, hoverDefault, hoverOn } from '../pipeline/hover'
+import { MOVEMENT_CATEGORY, movementHover, movementNotes } from '../pipeline/movement'
+import { MovementChoices } from '../pipeline/MovementQuestion'
 import { HoverControls } from '../pipeline/HoverControls'
 import { mergeStepParams, type StepParams } from '../pipeline/stepSettings'
 import { differentLook, lookLabelForStyle, presetById, projectStyleFor, syncLook, usePresets, type LookChoice } from '../presets'
@@ -617,6 +619,10 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const hoverFromWords = hoverDefault(name, prompt)
   const hoverShown = hoverTick ?? hoverOn(hoverFromWords)
   const hoverValues: HoverValues = hoverEdited ?? hoverFromWords ?? HOVER_START
+  // A vehicle is asked how it moves instead of the Hover tick; nothing ticked leaves it to the description.
+  const [movement, setMovement] = useState<string[]>([])
+  const asksMovement = category === MOVEMENT_CATEGORY
+  const movingHover = asksMovement ? movementHover(movement) : null
   const { presets, unavailable: presetsUnavailable, error: presetsError } = usePresets()
   const [lookOpen, setLookOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -744,7 +750,10 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         ...(category === 'humanoid' && !faceMatters ? { face_matters: false } : {}),
         ...(cat?.moves_by_default === false && moveOn ? { make_it_move: true } : {}),
         // Hover: sent whenever the category can float, so a tick off is an explicit none.
-        ...(hoverCategory(category) ? { hover: hoverShown ? hoverValues : HOVER_OFF } : {}),
+        ...(hoverCategory(category) && !asksMovement ? { hover: hoverShown ? hoverValues : HOVER_OFF } : {}),
+        ...(asksMovement && movement.length ? { movement } : {}),
+        // A vehicle's hover follows the answer; the sliders are sent only when the person moved one.
+        ...(movingHover && hoverEdited ? { hover: hoverEdited } : {}),
       })
       rememberConceptModel(a.id, model && model !== suggestion?.model ? model : null)
       if (fromModel && modelFile) {
@@ -858,6 +867,22 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           <div className="muted small">Template: {PROMPT_TEMPLATE}</div>
         </Field>
       )}
+      {asksMovement && (
+        <div className="field">
+          <span className="field-label">
+            How does it move? (optional)
+            <Info term="term.movement" />
+          </span>
+          <MovementChoices value={movement} onChange={setMovement} />
+          <span className="field-hint">Tick all that fit. With nothing ticked, the app goes by your description.</span>
+          {movementNotes(movement).map((n) => (
+            <span className="field-hint" key={n}>
+              {n}
+            </span>
+          ))}
+          {movingHover && <HoverControls value={hoverEdited ?? movingHover} onChange={setHoverEdited} />}
+        </div>
+      )}
       <FeaturePhotos slots={featureSlots} onChange={setFeatureSlots} startFrom={startFrom} category={category} disabled={busy} />
       {features.length > 0 && !fromModel && (
         <EditLoras
@@ -913,7 +938,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           <Info term="term.make_it_move" />
         </label>
       )}
-      {hoverCategory(category) && (
+      {hoverCategory(category) && !asksMovement && (
         <div className="col" style={{ gap: 6 }}>
           <label className="check-item" title="A loop for something that floats: bob side to side, up and down, forward and back, and tilt, mixed as you like">
             <input type="checkbox" checked={hoverShown} onChange={(e) => setHoverTick(e.target.checked)} />

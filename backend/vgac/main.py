@@ -198,6 +198,52 @@ class HoverIn(BaseModel):
     circle: bool = False  # bob_x and bob_z take turns, so the object goes round
 
 
+def _movement(value: list[str] | None, category: str) -> list[str] | None:
+    from . import declared_parts
+
+    try:
+        return declared_parts.clean_movement(value, category)
+    except declared_parts.PartError as e:
+        raise HTTPException(400, str(e))
+
+
+def _apply_movement(a: Asset, movement: list[str] | None, keep_parts: bool, keep_hover: bool,
+                    keep_move: bool = False) -> None:
+    """A changed answer to "How does it move?": the wheels part and Hover follow it. Parts the person named and a
+    hover they have tuned stay, except under "Does not move", which takes every moving part and the hover off."""
+    from . import declared_parts
+
+    if a.category != declared_parts.MOVEMENT_CATEGORY or movement == a.movement:
+        return
+    before = declared_parts.default_hover(a.category, a.name, a.prompt, a.movement)
+    was_still = a.movement == ["none"]
+    a.movement = movement
+    still = "none" in (movement or [])
+    if not keep_parts:
+        fallback = [str(n) for n in (reference.category(a.category).get("parts_default") or [])]
+        defaults = declared_parts.item_defaults(a.category, a.name, a.prompt, fallback, movement)
+        wheel_names = ("wheel", declared_parts.WHEEL_PART)
+        kept = [p for p in a.parts
+                if not (p["kind"] == "spin" and p["name"].lower() in wheel_names)
+                and not (still and p["kind"] in declared_parts.MOVING_KINDS)]
+        have = {p["name"].lower() for p in kept}
+        a.parts = kept + [p for p in defaults if p["name"].lower() not in have]
+    if not keep_move:
+        # A vehicle that does not move has nothing for step 5 to make.
+        if still and not any(p["kind"] in declared_parts.MOVING_KINDS for p in a.parts):
+            a.make_it_move = False
+        elif was_still and not still:
+            a.make_it_move = True
+    if not keep_hover:
+        after = declared_parts.default_hover(a.category, a.name, a.prompt, movement)
+        untouched = bool(before) and a.hover == declared_parts.hover_values(before)
+        if after and (not declared_parts.hover_on(a.hover) or untouched):
+            a.hover = declared_parts.hover_values(after)
+            a.make_it_move = True
+        elif not after and (before or still):
+            a.hover = None
+
+
 def _hover_values(body: HoverIn) -> dict[str, float] | None:
     """The stored Hover values: None when every slider is at 0 (no hover, no clip)."""
     from . import declared_parts
@@ -229,6 +275,8 @@ class AssetIn(BaseModel):
     # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, and circle; None = the description
     # decides (declared_parts.default_hover).
     hover: HoverIn | None = None
+    # "How does it move?" for a vehicle (declared_parts.MOVEMENTS); None or empty = the description decides.
+    movement: list[str] | None = Field(default=None, max_length=16)
     # What the character is made of (db.Asset.wears_armour / body_is_metal): the person's own answer; None = not stated.
     wears_armour: bool | None = None
     body_is_metal: bool | None = None
@@ -255,6 +303,7 @@ class AssetPatch(BaseModel):
     face_matters: bool | None = None
     make_it_move: bool | None = None
     hover: HoverIn | None = None  # the Hover settings; every slider at 0 turns it off
+    movement: list[str] | None = Field(default=None, max_length=16)  # empty = not answered; sets parts and hover
     wears_armour: bool | None = None
     body_is_metal: bool | None = None
     show_on_project: bool | None = None
@@ -848,6 +897,7 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     _check_concept_model("concept_model", body.concept_model)
     picture = own_images.decode_or_400(body.image) if body.image else None  # start from a picture: checked first
     features = compose.check(body.category, body.features or [])
+    movement = _movement(body.movement, body.category)
     edit_addons = _edit_choices(body.edit_addons)  # checked before anything is saved
     a = Asset(project_id=pid, name=body.name, category=body.category, style_preset=body.style_preset, platform_target=platform, prompt=body.prompt)
     a.concept_model = body.concept_model
@@ -858,19 +908,21 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     a.body_is_metal = body.body_is_metal
     from . import declared_parts
 
+    a.movement = movement
     # The parts the person typed, else the moving part the item's own name names (declared_parts.item_defaults).
     a.parts = _declared(body.parts, body.category) if body.parts is not None else declared_parts.item_defaults(
-        body.category, body.name, body.prompt, [str(n) for n in (cat.get("parts_default") or [])])
+        body.category, body.name, body.prompt, [str(n) for n in (cat.get("parts_default") or [])], movement)
     # Make it move: the person's answer; else on when they named a moving part (those are made in step 5), else the
     # category default (off for a solid object or a building).
     typed_moving = body.parts is not None and any(p.get("kind") in declared_parts.MOVING_KINDS for p in a.parts)
-    a.make_it_move = body.make_it_move if body.make_it_move is not None else (typed_moving or bool(cat.get("moves_by_default", True)))
+    a.make_it_move = body.make_it_move if body.make_it_move is not None else (
+        typed_moving or (bool(cat.get("moves_by_default", True)) and movement != ["none"]))
     # Hover: the person's slider; else on (the default slider) when the description names something that
     # floats. Hover on turns Make it move on, as a named moving part does.
     if body.hover is not None:
         a.hover = _hover_values(body.hover)
     else:
-        a.hover = declared_parts.default_hover(body.category, body.name, body.prompt)
+        a.hover = declared_parts.default_hover(body.category, body.name, body.prompt, movement)
     if declared_parts.hover_on(a.hover):
         a.make_it_move = True
     db.add(a)
@@ -916,6 +968,8 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
               prompt=(base.prompt.rstrip(". ") + ". " + change) if base.prompt else change)
     settings = get_settings()
     a.parts = list(base.parts)
+    a.movement = base.movement
+    a.hover = base.hover
     a.base_asset_id = base.id
     a.variant_change = change
     a.folder_id = base.folder_id
@@ -983,6 +1037,9 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         a.hover = _hover_values(body.hover)
         if declared_parts.hover_on(a.hover):
             a.make_it_move = True
+    if body.movement is not None:
+        _apply_movement(a, _movement(body.movement, a.category), keep_parts=body.parts is not None,
+                        keep_hover=body.hover is not None, keep_move=body.make_it_move is not None)
     if body.wears_armour is not None:
         a.wears_armour = body.wears_armour
     if body.body_is_metal is not None:

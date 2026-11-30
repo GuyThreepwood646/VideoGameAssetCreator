@@ -1,6 +1,6 @@
 """The step-1 picture is asked to draw the declared parts apart, but not a category's default parts (F: default-parts).
 
-A boat made with the vehicle category's default (wheels) used to be painted with wheels, because the prompt named them.
+A sled made with the vehicle category's default (wheels) is not painted with wheels it was never asked to have.
 The default rows carry "from": "category"; build_prompt names only the other rows. Rigging reads the same rows as before.
 """
 
@@ -23,10 +23,10 @@ def _sc(prompt, parts, cat="vehicle"):
                            style=reference.style("cel"), category=reference.category(cat))
 
 
-def test_a_category_default_on_a_boat_is_not_asked_for_in_the_picture():
-    parts = dp.item_defaults("vehicle", "Rowboat", "a wooden rowboat", ["wheels"])
+def test_a_category_default_is_not_asked_for_in_the_picture():
+    parts = dp.item_defaults("vehicle", "Sled", "a wooden sled", ["wheels"])
     assert parts == [{"name": "wheels", "kind": "spin", "from": "category"}]
-    p = concept.build_prompt(_sc("a wooden rowboat", parts), {})
+    p = concept.build_prompt(_sc("a wooden sled", parts), {})
     # The vehicle category's own pose_block still says "wheels straight, doors and hatches closed" for every vehicle;
     # that text is not the parts sentence and is not changed here.
     assert SEPARATE not in p
@@ -34,8 +34,8 @@ def test_a_category_default_on_a_boat_is_not_asked_for_in_the_picture():
 
 def test_a_keyword_part_is_still_asked_for_in_the_picture():
     parts = dp.item_defaults("vehicle", "Wheelbarrow", "A garden wheelbarrow", ["wheels"])
-    assert parts == [{"name": "wheel", "kind": "spin"}]
-    assert SEPARATE + " wheel." in concept.build_prompt(_sc("a garden wheelbarrow", parts), {})
+    assert parts == [{"name": "wheels", "kind": "spin"}]
+    assert SEPARATE + " wheels." in concept.build_prompt(_sc("a garden wheelbarrow", parts), {})
 
 
 def test_a_typed_part_is_asked_for_even_when_it_has_the_default_name():
@@ -88,5 +88,42 @@ def test_said_none_needs_the_no_right_before_the_part():
 def test_a_floating_vehicle_gets_wheels_only_when_the_text_names_them():
     assert dp.item_defaults("vehicle", "Hover cart", "A hovering market cart", ["wheels"]) == []
     assert dp.item_defaults("vehicle", "Delivery drone", "A small drone", ["wheels"]) == []
-    assert dp.item_defaults("vehicle", "Hover cart", "A hover cart with a spare wheel", ["wheels"]) == [{"name": "wheel", "kind": "spin"}]
+    assert dp.item_defaults("vehicle", "Hover cart", "A hover cart with a spare wheel", ["wheels"]) == [{"name": "wheels", "kind": "spin"}]
     assert dp.item_defaults("vehicle", "Old van", "A van", ["wheels"])[0]["name"] == "wheels"
+
+
+def test_the_mark_of_a_category_default_survives_saving_and_a_typed_part_has_none(settings):
+    from vgac.db import Asset, Project, session_factory
+
+    marked = {"name": "wheels", "kind": "spin", "from": "category"}
+    for given, kept in (([marked], [marked]), ([{"name": "wheels", "kind": "spin"}], [{"name": "wheels", "kind": "spin"}])):
+        with session_factory()() as db:
+            p = Project(name="p", platform_target="pc_mid")
+            db.add(p)
+            db.commit()
+            a = Asset(project_id=p.id, name="Machine", category="vehicle", style_preset="cel", platform_target="pc_mid", prompt="a red machine")
+            a.parts = given
+            db.add(a)
+            db.commit()
+            aid = a.id
+        with session_factory()() as db:
+            assert db.get(Asset, aid).parts == kept
+
+
+def test_a_new_vehicle_that_names_no_wheels_is_not_asked_to_show_them(settings):
+    from fastapi.testclient import TestClient
+
+    from vgac.db import Asset, Project, session_factory
+    from vgac.main import app
+
+    with TestClient(app) as client, session_factory()() as db:
+        p = Project(name="p", platform_target="pc_mid")
+        db.add(p)
+        db.commit()
+        body = {"name": "Machine", "category": "vehicle", "style_preset": "cel", "prompt": "a red machine", "different_look": True}
+        aid = client.post(f"/api/projects/{p.id}/assets", json=body).json()["id"]
+        db.expire_all()
+        asset = db.get(Asset, aid)
+        sc = SimpleNamespace(project=SimpleNamespace(style_lock={}), asset=asset, style=reference.style("cel"),
+                             category=reference.category("vehicle"))
+        assert "separate pieces" not in concept.build_prompt(sc, {})
