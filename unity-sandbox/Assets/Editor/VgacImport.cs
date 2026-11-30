@@ -118,6 +118,9 @@
 // the hand-off requests and the preview scene stay in Assets/VGAC), and -vgacShowcase off leaves the preview scene out. An
 // equipped item whose prefab is not where attachments.json says is looked up by its name.
 //
+// Version 30: a measured walk or run speed is metres per second on that model and is placed as it is. -vgacSpeedScale applies
+// only to the fall-back speeds (1.4 and 3.5, and the glide's 3.5); before, it also multiplied a creature's measured walk.
+//
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
 using System;
@@ -133,7 +136,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "29";
+    public const string Version = "30";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -2202,6 +2205,17 @@ public static class VgacImport
         return c.speed_mps > 0f ? (float?)c.speed_mps : null;
     }
 
+    // The Speed values of walk and run in the blend tree. A measured speed is already metres per second on this model; only the
+    // fall-backs (1.4 and 3.5 for a 1.8 m person) are scaled, and a fall-back stays on its side of a measured other.
+    public static float[] CycleSpeeds(float? walkMeasured, float? runMeasured, float speedScale)
+    {
+        float walk = walkMeasured ?? 1.4f * speedScale;
+        float run = runMeasured ?? 3.5f * speedScale;
+        if (!runMeasured.HasValue && walkMeasured.HasValue && run <= walk) run = walk * 3.5f / 1.4f;
+        if (!walkMeasured.HasValue && runMeasured.HasValue && walk >= run) walk = run * 1.4f / 3.5f;
+        return new[] { walk, run };
+    }
+
     static string SpeedText(AnimationClip clip, float? measured, string dflt)
     {
         if (clip == null) return "none";
@@ -2561,8 +2575,9 @@ public static class VgacImport
         // (Version 26) a shared-library walk whose row says source "library". A run from the shared library keeps its default.
         var walkMeasured = MeasuredSpeed(side, "walk", walk, ownFbx);
         var runMeasured = MeasuredSpeed(side, "run", run, ownFbx);
-        if (walk) cycle.Add((walk, (walkMeasured ?? 1.4f) * speedScale));
-        if (run) cycle.Add((run, (runMeasured ?? 3.5f) * speedScale));
+        var speeds = CycleSpeeds(walkMeasured, runMeasured, speedScale);
+        if (walk) cycle.Add((walk, speeds[0]));
+        if (run) cycle.Add((run, speeds[1]));
         info.speedSource = "walk " + SpeedText(walk, walkMeasured, "1.4") + "; run " + SpeedText(run, runMeasured, "3.5");
         if (side != null && side.TryGetValue("attack", out var atk) && atk.hit_frame >= 0)
             info.attackHit = "frame " + atk.hit_frame + " at " + atk.hit_time.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " s (" + atk.hit_end + ")";

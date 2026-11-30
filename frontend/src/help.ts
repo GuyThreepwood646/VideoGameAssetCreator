@@ -1706,16 +1706,78 @@ const UNITS: Record<string, number> = { m: 1, metre: 1, metres: 1, meter: 1, met
 const AXIS_WORDS: Record<string, ['height' | 'horizontal', string]> = { tall: ['height', 'tall'], high: ['height', 'tall'], long: ['horizontal', 'long'], wide: ['horizontal', 'across'], across: ['horizontal', 'across'] }
 // Longer number words first so "seventeen" is not read as "seven".
 const NUM_ALT = [...NUMBER_WORDS].sort((a, b) => b.length - a.length).join('|')
-const SIZE_RE = new RegExp(`(?<![\\w.])(\\d+(?:\\.\\d+)?|${NUM_ALT})\\s*-?\\s*(metres|metre|meters|meter|feet|foot|cm|ft|m)\\b(?:\\s*-?\\s*(tall|high|long|wide|across)\\b)?`, 'gi')
+const NUM = String.raw`(?:\d+(?:\.\d+)?|${NUM_ALT})`
+const INCH = 0.0254
+const SIZE_RE = new RegExp(
+  String.raw`(?<![\w.])(?:` +
+    // 5 ft 8 in, five feet eight inches
+    String.raw`(?<feet>${NUM})\s*-?\s*(?:feet|foot|ft\.?)\s*-?\s*(?:and\s+)?(?<inches>${NUM})\s*-?\s*(?:inches\b|inch\b|in\b|["”″])` +
+    // 5'8", 5' 8"
+    String.raw`|(?<qfeet>\d{1,2})\s*['’′]\s*(?<qinches>1[01]|\d)(?![\d.])(?:\s*["”″])?` +
+    String.raw`|(?<num>${NUM})\s*-?\s*(?<unit>metres|metre|meters|meter|feet|foot|cm|ft|m)\b` +
+    // inches alone only with an axis word, so "2 in a row" is not a size
+    String.raw`|(?<only>${NUM})\s*-?\s*(?:inches|inch|in)\b(?=\s*-?\s*(?:tall|high|long|wide|across)\b)` +
+    String.raw`)(?:\s*-?\s*(?<axis>tall|high|long|wide|across)\b)?`,
+  'gi',
+)
+
+function metresOf(g: Record<string, string | undefined>): number {
+  const n = (raw: string) => (NUMBER_WORDS.includes(raw.toLowerCase()) ? NUMBER_WORDS.indexOf(raw.toLowerCase()) + 1 : Number(raw))
+  if (g.feet ?? g.qfeet) return n((g.feet ?? g.qfeet)!) * UNITS.ft + n((g.inches ?? g.qinches)!) * INCH
+  if (g.only) return n(g.only) * INCH
+  return n(g.num!) * UNITS[g.unit!.toLowerCase()]
+}
+
+// Only a size of the whole subject is read, not one of a part, a held item or another object (reference._of_the_subject).
+const CLAUSE_END = String.raw`\.(?!\d)|[,;()!?\n]|\s[-–—]\s`
+const CLAUSE_END_RE = new RegExp(CLAUSE_END, 'g')
+// The first of these may also be a colon, which ends the subject's name ("Reading lamp: base only 15 cm wide").
+const NAME_END = String.raw`${CLAUSE_END}|:(?!\d)`
+const TURNS_AWAY = String.raw`\b(?:with|without|has|have|having|had|holding|holds|held|carrying|carries|wearing|wears|featuring|features|including|includes|plus|on|upon|onto|atop|beside|besides|near|next|behind|around|under|beneath|above|below|between|against|by|at|from|to|into|inside|outside|of|for|in|its|his|her|their|whose|where|guarding|guards|pulling|pulls|riding|rides|leaning|surrounded|topped|and\s+(?:a|an|the|some|its|his|her|their))\b|(?<!\bit)['’]s\b`
+const TURNS_AWAY_RE = new RegExp(TURNS_AWAY, 'i')
+const TURNS_AWAY_START_RE = new RegExp(`^(?:${TURNS_AWAY})`, 'i')
+const MEASURING_RE = /\b(?:that|which|who)\s+(?:is|stands|measures)\b|\b(?:stands?|standing|measures?|measuring|sized)(?:\s+at)?\b|\b(?:height|length|width|size)\s+of\b/gi
+const ROUGHLY_RE = /(?:\b(?:about|around|roughly|approximately|approx|nearly|almost|just|over|under|up\s+to|close\s+to|only|some|at\s+least)[\s.]*)+$/i
+const SIZE_FILLER = new Set("a an the and or is are it it's he she they very in at of total overall real life height length width size tall high long wide across x".split(' '))
+const words = (s: string): string[] => (s.match(/[A-Za-z][A-Za-z'’]*/g) ?? []).map((w) => w.toLowerCase())
+
+// The first clause, up to the first word that turns to something else.
+function headPhrase(text: string): string {
+  const clause = text.replace(/^[ \t\r\n.,;-]+/, '').split(new RegExp(NAME_END))[0]
+  const turn = TURNS_AWAY_RE.exec(clause)
+  return turn ? clause.slice(0, turn.index) : clause
+}
+
+// In the first clause: nothing before the size turns to something else. In a later clause: the clause says nothing but
+// the size (and may name the subject again).
+function ofTheSubject(text: string, from: number, to: number): boolean {
+  let start = 0
+  for (const e of text.slice(0, from).matchAll(CLAUSE_END_RE)) start = e.index + e[0].length
+  const nameEnd = new RegExp(NAME_END).exec(text.slice(0, from))
+  const colon = nameEnd?.[0] === ':' ? nameEnd.index + 1 : null
+  if (colon !== null) start = Math.max(start, colon)
+  const before = text.slice(start, from).replace(MEASURING_RE, ' ').replace(ROUGHLY_RE, '')
+  if (TURNS_AWAY_RE.test(before)) return false
+  // The first clause; a bare name before it ("Old Moss, a 6 ft tall sailor") does not count.
+  const opening = text.slice(0, start).match(/[A-Za-z][A-Za-z'’]*/g) ?? []
+  // After a colon the name is only skipped when what follows starts the subject afresh ("Sir Aldo: a ... knight").
+  const named = opening.length <= 5 && opening.every((w) => w[0] !== w[0].toLowerCase())
+  if (!opening.length || (named && (start !== colon || /^\s*an?\b/i.test(text.slice(start))))) return true
+  const after = text.slice(to).split(new RegExp(CLAUSE_END))[0]
+  const subject = new Set(words(headPhrase(text)))
+  const known = (w: string) => SIZE_FILLER.has(w) || subject.has(w)
+  if (!words(before).every(known)) return false
+  const first = words(after)[0]
+  return first === undefined || known(first) || TURNS_AWAY_START_RE.test(after.trimStart())
+}
 
 export function sizeFromDescription(text: string, defaultM?: number | null): { value: number; axis: 'height' | 'horizontal' | null; word: string | null } | null {
   const found: { value: number; axis: 'height' | 'horizontal' | null; word: string | null }[] = []
   for (const m of (text ?? '').matchAll(SIZE_RE)) {
-    const raw = m[1].toLowerCase()
-    const n = NUMBER_WORDS.includes(raw) ? NUMBER_WORDS.indexOf(raw) + 1 : Number(raw)
-    const metresValue = Math.round(n * UNITS[m[2].toLowerCase()] * 1000) / 1000
+    if (!ofTheSubject(text, m.index, m.index + m[0].length)) continue
+    const metresValue = Math.round(metresOf(m.groups!) * 1000) / 1000
     if (!(metresValue >= 0.01 && metresValue <= 100)) continue
-    const aw = m[3] ? AXIS_WORDS[m[3].toLowerCase()] : undefined
+    const aw = m.groups!.axis ? AXIS_WORDS[m.groups!.axis.toLowerCase()] : undefined
     if (!aw && defaultM && !(metresValue >= defaultM / 4 && metresValue <= defaultM * 4)) continue
     found.push({ value: metresValue, axis: aw?.[0] ?? null, word: aw?.[1] ?? null })
   }

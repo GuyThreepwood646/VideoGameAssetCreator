@@ -606,8 +606,8 @@ def _unique_name(db: Session, project_id: str, name: str) -> str:
 
 
 def make_item(db: Session, character: Asset, tid: str, phrase: str | None = None, description: str | None = None) -> Asset:
-    """A new item asset linked to the character: "<Character> - <item>", prop_rigid, the character's style, platform
-    and painter. Created, not run."""
+    """A new item asset linked to the character: "<Character> - <item>", prop_rigid, the character's style, platform,
+    painter and folder, and Make it move as any other solid object starts. Created, not run."""
     t = item_type(tid)
     if not t:
         raise ValueError(f"unknown item type {tid!r}")
@@ -618,6 +618,8 @@ def make_item(db: Session, character: Asset, tid: str, phrase: str | None = None
                  category="prop_rigid", style_preset=character.style_preset, platform_target=character.platform_target, prompt=prompt)
     item.parts = []
     item.concept_model = character.concept_model
+    item.folder_id = character.folder_id
+    item.make_it_move = bool(reference.category(item.category).get("moves_by_default", True))
     item.held_item = {"type": tid, "label": label, "kind": t.get("kind"), "phrase": phrase, "character_id": character.id,
                       "character_name": character.name}
     db.add(item)

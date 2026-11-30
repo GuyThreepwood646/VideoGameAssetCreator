@@ -911,8 +911,8 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
 
 
 def _speed_scale(sc: StageContext, humanoid: bool) -> float | None:
-    """G33: the locomotion blend tree puts walk at 1.4 m/s and run at 3.5 m/s for a 1.8 m person; a rigged creature's
-    speeds are scaled by its size / 1.8. None for humanoids and unrigged assets (the importer then uses 1)."""
+    """G33: the locomotion blend tree puts walk at 1.4 m/s and run at 3.5 m/s for a 1.8 m person when it has no measured
+    speed; for a rigged creature those fall-backs are scaled by its size / 1.8 (a measured speed is used as it is). None for humanoids and unrigged assets (the importer then uses 1)."""
     if humanoid:
         return None
     rig_v = sc.stage_version("rig")

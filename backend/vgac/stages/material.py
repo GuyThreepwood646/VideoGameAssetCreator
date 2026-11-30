@@ -13,18 +13,19 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .. import library, quality
+from .. import library, quality, reference
 from ..db import _iso, utcnow
 from ..graphs.material import (TRIAL_DRAW, UPSCALE_OUT, crop_margin, derive_maps, draw_size, is_wood, make_seamless, seam_error, t2i_graph,
                                upscale_graph, upscale_plan, wrap_pad)
 from ..imaging import image_size
 from .base import StageContext, random_seed, slug
+from .concept import clear_own_marks
 
 MAP_KEYS = ("base_color", "normal", "roughness", "height", "metallic", "tile_preview")
 
 
 def _prompt(sc: StageContext, params: dict[str, Any]) -> str:
-    lock = sc.project.style_lock or {}
+    lock = reference.step1_lock(sc.project.style_lock, getattr(sc.asset, "style_preset", None))
     base = (params.get("prompt_override") or "").strip() or sc.asset.prompt.strip()
     block = (lock.get("prompt_block") or "").strip()
     return f"{base} {block}".strip() if block else base
@@ -40,6 +41,7 @@ async def concept_run(sc: StageContext, params: dict[str, Any]) -> None:
     size = int(params.get("width") or await concept_draw_size(sc.client(), sc.asset.prompt, sc.asset.style_preset,
                                                               int(sc.budget["texture"] or 1024)))
     prompt = _prompt(sc, params)
+    clear_own_marks(sc)
     sc.set_params(model="zturbo", seed=seed, width=size, height=size, drawn_size=size, prompt=prompt)
     sc.use_model("zturbo")
     entry = await sc.comfy(t2i_graph(prompt, seed, size, sc.prefix("raw")), message="material surface", base=0.05, span=0.9)

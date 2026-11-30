@@ -260,7 +260,7 @@ export default function AssetPage() {
   useEffect(() => {
     if (!asset) return
     let alive = true
-    api.suggest({ category: asset.category, style: asset.style_preset, platform: asset.platform_target }).then(
+    api.suggest({ category: asset.category, style: asset.style_preset, platform: asset.platform_target, project_id: asset.project_id }).then(
       (s) => alive && setSuggestion(s),
       () => alive && setSuggestion(suggestFallback(asset.category, asset.style_preset, asset.platform_target, ref)),
     )

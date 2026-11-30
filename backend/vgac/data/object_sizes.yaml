@@ -120,6 +120,10 @@ objects:
     words: [mushroom, mushrooms]
     size_m: 0.2
     axis: height
+  flower_pot:
+    words: [flower pot, flower pots, flowerpot, flowerpots, plant pot, plant pots]
+    size_m: 0.3
+    axis: height
   bottle:
     words: [bottle, bottles, flask, flasks]
     size_m: 0.3
