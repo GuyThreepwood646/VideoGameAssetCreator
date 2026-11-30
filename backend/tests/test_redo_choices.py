@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from test_hair_library_pipeline import Engines, World  # the card-free run harness
-from vgac import main, pipeline, redo, reference
+from test_hair_library_pipeline import SHELL, Engines, World, lane1  # noqa: F401  (the card-free run harness)
+from vgac import hairlib, main, pipeline, redo, reference
 from vgac.db import Asset, Version, session_factory
 from vgac.jobs import JobContext
 from vgac.stages import base as stage_base
@@ -424,3 +424,20 @@ def test_old_rows_a_size_once_read_for_the_asset_is_not_a_choice(settings):
         db.commit()
         again = v.id
     assert "size_m" not in own(again)
+
+
+def test_a_chosen_hairstyle_and_a_picked_one_survive_a_redo(settings, engines, jobs, lane1):
+    """A style chosen on a clean-up stays with it through Fine-tune; a style picked on the asset is read again from the asset."""
+    f = Flow(World(settings, prompt="a woman with a ponytail", hair={"source": "library", "pick": None}), jobs)
+    f.run("turnaround")
+    f.run("mesh")
+    chosen_ = f.run("prep", {"hair_style": SHELL})
+    assert used(chosen_)["hair_style"] == SHELL and used(chosen_)["hair_style_source"] == "chosen"
+    again = f.tune(chosen_, {"smooth_angle": 50.0})
+    assert used(again)["hair_style"] == SHELL and used(again)["hair_style_source"] == "chosen"
+    with session_factory()() as db:
+        hairlib.set_choice(db, db.get(Asset, f.world.aid), pick=SHELL, changed_by="page")
+    picked = f.run("prep")
+    assert used(picked)["hair_style"] == SHELL and used(picked)["hair_style_source"] == "picked" and "hair_style" not in picked.params
+    for redo_ in (f.tune(picked), f.again(picked)):
+        assert used(redo_)["hair_style"] == SHELL and used(redo_)["hair_style_source"] == "picked"
