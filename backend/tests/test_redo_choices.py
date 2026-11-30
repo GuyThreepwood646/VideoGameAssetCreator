@@ -441,3 +441,13 @@ def test_a_chosen_hairstyle_and_a_picked_one_survive_a_redo(settings, engines, j
     assert used(picked)["hair_style"] == SHELL and used(picked)["hair_style_source"] == "picked" and "hair_style" not in picked.params
     for redo_ in (f.tune(picked), f.again(picked)):
         assert used(redo_)["hair_style"] == SHELL and used(redo_)["hair_style_source"] == "picked"
+
+
+def test_try_again_leaves_out_a_stored_choice_the_step_does_not_offer(settings):
+    """Some steps recorded what drew or built a version under a setting's name; sent back as a choice it would be refused."""
+    for stage, params in (("concept", {"model": "qwen_edit", "source": "compose"}), ("mesh", {"engine": "material"})):
+        _, vid = old_row(settings, stage, params)
+        with session_factory()() as db:
+            again = redo.carried(db, db.get(Version, vid), "again")[0]
+        assert not {"model", "engine"} & set(again), stage
+        reference.validate_params(stage, again, "humanoid")
