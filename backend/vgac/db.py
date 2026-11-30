@@ -215,7 +215,10 @@ class Asset(Base):
 
     @parts.setter
     def parts(self, value: list[dict[str, str]]) -> None:
-        self.parts_json = _dumps([{"name": p["name"], "kind": p["kind"]} for p in (value or [])])
+        from . import declared_parts
+
+        # with the mark of a category default, which step 1 does not draw
+        self.parts_json = _dumps(declared_parts.read_stored(value or []))
 
 
 class Version(Base):
