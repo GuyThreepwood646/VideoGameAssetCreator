@@ -106,3 +106,60 @@ def test_sprite_sheet(tmp_path):
     atlas = json.loads(js.read_text())
     assert atlas["frames"]["c"] == {"x": 64, "y": 0, "w": 32, "h": 32}
     assert Image.open(png).size == (96, 32)
+
+
+def _dilate_texel_by_texel(img, mask, px):
+    """imaging.dilate one texel at a time: each ring reads only what was filled before it."""
+    out, filled = img.copy(), mask.astype(bool).copy()
+    h, w = mask.shape
+    for _ in range(int(px)):
+        new = filled.copy()
+        for y in range(h):
+            for x in range(w):
+                if filled[y, x]:
+                    continue
+                for dy, dx in imaging._neighbours():  # the first direction with a filled source wins
+                    if 0 <= y - dy < h and 0 <= x - dx < w and filled[y - dy, x - dx]:
+                        out[y, x], new[y, x] = out[y - dy, x - dx], True
+                        break
+        filled = new
+    return out
+
+
+def test_dilate_copies_the_same_texel_as_a_walk_over_every_texel():
+    rng = np.random.default_rng(21)
+    for t in range(150):
+        h, w = (int(v) for v in rng.integers(1, 14, 2))
+        mask = rng.random((h, w)) < (0.02, 0.1, 0.5, 0.95)[t % 4]
+        tail = ((), (1,), (3,))[t % 3]
+        img = (rng.random((h, w) + tail) * 250).astype((np.uint8, np.float32, np.float64, np.int32)[t % 4])
+        px = int(rng.choice([0, 1, 2, 4, 30]))
+        kept = img.copy()
+        for order in (img, np.asfortranarray(img), img[::-1][::-1]):
+            order.flags.writeable = False
+            got = imaging.dilate(order, mask, px)
+            assert got.dtype == img.dtype and got.tobytes() == _dilate_texel_by_texel(img, mask, px).tobytes()
+        assert img.tobytes() == kept.tobytes()
+
+
+def test_dilate_of_an_empty_full_or_single_texel_sheet():
+    rng = np.random.default_rng(22)
+    img = rng.integers(0, 255, (9, 7, 3), dtype=np.uint8)
+    none, every = np.zeros((9, 7), bool), np.ones((9, 7), bool)
+    for mask in (none, every):
+        got = imaging.dilate(img, mask, 5)
+        assert (got == img).all() and not np.shares_memory(got, img)
+    none[4, 2] = True
+    assert (imaging.dilate(img, none, 50) == img[4, 2]).all()
+    for shape in ((0, 0), (0, 5), (5, 0)):
+        assert imaging.dilate(np.zeros(shape + (3,), np.uint8), np.zeros(shape, bool), 3).shape == shape + (3,)
+
+
+def test_dilate_takes_number_masks_and_leaves_them_alone():
+    rng = np.random.default_rng(23)
+    img = rng.integers(0, 255, (12, 12), dtype=np.uint8)
+    mask = np.zeros((12, 12), np.float32)
+    mask[3:5, 6:8] = 0.25
+    kept = mask.copy()
+    assert (imaging.dilate(img, mask, 2) == _dilate_texel_by_texel(img, mask > 0, 2)).all()
+    assert (mask == kept).all()
