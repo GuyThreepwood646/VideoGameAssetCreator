@@ -1308,6 +1308,11 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     for key in EDIT_PARAMS:
         merged.pop(key, None)  # the parent's edit is used below as the picture to edit, never as this version's own
     sc.set_params(instruction=instruction, refine_of=parent.id if parent else None)
+    # A change in words edits the build it is made on, so a one-picture parent is built from one picture again, even
+    # where the category's own builder could run now (change_words allows the change on what the parent was built with).
+    ran = (getattr(parent, "resolved", None) or {}).get("builder") if parent is not None else None
+    if not merged.get("builder") and ran == DEFAULT_BUILDER:
+        merged["builder"] = ran
     one_picture = False
     if (merged.get("engine") or "trellis") == "trellis" and instruction.strip() and merged.get("edit_picture") is not False:
         builder = default_builder(sc, merged)[0]

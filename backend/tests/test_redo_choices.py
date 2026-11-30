@@ -451,3 +451,37 @@ def test_try_again_leaves_out_a_stored_choice_the_step_does_not_offer(settings):
             again = redo.carried(db, db.get(Version, vid), "again")[0]
         assert not {"model", "engine"} & set(again), stage
         reference.validate_params(stage, again, "humanoid")
+
+
+def test_a_typed_change_to_a_build_that_fell_back_edits_with_the_builder_it_was_made_by(settings, engines, jobs, monkeypatch):
+    """The API allows the change because the parent was built from one picture; the step must build it the same way,
+    even once the category's own builder could run again."""
+    from vgac import pixal3d
+
+    edited = []
+
+    async def edit(sc, instruction, source, from_parent, **kw):
+        edited.append(instruction)
+        sc.register(mesh_stage.EDITED_KEY, sc.copy_in(source, "edited_cutout.png"))
+        return source
+
+    monkeypatch.setattr(mesh_stage, "_edit_picture", edit)
+    f = flow(settings, jobs)
+    turn = f.run("turnaround")
+    with session_factory()() as db:
+        v = db.get(Version, turn.id)
+        v.metrics = {**v.metrics, "flagged_views": []}
+        db.commit()
+    monkeypatch.setattr(pixal3d, "missing_files", lambda *a, **k: ["model"])
+    first = f.run("mesh")
+    monkeypatch.setattr(pixal3d, "missing_files", lambda *a, **k: [])
+    with session_factory()() as db:
+        main.refine_version(first.id, main.RefineIn(instruction="a longer cloak"), db)
+    vid, op, params = f.sent.pop()
+    with session_factory()() as db:
+        v = db.get(Version, vid)
+        ctx = JobContext(job_id="j", instance="b", payload={}, settings=f.world.settings, clients={}, _progress_cb=lambda a, b: None)
+        sc = stage_base.StageContext(ctx, db, v)
+        asyncio.run(mesh_stage.refine(sc, "a longer cloak", None, None, params))
+        db.refresh(v)
+        assert edited == ["a longer cloak"] and used(v)["builder"] == "trellis2" and "builder" not in v.params
