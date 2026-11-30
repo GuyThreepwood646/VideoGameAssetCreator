@@ -12,7 +12,7 @@ import pytest
 import trimesh
 
 from tests import test_moving_pack, test_moving_part_unmarked, test_moving_parts as shapes, test_vehicle_movement as tv
-from vgac import colliders, declared_parts as dp, guidance
+from vgac import autopilot, check_tiers, colliders, declared_parts as dp, guidance
 from vgac.blender import moving_parts as mp
 from vgac.stages import export, rig
 
@@ -135,6 +135,54 @@ def test_a_vehicle_on_wheels_is_told_what_was_found(tmp_path, monkeypatch, rows,
 
 
 # --- the hand off -------------------------------------------------------------------------------------------------------
+
+
+DOOR = [{"name": "door", "kind": "hinge"}]
+
+
+@pytest.mark.parametrize("parts, movement, prompt, told", [
+    (DOOR, None, "a pickup truck with a door stripe", True),
+    ([], None, "a pickup truck", True),
+    ([], ["wheels"], "a wagon with no wheels", True),  # an answer wins over the description
+    ([{"name": "propeller", "kind": "spin"}], ["wheels", "rotors"], "a plane", True),
+    ([{"name": "casters", "kind": "spin"}], ["wheels"], "a trolley", False),
+    ([{"name": "wheels", "kind": "spin"}, *DOOR], None, "a pickup truck", False),
+    (DOOR, None, "a truck with no wheels", False),
+    ([], ["hover"], "a pickup truck", False),
+    ([], ["none"], "a pickup truck", False),
+    ([], None, "a thing", False),
+])
+def test_a_vehicle_on_wheels_with_no_wheel_part_is_told_and_not_stopped(tmp_path, monkeypatch, parts, movement, prompt, told):
+    monkeypatch.setattr(rig, "hover_for", lambda sc: dict(dp.HOVER_OFF))
+    monkeypatch.setattr(rig, "moving_points_for", lambda sc: [])
+
+    async def blender(_script, _args, **_k):
+        (tmp_path / "moving_parts.json").write_text(json.dumps({"ok": False, "reason": rig.NO_PIECE, "parts": []}), encoding="utf-8")
+
+    sc = test_moving_part_unmarked._sc(tmp_path, parts, blender, "vehicle")
+    sc.asset.name, sc.asset.prompt, sc.asset.movement = "Thing", prompt, movement
+    checks = asyncio.run(rig._cut_moving_parts(sc, tmp_path / "m.glb")) or []
+    found = [guidance.describe_check(c) for c in checks if c["name"] == "wheel_part"]
+    assert bool(found) is told
+    for c in found:
+        assert c["passed"] is False and c["severity"] == "warn" and check_tiers.tier_of(c) == "look"
+        assert ("untick" in c["help"]) is bool(movement) and "leave it" in c["help"]
+        for stop in ("block", "never"):
+            assert autopilot.attention_reason(SimpleNamespace(stage="rig", metrics={"checks": [c]}), stop) is None
+
+
+@pytest.mark.parametrize("before", [None, ["wheels"]])
+def test_saving_wheels_as_the_warning_says_adds_the_part(api, before):
+    client, pid = api
+    a = tv._make(client, pid, name="Pickup", prompt="a pickup truck", parts=DOOR, **({"movement": before} if before else {})).json()
+    assert not any(p["kind"] == "spin" for p in a["parts"])
+
+    def put(body):
+        return client.put(f"/api/assets/{a['id']}", json=body).json()
+
+    if before:
+        put({"movement": []})
+    assert any(p["kind"] == "spin" for p in put({"movement": ["wheels"]})["parts"])
 
 
 def test_the_manifest_says_each_wheels_size_and_place(tmp_path):

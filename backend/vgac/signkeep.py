@@ -145,6 +145,10 @@ def sign_faces(settings: Any, glb: Any, base: np.ndarray, work: Path, masks_for:
             tris, rec["panels"] = None, [{"applied": False, "reason": f"failed: {str(e)[:160]}"}]
         if tris is not None:
             out[tris] = True
+    after = face.load_mesh(glb)
+    if after is not None and after["verts"].shape == mesh["verts"].shape and (after["verts"] != mesh["verts"]).any():
+        # measured on renders over both routes against the model as it came in; the clean-up warns past its limit
+        rec["backs_shown"] = signface.backs_shown(mesh, after)
     if not out.any():
         return None, {**rec, "kept": 0, "reason": "no sign found" if not any(m.any() for m in seen) else "no triangle under the sign"}
     return np.nonzero(out)[0], {**rec, "kept": int(out.sum())}

@@ -654,6 +654,12 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                  "three-quarter views did not paint the face. Install the mediapipe package and the face landmarker model (setup), "
                  "then run the clean-up again."),
     },
+    "sign_backs_shown": {
+        "severity": "warn",
+        "ok": "Flattening the signs left no surface showing its back.",
+        "fail": ("Flattening a sign or panel left parts of the surface facing the wrong way. They can show as black marks. "
+                 "Look at the signs closely, or keep an earlier version."),
+    },
     "picture_projection": {
         "severity": "warn",
         "vars": lambda c: {"reason": _var(c, "reason") or "no reason was recorded"},
@@ -726,6 +732,14 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                            if _var(c, "single") else
                            f"A wheel may have been missed here: {_names(c, 'alone')}. If there is a wheel there, click once on it in step 5, "
                            "then press Make it move again. The wheels already found are kept."),
+    },
+    "wheel_part": {
+        "severity": "warn",
+        "ok": "Its wheels are among its moving parts.",
+        "fail": lambda c: ("This vehicle moves on wheels, but no wheel is among its moving parts, so none was looked for and none will spin. "
+                           'To add them, press Change beside "How it moves", '
+                           + ("untick everything and save, then press Change again, " if _var(c, "answered") else "")
+                           + "tick Wheels (or Rails) and save, then press Make it move again. If the wheels should stay still, leave it as it is."),
     },
     "moving_cut": {
         "severity": "warn",

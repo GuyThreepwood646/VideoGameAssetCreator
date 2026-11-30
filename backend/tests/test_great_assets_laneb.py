@@ -112,6 +112,7 @@ SAMPLES = {
     "even_lighting": ((0.05, 0.25), (0.4, 0.25)),
     "skin_not_metal": ((0.0, 0.05), (0.4, 0.05)),
     "face_finder": (("mediapipe", "found"), ("the mediapipe package", "found")),
+    "sign_backs_shown": ((0, 50), (900, 50)),
     "picture_projection": ((0.8, None), ("refused", None)),
     "neck_join": ((3.0, 2.0), (0.5, 2.0)),
     # WP-86 and WP-92: warnings only.
@@ -126,6 +127,7 @@ SAMPLES = {
     "body_marks": ((0, 0), (3, 0)),  # marks on the body still to check (bodymarks.py)
     "moving_parts": ((2, 2), (1, 2)),  # WP-29: moving parts cut free against the parts declared (stages/rig.py)
     "wheels_found": ((4, 1), (0, 1)),
+    "wheel_part": ((1, 1), (0, 1)),
     "moving_cut": ((1, 1), (0, 1)),  # WP-29: the Blender pass itself did not finish (stages/rig.py), a look check
     "outline_kept": ((0.99, 0.92), (0.6, 0.92)),  # WP-16: outline overlap before and after the reduction (stages/prep.py)
 }

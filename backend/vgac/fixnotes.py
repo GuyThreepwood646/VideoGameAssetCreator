@@ -83,6 +83,7 @@ NOTES: dict[str, tuple[str, str]] = {
     "head_build": ("by_hand", "The model still works with the body's own head. Build the 3D model again for another try, or accept it."),
     "albedo_range": ("by_hand", "Pure black or white comes from the picture. Redraw the front picture a little lighter or darker in the first step "
                                 "(Refine), then run Clean up for the game again."),
+    "sign_backs_shown": ("by_hand", "Look at the signs closely. If there are black marks, go back to an earlier version of this step."),
     "face_finder": ("by_hand", "Open Setup and check that the face finder is installed, then run Clean up for the game again."),
     "neck_join": ("by_hand", "No button moves this join on this version. Look at the neck from the front and the sides; if the line "
                              "shows, accept it or touch up the neck in the exported colour texture."),
@@ -98,6 +99,7 @@ NOTES: dict[str, tuple[str, str]] = {
                                 "then run the step again. If the model has no such piece, leave it: it stays fixed."),
     "wheels_found": ("by_hand", "On the skeleton step, click once on each wheel in the parts panel, then run the step again. If the vehicle has no "
                                 "such wheel (a sidecar's is on one side only), leave it."),
+    "wheel_part": ("by_hand", "Press Change beside \"How it moves\" and save Wheels there, then press Make it move again. If the wheels should stay still, leave it."),
     "moving_cut": ("by_hand", "The moving parts stay fixed for now. Press Make it move again on the skeleton step to retry; if it repeats, "
                               "build the 3D model again and rig that one."),
     "single_root": ("by_hand", "Run the skeleton step again; if it repeats, build the 3D model again and rig that one."),

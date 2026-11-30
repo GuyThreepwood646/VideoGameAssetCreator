@@ -37,6 +37,9 @@ DEPTH_SHARE = 0.10       # third-colour pixels beside the letters, as a share of
 MAX_RELIEF = 0.015       # share of the model's size: a front face further off one plane than this is not a flat board
 PLANE_BAND = 0.02        # share of the model's size: vertices this near the panel's plane belong to the panel
 INSET_PX = 2             # the panel rectangle is shrunk this much before vertices are moved, so a frame's wall stays put
+BACK_VIEW = 768          # the renders backs_shown counts on, pixels
+BACKS_MAX = 50           # new back-face pixels past which the clean-up warns: they show black under light
+FOLD_COS = -0.5          # two neighbouring triangles whose normals are further apart than 120 degrees are folded
 FRONT_NZ = 0.3           # a triangle facing at least this much to the front can be painted
 EDGE_PX = 3              # the picture fades into the model's own colour over this many pixels at the panel's edge
 
@@ -183,14 +186,96 @@ def panel_plane(mesh: dict[str, np.ndarray], rect: tuple[float, float, float, fl
     return {"z": plane, "relief": relief, "size": size}
 
 
+def backs_shown(before: dict[str, np.ndarray], after: dict[str, np.ndarray], size: int = BACK_VIEW) -> int:
+    """Pixels that show the back of a surface in `after` and did not in `before`, the model seen level from eight sides."""
+    lo, hi = before["verts"].min(0), before["verts"].max(0)
+    total = 0
+    for yaw in range(0, 360, 45):
+        cam = face.Camera(target=(lo + hi) / 2.0, yaw_deg=float(yaw), scale=float(np.linalg.norm(hi - lo)), size=size)
+        seen = []
+        for mesh in (before, after):
+            tri = face.view_raster(mesh, cam)["tri"]
+            n = _normals(mesh["verts"], mesh["faces"])[0]
+            seen.append((tri >= 0) & (n[np.maximum(tri, 0)] @ cam.basis[2] > 0.05))
+        total += int((seen[1] & ~seen[0]).sum())
+    return total
+
+
 def move_to_plane(glb: Path, rect: tuple[float, float, float, float], plane: float, band: float) -> int:
     """Every vertex of the GLB inside `rect` and within `band` of the plane z = `plane` goes onto it (move_vertices)."""
-    return move_vertices(glb, lambda p: _inside(p, rect) & (np.abs(p[:, 2] - plane) <= band), 2, plane)
+    return move_vertices(glb, lambda p: _inside(p, rect) & (np.abs(p[:, 2] - plane) <= band), 2, plane, 1.0)
 
 
-def move_vertices(glb: Path, select: Callable[[np.ndarray], np.ndarray], axis: int, value: float) -> int:
-    """The vertices of the GLB that `select(positions)` picks get coordinate `axis` set to `value`; the normals of the
-    triangles touched are made again. In place; -> the vertices moved. Only for a GLB whose nodes carry no transform."""
+def _normals(verts: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(unit normal, whether the triangle has any area) of each triangle."""
+    p = verts[tris]
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    length = np.linalg.norm(n, axis=1)
+    return n / np.maximum(length, 1e-12)[:, None], length > 1e-10
+
+
+def _places(verts: np.ndarray) -> np.ndarray:
+    """One number per place: vertices standing at the same point (a corner is stored once per triangle) share it."""
+    return np.unique(np.round(verts, 6), axis=0, return_inverse=True)[1].reshape(-1)
+
+
+def _neighbours(faces: np.ndarray) -> np.ndarray:
+    """(n, 2) triangles that share an edge; `faces` holds places."""
+    edges = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    owner = np.repeat(np.arange(len(faces)), 3)
+    real = edges[:, 0] != edges[:, 1]
+    edges, owner = edges[real], owner[real]
+    order = np.lexsort((edges[:, 1], edges[:, 0]))
+    edges, owner = edges[order], owner[order]
+    out = []
+    for gap in range(1, len(edges)):  # an edge shared by k triangles pairs every two of them
+        same = (edges[gap:] == edges[:-gap]).all(axis=1)
+        if not same.any():
+            break
+        out.append(np.stack([owner[:-gap][same], owner[gap:][same]], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2), dtype=np.int64)
+
+
+def turned_or_folded(before: np.ndarray, after: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """(n_faces,) bool: the triangles that, from `before` to `after`, turned past a right angle or newly fold back against
+    a neighbour. Either one shows the back of a surface, which is drawn black under light. A triangle left with no area
+    shows nothing and does not count."""
+    pairs = _neighbours(_places(before)[faces])
+    n0, a0 = _normals(before, faces)
+    n1, a1 = _normals(after, faces)
+    alive = a0 & a1
+    bad = alive & ((n0 * n1).sum(1) < 0)
+    i, j = pairs[:, 0], pairs[:, 1]
+    folded = alive[i] & alive[j] & ((n1[i] * n1[j]).sum(1) < FOLD_COS) & ((n0[i] * n0[j]).sum(1) >= FOLD_COS)
+    moved = (before != after).any(axis=1)[faces].any(axis=1)
+    for side in (i, j):
+        bad[side[folded]] = True
+    return bad & moved
+
+
+def _keep_side(pos: np.ndarray, tris: np.ndarray, hit: np.ndarray, axis: int, value: float, out: float) -> np.ndarray:
+    """`hit` without the vertices whose move onto the plane would show the back of a surface: a triangle turned or folded
+    (turned_or_folded), or one left lying in the plane facing into the wall (`out` is +1 or -1 along `axis`, away from the
+    wall): a surface from behind the panel, which a wall collapsed in between hides from the neighbour test. Holding one
+    corner still can fold another triangle, so this runs until none is left."""
+    place = _places(pos)
+    while hit.any():
+        after = pos.copy()
+        after[hit, axis] = value
+        bad = turned_or_folded(pos, after, tris)
+        n, alive = _normals(after, tris)
+        bad |= alive & (n[:, axis] * out < -0.99) & (np.abs(after[tris][:, :, axis] - value) < 1e-6).all(1) & hit[tris].any(1)
+        if not bad.any():
+            break
+        held = np.isin(place, place[tris[bad]])
+        hit = hit & ~held
+    return hit
+
+
+def move_vertices(glb: Path, select: Callable[[np.ndarray], np.ndarray], axis: int, value: float, out: float) -> int:
+    """The vertices of the GLB that `select(positions)` picks get coordinate `axis` set to `value`, except those whose move
+    would show the back of a surface (_keep_side; `out` +1 or -1, the way out of the wall along `axis`); the normals of
+    the triangles touched are made again. In place; -> the vertices moved. Only for a GLB whose nodes carry no transform."""
     data = bytearray(glb.read_bytes())
     jlen = struct.unpack_from("<I", data, 12)[0]
     gltf = json.loads(bytes(data[20:20 + jlen]))
@@ -212,7 +297,10 @@ def move_vertices(glb: Path, select: Callable[[np.ndarray], np.ndarray], axis: i
     for mesh in gltf.get("meshes", []):
         for prim in mesh["primitives"]:
             pos = view(prim["attributes"]["POSITION"])
+            tris = view(prim["indices"]).reshape(-1, 3).astype(np.int64) if "indices" in prim else np.arange(len(pos)).reshape(-1, 3)
             hit = select(pos)
+            if hit.any():
+                hit = _keep_side(pos.astype(np.float64), tris, hit, axis, value, out)
             if not hit.any():
                 continue
             pos[hit, axis] = value
@@ -222,7 +310,6 @@ def move_vertices(glb: Path, select: Callable[[np.ndarray], np.ndarray], axis: i
             if "NORMAL" not in prim["attributes"]:
                 continue
             nrm = view(prim["attributes"]["NORMAL"])
-            tris = view(prim["indices"]).reshape(-1, 3).astype(np.int64) if "indices" in prim else np.arange(len(pos)).reshape(-1, 3)
             p = pos.astype(np.float64)
             fn = np.cross(p[tris[:, 1]] - p[tris[:, 0]], p[tris[:, 2]] - p[tris[:, 0]])
             acc = np.zeros((len(pos), 3))
@@ -464,7 +551,8 @@ def apply_panels(glb: Path, base: np.ndarray, frame: dict[str, Any], picture: li
                 _, _, _, col, row = _pixels(frame["cam"], p)
                 return inner[row, col] & (np.abs(p[:, plane["axis"]] - plane["value"]) <= band)
 
-            rec["vertices_moved"] = move_vertices(glb, under, plane["axis"], plane["value"])
+            away = -float(np.sign(frame["cam"].basis[2][plane["axis"]]))
+            rec["vertices_moved"] = move_vertices(glb, under, plane["axis"], plane["value"], away)
             mesh = face.load_mesh(glb)
         tris, painted = paint_angled(mesh, base, frame, plane, band, a, b)
         if not painted.any():
