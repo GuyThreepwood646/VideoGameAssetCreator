@@ -650,33 +650,54 @@ async def health() -> dict[str, Any]:
 
 
 SETUP_CACHE_SECONDS = 60.0
+SETUP_JOIN_SECONDS = 15.0  # a running check older than this may be waiting for an engine that hangs: nobody else waits for it
+# report and at: the last report and when it was made. run: which of the `runs` checks started so far it came from. change: a mark
+# that is new after every settings change. made_under: what the report holds for, the change mark and the cards that were off.
 _setup_cache: dict[str, Any] = {"at": 0.0, "report": None}
-setup_settings.after_change.append(lambda: _setup_cache.update(at=0.0, report=None))
+_setup_running: dict[str, Any] = {}  # the check started last: task, at, and under (what its report will hold for)
+setup_settings.after_change.append(lambda: _setup_cache.update(at=0.0, report=None, change=object()))
 
 
 @app.get("/api/setup")
 async def setup_check(refresh: bool = False) -> dict[str, Any]:
     """Is everything the app needs in place? (preflight.py): {summary: {ok, fails, warns, unknown, affected}, items,
-    groups, checked_at}. Kept for 60 s; ?refresh=1 checks again now. Read-only: it asks each graphics engine about
-    one node at a time and reports only found or missing for each expected model file."""
+    groups, checked_at}. Kept for 60 s, or until a setting changes or a card is turned on or off; ?refresh=1 checks again
+    now. Read-only: it asks each graphics engine about one node at a time and reports only found or missing for each
+    expected model file. A request that comes while a check runs takes that check's answer when it is still the right one;
+    ?refresh=1 always starts its own."""
+    import time as _time
+
+    now, c = _time.monotonic(), _setup_cache
+    queue = active_queue()
+    under = (c.get("change"), frozenset(queue.disabled) if queue else frozenset())
+    if not refresh and c["report"] is not None and c.get("made_under") == under and now - c["at"] < SETUP_CACHE_SECONDS:
+        return c["report"]
+    task = _setup_running.get("task")
+    if (refresh or task is None or task.done() or task.get_loop() is not asyncio.get_running_loop()
+            or _setup_running["under"] != under or now - _setup_running["at"] >= SETUP_JOIN_SECONDS):
+        task = asyncio.ensure_future(_run_setup_check(under))
+        _setup_running.update(task=task, at=now, under=under)
+    return await asyncio.shield(task)  # a request that is given up on does not end the check for the others
+
+
+async def _run_setup_check(under: tuple[Any, frozenset[str]]) -> dict[str, Any]:
     import time as _time
 
     from . import firstrun, preflight
 
-    now = _time.monotonic()
-    if not refresh and _setup_cache["report"] is not None and now - _setup_cache["at"] < SETUP_CACHE_SECONDS:
-        return _setup_cache["report"]
+    run = _setup_cache["runs"] = _setup_cache.get("runs", 0) + 1
     settings = get_settings()
     queue = active_queue()
     clients = {name: (queue.clients.get(name) if queue else None) or _health_client(name, inst.url)
                for name, inst in settings.instances.items()}
-    items = await preflight.run_checks(settings, clients, disabled=set(queue.disabled) if queue else set(),
+    items = await preflight.run_checks(settings, clients, disabled=set(under[1]),
                                        supervisor=queue.supervisor if queue else None)
     rep = preflight.report(items)
-    rep["first_run"] = firstrun.first_run(settings, items, queue.supervisor if queue else None,
-                                          restart=setup_settings.restart_needed())
+    rep["first_run"] = await asyncio.to_thread(lambda: firstrun.first_run(
+        settings, items, queue.supervisor if queue else None, restart=setup_settings.restart_needed()))
     rep["no_card"] = await asyncio.to_thread(hardware_setup.no_card_note)  # "" when an NVIDIA card answers
-    _setup_cache.update(at=_time.monotonic(), report=rep)
+    if run > _setup_cache.get("run", 0):  # a check that started later and was quicker has the newer report
+        _setup_cache.update(at=_time.monotonic(), report=rep, run=run, made_under=under)
     return rep
 
 

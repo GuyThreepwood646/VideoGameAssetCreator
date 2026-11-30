@@ -159,9 +159,16 @@ def first_run(settings: Settings, items: list[dict[str, Any]], supervisor: Any =
     missing: what stops steps (the items that fail, with the setting that fixes each); optional: what only widens
     what the app can do (a warning or an offer); configured: what is in place; unchecked: how many checks wait for
     a running ComfyUI. steps: each step, whether it can run now, and what it lacks. restart: settings saved but only
-    in use after the app restarts."""
+    in use after the app restarts. An address that does not answer is waited for, so run it in a thread."""
     from .reference import STAGE_ORDER
     from .preflight import STAGE_PLAIN
+
+    answers: dict[str, bool] = {}
+
+    def answers_now(url: str) -> bool:  # each address is tried once, not once for every step
+        if url not in answers:
+            answers[url] = (port_open or _port_open)(url)
+        return answers[url]
 
     problem = config.settings_problem()
     missing = [_brief(i) for i in items if i["state"] == "fail"]
@@ -173,7 +180,7 @@ def first_run(settings: Settings, items: list[dict[str, Any]], supervisor: Any =
                            "fix": "Fix or remove that file, then restart the app.", "setting": "", "needed_for": []})
     steps = []
     for stage in STAGE_ORDER:
-        found = blockers(settings, stage, "", supervisor=supervisor, port_open=port_open)
+        found = blockers(settings, stage, "", supervisor=supervisor, port_open=answers_now)
         steps.append({"stage": stage, "plain": STAGE_PLAIN.get(stage, stage), "can_run": not found,
                       "missing": [b["id"] for b in found], "message": sentence(found)})
     runnable = [s for s in steps if s["can_run"]]
