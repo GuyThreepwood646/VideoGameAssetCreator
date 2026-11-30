@@ -21,7 +21,7 @@ import { builtFromNumber,
   type StageId,
   type Suggestion,
   type Version,
-} from '../api'
+  settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { firstStaleStage, isRemovable, isSetAside, isStopped, removeVersionQuestion, STAGES as STAGE_LIST } from '../api'
 import { ResumeButton } from '../components/ui'
@@ -32,7 +32,7 @@ import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
-import { freshParams, redoNote, startOverBlocked, startOverState } from './startOver'
+import { redoNote, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
 import { HairRailLine, HairSettingPanel, useHairPanel } from './HairSetting'
 import { useConfirm } from '../components/Confirm'
@@ -252,13 +252,13 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       await api.runStage(asset.id, next, { params: runParams(next) })
       navigate(`/assets/${asset.id}/${next}`)
     })
-  // "Try again" (the keyboard R shortcut finds it by its words): the settings of the version on screen, only the step's
-  // own settings, a new seed, and the step built from what is kept before it.
+  // "Try again" (the keyboard R shortcut finds it by its words): what the person set on the version on screen, a new
+  // seed, everything else worked out again (backend redo.py), and the step built from what is kept before it.
   const tryAgain = (v: Version) =>
     act(async () => {
       // A rig is made again, not reused from another rig of the same model (backend stages/rig.py FRESH_ATTEMPT).
       const fresh = stage === 'rig' ? { fresh_attempt: true } : {}
-      followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), params: { ...freshParams(v.params, schema), ...fresh } }))
+      followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), again_of: v.id, params: fresh }))
     })
 
   // A Fix that opens a tool (2.5): go to the fix's stage, open "Change something" on the kept version and focus
@@ -891,7 +891,7 @@ function FilesRow({ version }: { version: Version }) {
 }
 
 function ParamsRow({ version }: { version: Version }) {
-  const entries = Object.entries(version.params).filter(([, v]) => v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+  const entries = Object.entries(settingsOf(version)).filter(([, v]) => v !== null && v !== undefined && v !== '' && typeof v !== 'object')
   if (!entries.length) return null
   return (
     <div className="chips">
@@ -1243,7 +1243,7 @@ function ChangePanel({
         <div className="muted small">
           {pending && ok ? `Your Fine-tune changes go with it (${pending.names.join(', ')}). ` : ''}
           Enter sends it. The result is a new version; this one stays.
-          {stage === 'mesh' && target.params?.engine !== 'hy3d' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
+          {stage === 'mesh' && settingsOf(target).engine !== 'hy3d' && ' The picture is edited as you describe first, then the 3D model is built from the edited picture.'}
         </div>
         {takesReference && <ReferencePicture value={reference} onChange={setReference} disabled={disabled} />}
       </form>

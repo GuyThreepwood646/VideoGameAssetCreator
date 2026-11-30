@@ -34,7 +34,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from .. import declared_parts, grip_guard, guidance, headtris, imaging, library, limbjoins, quality, reference, steptime
+from .. import declared_parts, grip_guard, guidance, headtris, imaging, library, limbjoins, quality, redo, reference, steptime
 from ..comfy import ComfyClient, ComfyError
 from ..moves import move_label
 from ..graphs.skintoken import TEMPLATES, rig_graph
@@ -334,7 +334,7 @@ def guard_budget(sc: StageContext, src: Path) -> None:
     prep_tris = (prep_v.metrics or {}).get("triangles") if from_prep else None
     if from_prep and prep_tris is None:
         return  # an older clean-up version without a count: nothing to judge by
-    problem = headtris.handoff_problem(mesh_v.params, (mesh_v.metrics or {}).get("triangles"), prep_tris, sc.budget.get("triangles"))
+    problem = headtris.handoff_problem(redo.used(mesh_v), (mesh_v.metrics or {}).get("triangles"), prep_tris, sc.budget.get("triangles"))
     if problem:
         raise ValueError(problem)
 
@@ -387,7 +387,7 @@ def _rig_candidates(sc: StageContext, root: Any, template: str, gpv: int) -> lis
     for r in rigs:
         if r.id == sc.version.id or (r.metrics or {}).get("rigid"):
             continue
-        p = r.params or {}
+        p = redo.used(r)
         if p.get("template_label") != template or int(p.get("group_per_vertex") or 4) != gpv:
             continue
         if library.version_file(r, "glb", sc.settings) is None:
@@ -456,10 +456,10 @@ async def retexture(sc: StageContext, template: str, gpv: int, params: dict[str,
         sc.set_metrics(retexture_why="a fresh attempt was asked for, so the rig is made again")
         return False
     root = paintsave.geometry_root(sc.db, painted)
-    mine = dict(sc.version.params or {})
+    mine = redo.used(sc.version)
     why = "no finished rig of this model was found"
     for donor in _rig_candidates(sc, root, template, gpv):
-        diff = reuse_differences(mine, donor.params or {})
+        diff = reuse_differences(mine, redo.used(donor))
         if diff:
             why = "the settings differ from " + "the earlier rig: " + ", ".join(diff)
             continue
@@ -554,10 +554,10 @@ def carry_donor(sc: StageContext, template: str, gpv: int, params: dict[str, Any
         return None, None, None, "the separated model has no weights to keep"
     if (donor.metrics or {}).get("hair_bind") or library_hair(sc) is not None:
         return None, None, None, "hair from the library is bound to the body"
-    dp = donor.params or {}
+    dp = redo.used(donor)
     if dp.get("template_label") != template or int(dp.get("group_per_vertex") or 4) != gpv:
         return None, None, None, "a different rig template was chosen"
-    diff = reuse_differences(dict(sc.version.params or {}), dp)
+    diff = reuse_differences(redo.used(sc.version), dp)
     if diff:
         sc.set_metrics(carry_settings_changed=diff)  # the setting names, for checks; the page shows the plain line
         return None, None, None, "the rig settings were changed since that rig"
@@ -910,6 +910,7 @@ def _reuse_parent(sc: StageContext, parent: Any, skip: tuple[str, ...] = HITBOX_
     """Copy the parent rig version's files (all but `skip`, by default its hit boxes) into this version at the same
     relative paths and carry its metrics over, so deleting the parent later cannot break this version. -> the copied
     rig GLB."""
+    redo.adopt(sc, parent)
     parent_dir = library.version_dir(sc.asset, parent, sc.settings, create=False).resolve()
     for key in list(parent.files):
         if key in skip:
@@ -1394,7 +1395,7 @@ def find_donor(sc: Any, template: str, gpv: int, body_hash: str | None) -> Any:
     rows = sc.db.scalars(select(Version).where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.status == "done",
                                                Version.id != sc.version.id).order_by(Version.created_at.desc())).all()
     for v in rows:
-        m, p = v.metrics or {}, v.params or {}
+        m, p = v.metrics or {}, redo.used(v)
         if m.get("rigid") or m.get("body_glb_hash") != body_hash or needs_weights_fix(m):
             continue
         if p.get("template_label") != template or int(p.get("group_per_vertex") or 4) != gpv:
@@ -1409,7 +1410,7 @@ async def rig_from_donor(sc: StageContext, donor: Any, params: dict[str, Any], b
     """Only the hair changed: reuse the donor's rigged body (rig.glb, rig_fix, rig_info, hit boxes; no SkinToken). When
     the moves settings match, start from the donor's anim_body.glb and only bind the hair, add the spring bones and
     render the strip; otherwise make the moves again on the donor's skeleton."""
-    same = _same_moves(sc.category, params, donor.params or {}) and library.version_file(donor, "anim_body", sc.settings) is not None
+    same = _same_moves(sc.category, {**redo.used(sc.version), **params}, redo.used(donor)) and library.version_file(donor, "anim_body", sc.settings) is not None
     skip = ("anim_glb", "anim_strip", "springs", "springs_found", "springs_report", "hair_bind") if same else ANIM_FILES
     skip_m = ("springs", "hair_bind") if same else _ANIM_METRICS
     rig_glb = _reuse_parent(sc, donor, skip, skip_m)
@@ -2423,7 +2424,7 @@ async def judge(sc: StageContext) -> None:
                                     moving_parts=sc.version.metrics.get("moving_parts"))
     elif info_path is not None:
         checks = quality.rig_checks(json.loads(Path(info_path).read_text()), rig_expected=True,
-                                    group_per_vertex=sc.version.params.get("group_per_vertex"))
+                                    group_per_vertex=redo.used(sc.version).get("group_per_vertex"))
     else:
         checks = quality.rig_checks({"bones": sc.version.metrics.get("bones", 0)}, rig_expected=True)
     if sc.version.metrics.get("anim_glb") or sc.file("anim_glb") or sc.version.metrics.get("anim_error"):
@@ -2483,14 +2484,14 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
 
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params, "instruction": instruction}
+    merged = {**redo.for_run(sc, {}), **params, "instruction": instruction}
     await _rig(sc, merged)
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    parent_params = parent.params if parent else {}
-    merged = {**parent_params, **params}
+    parent_params = redo.used(parent)
+    merged = {**redo.for_run(sc, {}), **params}
     if parent is not None and only_hitbox_change(parent_params, params) and await refit(sc, parent, merged):
         return
     parts = reuse_change(parent_params, params) if parent is not None else None

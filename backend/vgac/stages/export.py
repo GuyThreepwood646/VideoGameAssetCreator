@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import colliders, declared_parts, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
+from .. import colliders, declared_parts, guidance, hairmat, items, library, provenance, quality, redo, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
@@ -919,7 +919,7 @@ def _speed_scale(sc: StageContext, humanoid: bool) -> float | None:
     if not ((getattr(rig_v, "metrics", None) or {}).get("bones") or 0):
         return None
     prep_v = sc.stage_version("prep")
-    prep_params = getattr(prep_v, "params", None) or {}
+    prep_params = redo.used(prep_v)
     size = prep_params.get("size_m") or prep_params.get("height_m") or (getattr(sc, "category", None) or {}).get("size_m")
     try:
         size = float(size)
@@ -937,7 +937,7 @@ def _write_finger_limits(sc: StageContext, humanoid: bool) -> Path | None:
     from .. import fingerlimits
 
     rig_v = sc.stage_version("rig") if hasattr(sc, "stage_version") else None
-    cap = fingerlimits.cap_from_params(getattr(rig_v, "params", None))
+    cap = fingerlimits.cap_from_params(redo.used(rig_v))
     if cap is None:
         return None
     path = Path(sc.dir) / "finger_limits.json"
@@ -1154,7 +1154,7 @@ def _collision_manifest(sc: StageContext, pack_report: dict[str, Any] | None, un
     plan = _read_json(sc.file("colliders"))
     u = unity_report or {}
     parts = pr.get("collider_parts") or []
-    out: dict[str, Any] = {"mode": sc.version.params.get("collider"), "shape": plan.get("chosen"), "count": len(parts),
+    out: dict[str, Any] = {"mode": redo.used(sc.version).get("collider"), "shape": plan.get("chosen"), "count": len(parts),
                            "parts": parts, "triangles_max": pr.get("collider_triangles_max"), "vertices_total": pr.get("collider_verts"),
                            "openings": plan.get("openings"), "unity": None, "godot": None}
     if parts:
@@ -1283,7 +1283,7 @@ def build_manifest(sc: StageContext, name: str, pack_report: dict[str, Any] | No
         "prompt": sc.asset.prompt,
         "parts": [p["name"] for p in sc.asset.parts],
         "triangles_per_lod": (pack_report or {}).get("lods"),
-        "lod_ratios": sc.version.params.get("lods"),
+        "lod_ratios": redo.used(sc.version).get("lods"),
         "collider_vertices": (pack_report or {}).get("collider_verts"),
         "collision": _collision_manifest(sc, pack_report, unity_report),
         "lighting": _lighting_manifest(sc, unity_report),
@@ -1300,7 +1300,7 @@ def build_manifest(sc: StageContext, name: str, pack_report: dict[str, Any] | No
         "bones": (pack_report or {}).get("bones"),
         "bone_names": (rig_v.metrics.get("bone_names") if rig_v else None),
         "rigid": bool(rig_v.metrics.get("rigid")) if rig_v else True,
-        "rig_template": (rig_v.params.get("template_label") if rig_v else None),
+        "rig_template": (redo.used(rig_v).get("template_label") if rig_v else None),
         "clips": (pack_report or {}).get("clips"),
         "unity": unity_report,
         "sprites": sc.version.metrics.get("sprites"),
@@ -1678,11 +1678,11 @@ async def judge(sc: StageContext) -> None:
     checks += with_vars(quality.geometry_checks(report, tri_limit), tri_vars, "triangle_budget")
     if report.get("lods_body"):
         # hair from the library: the LOD ratios are measured on the body (hair cards keep their count at LOD1)
-        checks += quality.lod_checks({**report, "lods": report["lods_body"]}, sc.version.params.get("lods"))
+        checks += quality.lod_checks({**report, "lods": report["lods_body"]}, redo.used(sc.version).get("lods"))
     else:
-        checks += quality.lod_checks(report, sc.version.params.get("lods"))
+        checks += quality.lod_checks(report, redo.used(sc.version).get("lods"))
     checks += quality.lod_outline_checks(report, sc.asset.category)
-    checks += collider_checks(report, _read_json(sc.file("colliders")), sc.asset.category, sc.version.params.get("collider"))
+    checks += collider_checks(report, _read_json(sc.file("colliders")), sc.asset.category, redo.used(sc.version).get("collider"))
     checks += with_vars(quality.texture_checks({k: library.version_file(sc.version, k, sc.settings) for k in TEXTURE_KEYS}, tex_limit),
                         tex_vars, "_budget")
     rig_v = sc.stage_version("rig")
@@ -1694,7 +1694,7 @@ async def judge(sc: StageContext) -> None:
                                          moving_parts=rig_v.metrics.get("moving_parts"))
         elif info_path is not None:
             checks += quality.rig_checks(json.loads(Path(info_path).read_text()), rig_expected=True,
-                                         group_per_vertex=rig_v.params.get("group_per_vertex"))
+                                         group_per_vertex=redo.used(rig_v).get("group_per_vertex"))
         rigged = bool(report.get("bones")) and not rig_v.metrics.get("rigid")
     u = sc.version.metrics.get("unity_report")
     if u and "clipFacing" not in u:
@@ -1927,7 +1927,7 @@ async def send_to_unity(sc: StageContext) -> None:
         raise RuntimeError("This project has no Unity project.")
     if sc.file("fbx") is None:
         raise RuntimeError("This version has no FBX file to send to Unity.")
-    params = dict(sc.version.params or {})
+    params = dict(redo.used(sc.version))
     sc.set_metrics(unity_project_import=None)  # an earlier outcome is never read as this one's
     try:
         await import_into_project(sc, params.get("export_name") or asset_export_name(sc), params)
@@ -1944,11 +1944,11 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
 
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params, "instruction": instruction}
+    merged = {**redo.for_run(sc, {}), **params, "instruction": instruction}
     await _export(sc, merged)
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = {**(parent.params if parent else {}), **params}
+    merged = {**redo.for_run(sc, {}), **params}
     await _export(sc, merged)

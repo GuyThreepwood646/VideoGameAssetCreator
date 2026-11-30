@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, libraryUrl, type ItemSuggestionState, type SuggestionAnswer, type Version } from '../../api'
+import { api, libraryUrl, type ItemSuggestionState, type SuggestionAnswer, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { Disclosure } from '../../components/ui'
 import { CellSheet } from '../../components/CellSheet'
@@ -94,7 +94,7 @@ export function RigView({ version, category }: { version: Version; category?: st
 
   const m = version.metrics
   const boneCount = typeof m.bones === 'number' ? m.bones : bones?.length
-  const template = version.params.template_label ?? m.template ?? version.params.template
+  const template = settingsOf(version).template_label ?? m.template ?? settingsOf(version).template
   const summary = m.hitboxes && typeof m.hitboxes === 'object' ? (m.hitboxes as HitboxSummary) : null
   const hitDoc = hitFile.data && hitFile.data.mode !== 'none' ? hitFile.data : null
   const hbLine = hitboxLine(summary, hitFile.data)

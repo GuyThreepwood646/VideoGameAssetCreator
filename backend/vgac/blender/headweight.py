@@ -107,7 +107,7 @@ def hand_count(mesh, zones):
     return int(in_hands(_tri_centres(mesh), zones).sum()) if zones else 0
 
 
-def make_group(obj, cut, h, zones=()):
+def make_group(obj, cut, h, zones=(), head=True):
     g = obj.vertex_groups.get(GROUP) or obj.vertex_groups.new(name=GROUP)
     if zones:
         hv = np.where(in_hands(_positions(obj.data), zones))[0]
@@ -115,7 +115,7 @@ def make_group(obj, cut, h, zones=()):
             g.add([int(i) for i in hv], 1.0, "REPLACE")
     fade = max(1e-6, FADE * h)
     full, part = [], {}
-    for v in obj.data.vertices:
+    for v in obj.data.vertices if head else ():
         z = v.co.z
         if z >= cut:
             full.append(v.index)
@@ -156,7 +156,8 @@ def decimate(obj, ratio, share, gain, symmetric=False, hand_gain=0.0):
     source = head_count(obj.data, cut)
     zones = hand_zones(obj) if hand_gain > 0 else []
     hand_source = hand_count(obj.data, zones)
-    make_group(obj, cut, h, zones)
+    favour_head = gain > 1.0  # gain 1 or less: only the hands are favoured
+    make_group(obj, cut, h, zones, head=favour_head)
     mod = obj.modifiers.new("budget", "DECIMATE")
     mod.ratio = ratio
     mod.use_collapse_triangulate = True
@@ -169,18 +170,19 @@ def decimate(obj, ratio, share, gain, symmetric=False, hand_gain=0.0):
     # Nearly everything the head and hands have, when that is less than gain times their even share.
     target_head = min(int(round(gain * even)), int(0.97 * source))
     target_hands = min(int(round(hand_gain * hand_even)), int(0.97 * hand_source)) if zones else 0
-    target = target_head + target_hands
+    counted = 1 if favour_head else 0
+    target = counted * target_head + target_hands
     lo, hi = 0.0, FACTOR_MAX
-    best = (0.0, even + hand_even)
-    if target > even + hand_even:
+    best = (0.0, counted * even + hand_even)
+    if target > counted * even + hand_even:
         # Search the factor on a log scale: protected triangles grow with it.
         f_lo, f_hi = FACTOR_MIN, FACTOR_MAX
         for _ in range(SEARCH_STEPS):
             mid = (f_lo * f_hi) ** 0.5
             _, head, hands = _evaluate(obj, mod, mid, cut, zones)
-            if abs(head + hands - target) < abs(best[1] - target):
-                best = (mid, head + hands)
-            if head + hands < target:
+            if abs(counted * head + hands - target) < abs(best[1] - target):
+                best = (mid, counted * head + hands)
+            if counted * head + hands < target:
                 f_lo = mid
             else:
                 f_hi = mid

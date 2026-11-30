@@ -232,6 +232,8 @@ class Version(Base):
     params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     files_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     metrics_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # What the step worked out (redo.py); NULL for a version made before params held only what the person set.
+    resolved_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     job_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -263,6 +265,14 @@ class Version(Base):
     @metrics.setter
     def metrics(self, value: dict[str, Any]) -> None:
         self.metrics_json = _dumps(value or {})
+
+    @property
+    def resolved(self) -> dict[str, Any] | None:
+        return None if self.resolved_json is None else _loads(self.resolved_json, {})
+
+    @resolved.setter
+    def resolved(self, value: dict[str, Any] | None) -> None:
+        self.resolved_json = None if value is None else _dumps(value)
 
 
 class Job(Base):
@@ -357,7 +367,7 @@ _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json
                                                                                           "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
                                                                                           "folder_id": "VARCHAR(36)"},
-                  "job": {"result_json": "TEXT"}}
+                  "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
 
 
 # One list of looks (UI-01): the old look ids a project's style lock carried now name the style they were paired with, so a
@@ -503,6 +513,7 @@ def version_to_dict(v: Version) -> dict[str, Any]:
         "parent_version_id": v.parent_version_id,
         "status": v.status,
         "params": v.params,
+        "resolved": v.resolved,
         "files": v.files,
         "metrics": _with_fix_notes(v.metrics, v.params),
         "job_id": v.job_id,

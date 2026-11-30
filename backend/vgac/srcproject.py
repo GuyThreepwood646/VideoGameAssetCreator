@@ -50,7 +50,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 from PIL import Image
 
-from . import face, imaging, picture_view
+from . import face, imaging, picture_view, redo
 
 SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
 PIC_N = 1024            # side the pictures are worked at when they come as they are
@@ -3274,7 +3274,7 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
     picture = sc.lineage_file("input", ("mesh",)) or sc.lineage_file("cutout", ("concept",))
     try:
         mv = sc.stage_version("mesh")
-        built_from = ((mv.params or {}) if mv is not None else {}).get("input_view")
+        built_from = redo.used(mv).get("input_view")
     except Exception:  # noqa: BLE001  (no lineage to read: the first three-quarter view, as before)
         built_from = None
     try:
@@ -3379,7 +3379,7 @@ async def fit_for_glow(sc: Any, glb: Path, current: dict[str, Path], params: dic
         return
     try:
         mv = sc.stage_version("mesh")
-        built_from = ((mv.params or {}) if mv is not None else {}).get("input_view")
+        built_from = redo.used(mv).get("input_view")
     except Exception:  # noqa: BLE001  (no lineage to read)
         built_from = None
     from .jobs import JobCancelled

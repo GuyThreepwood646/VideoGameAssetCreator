@@ -238,7 +238,7 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
                                                 "technical": "Second material slot on the hair triangles (triangles across the hairline stay with the body), own UV layout and 1024 px maps (2048 on Showcase), flow map, KHR_materials_anisotropy in the GLB, VGAC/Hair Kajiya-Kay shader on the Unity built-in pipeline"},
                       "options": {"auto": "Automatic (PC and Showcase on, Phone off)", "on": "On", "off": "Off"}},
     "head_triangles": {"simple": False, "help": {"meaning": "When the model is shrunk to your platform's triangle budget, the head keeps about twice the triangles an even shrink would leave it, so the face and hair stay round; the body gives them up and the total stays inside the budget.",
-                                                 "why": "Players look at the head first. Characters in the Low-poly and Retro 64 looks never get it.",
+                                                 "why": "Players look at the head first. Characters in the Low-poly and Retro 64 looks never get it. Left alone, it is off when The face matters is off.",
                                                  "technical": "Weighted decimation: the 3D step builds 2.5 times the target; Blender's Decimate (collapse) with an inverted vertex group on the top 13 percent of the height, then one rebake"}},
     "hand_triangles": {"simple": False, "help": {"meaning": "The head's weighted decimation, for the hands: they keep about three times the triangles an even shrink would leave them, so separate fingers survive the shrink.",
                                                  "why": "Fingers are thin, and an even shrink melts them back into mittens. Works only while Weighted decimation (more triangles on the head) is on; the total stays inside the budget.",
@@ -623,8 +623,8 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     },
     "size_m": {
         "severity": "warn",
-        "ok": "The model is {value:m} m {axis_word}, as intended.",
-        "fail": "The model is {value:m} m {axis_word}; it should be {limit:m} m.",
+        "ok": lambda c: "The model is {value:m} m {axis_word}, as intended." + _size_was(c),
+        "fail": lambda c: "The model is {value:m} m {axis_word}; it should be {limit:m} m." + _size_was(c),
         "fix": _size_fix,
         "fix_label": "Set the size",
     },
@@ -1233,7 +1233,8 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     "detail_size": {
         "severity": "warn",
         "ok": "The subject is {value:n} pixels {measure}, the size the later steps are made for.",
-        "fail": "The subject is {value:n} pixels {measure}. The pictures that make good models here are about 1 megapixel with the subject at least {limit:n} pixels {measure}; smaller, the face and small parts come out soft. Upscaling it to about {target:n} pixels adds the detail back.",
+        "fail": "The subject is {value:n} pixels {measure}. The pictures that make good models here are about 1 megapixel with the subject at least {limit:n} pixels {measure}; smaller, {soft} come out soft. Upscaling it to about {target:n} pixels adds the detail back.",
+        "vars": lambda c: {"soft": (c.get("vars") or {}).get("soft") or "the face and small parts"},
         "fix": lambda c: {"stage": "concept", "op": "upscale", "params": {}},
         "fix_label": "Upscale it",
     },
@@ -1660,6 +1661,18 @@ class _CheckFormatter(string.Formatter):
 
 
 _FORMATTER = _CheckFormatter()
+
+
+SIZE_READ_FROM = {"description": "read from your description", "object": "read from the object named in your description",
+                  "category": "the usual size for this kind of asset"}
+
+
+def _size_was(c: dict[str, Any]) -> str:
+    """The line on a clean-up whose size is read differently from the one before it."""
+    v = c.get("vars") or {}
+    if v.get("was") is None:
+        return ""
+    return f" The size was {float(v['was']):g} m before, now {{limit:m}} m: {SIZE_READ_FROM.get(v.get('size_from'), 'worked out again')}."
 
 
 def format_check_text(template: str, values: dict[str, Any]) -> str:

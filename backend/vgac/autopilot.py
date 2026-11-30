@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import check_tiers, meshgeom, pipeline
+from . import check_tiers, meshgeom, pipeline, redo
 from .db import SET_ASIDE_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -196,7 +196,7 @@ def redraw_pause_reason(v: Version, stop_on: str) -> str | None:
     after step 2 for the person to look at it (UI-47). "Never stop for checks" skips this; so does a step 2 without a redraw."""
     if stop_on == "never" or v.stage != "turnaround":
         return None
-    if (v.params or {}).get("pose_ready") and (v.files or {}).get("pose_ready_picture"):
+    if redo.used(v).get("pose_ready") and (v.files or {}).get("pose_ready_picture"):
         return REDRAW_PAUSE_REASON
     return None
 
@@ -386,10 +386,10 @@ async def _run(aid: str) -> None:
                     frm, own = redo_from(a, frm)
                     if own is not None and not own.selected:
                         pipeline.select(db, own)
-                    redo = STAGE_ORDER[STAGE_ORDER.index(frm):]
+                    made_again = STAGE_ORDER[STAGE_ORDER.index(frm):]
                     changed: list[Version] = []
                     for v in a.versions:
-                        if v.stage not in redo:
+                        if v.stage not in made_again:
                             continue
                         if v.selected or v.status == "done" or is_stopped(v):
                             v.selected = False
@@ -402,7 +402,7 @@ async def _run(aid: str) -> None:
                     for v in changed:
                         bus.publish_threadsafe({"type": "version", "version": version_to_dict(v)})
                     _set(aid, pending_from=None, stage=frm, version_id=None, job_id=None,
-                         stages_done=[s for s in state.get("stages_done", []) if s not in redo])
+                         stages_done=[s for s in state.get("stages_done", []) if s not in made_again])
                     continue
                 # A requested fix: re-run its stage with the params (adjust of the kept version when one exists),
                 # unkeep everything after it, then let the normal loop pick the result up.
@@ -435,13 +435,13 @@ async def _run(aid: str) -> None:
                     replaced = base if fix.get("op") == "refine" else (kept if kept is not None and kept.status == "done" else None)
                     fallback = kept.id if kept is not None and kept.status == "done" else None
                     if fix.get("op") == "refine" and base is not None:
-                        inherited = {k: val for k, val in reference.inherited_params(fstage, base.params).items() if k != "reference_experimental"}
+                        inherited = {k: val for k, val in redo.carried(db, base, "tune")[0].items() if k != "reference_experimental"}
                         v = pipeline.new_version(db, a, fstage, base, {**inherited, **(fix.get("params") or {})})
                         job = pipeline.submit(db, a, v, "refine", {"instruction": fix["instruction"], "view": None, "mask_png": None,
                                                                     "params": fix.get("params") or {}})
                         pairs = [{"job": job_to_dict(job), "version": version_to_dict(v)}]
                     elif kept is not None and kept.status == "done":
-                        v = pipeline.new_version(db, a, fstage, kept, {**reference.inherited_params(fstage, kept.params), **(fix.get("params") or {})})
+                        v = pipeline.new_version(db, a, fstage, kept, {**redo.carried(db, kept, "tune")[0], **(fix.get("params") or {})})
                         job = pipeline.submit(db, a, v, "adjust", {"params": fix.get("params") or {}})
                         pairs = [{"job": job_to_dict(job), "version": version_to_dict(v)}]
                     else:

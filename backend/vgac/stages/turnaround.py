@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import bodymarks, buildpose, hair_sides, hairlib, library, quality, reference, side_agree, steptime
+from .. import bodymarks, buildpose, hair_sides, hairlib, library, quality, redo, reference, side_agree, steptime
 from ..db import Version
 from ..graphs.qwen_edit import (BACK_HAIR_SENTENCE, BACK_SIDES_SENTENCE, CAMERA_TURNS, CUT_NODE, SHEET_INPUT, SHEET_ORDER, angle_cutout_graph, angle_graph, camera_graph,
                                 edit_graph, sheet_graph, view_prompt)
@@ -563,9 +563,9 @@ def _pose_parent_files(sc: StageContext, neutral_mouth: bool) -> dict[str, Path]
     """The parent turnaround's pose-ready files, when it made them with the same mouth setting (a redraw of one view,
     an upload or an adjust keeps the picture the other views were drawn from)."""
     parent = sc.parent
-    if parent is None or parent.stage != "turnaround" or not (parent.params or {}).get("pose_ready"):
+    if parent is None or parent.stage != "turnaround" or not redo.used(parent).get("pose_ready"):
         return None
-    if bool((parent.params or {}).get("neutral_mouth")) != neutral_mouth:
+    if bool(redo.used(parent).get("neutral_mouth")) != neutral_mouth:
         return None
     out = {k: library.version_file(parent, k, sc.settings) for k in POSE_KEYS}
     return {k: Path(p) for k, p in out.items() if p is not None and Path(p).is_file()} if all(out.values()) else None
@@ -1330,7 +1330,7 @@ def body_marks(sc: StageContext, redrawn: list[str]) -> None:
 def _note_second_quarter(sc: StageContext, results: dict[str, dict[str, Any]]) -> None:
     """Once the step's views are all in: the second_quarter warning when the second three-quarter view is missing, and
     a parent's warning taken away when it is there now."""
-    missing = second_quarter_check(_category(sc), sc.version.params or {}, results)
+    missing = second_quarter_check(_category(sc), redo.used(sc.version), results)
     if missing is not None:
         set_step_checks(sc, [missing])
     elif any(c.get("name") == "second_quarter" for c in ((sc.version.metrics or {}).get("checks") or [])):
@@ -1384,10 +1384,10 @@ async def upload(sc: StageContext, params: dict[str, Any], view: str | None = No
             if p is not None:
                 sc.register(key, sc.copy_in(p, p.name))
         keep[v] = info
-    views = list(parent.params.get("views") or DEFAULT_VIEWS)
+    views = list(redo.used(parent).get("views") or DEFAULT_VIEWS)
     if view not in views:
         views.append(view)
-    merged = {**inherit(parent.params, params), "views": views, "supplied_of": parent.id,
+    merged = {**inherit(redo.for_run(sc, {}), params), "views": views, "supplied_of": parent.id,
               "supplied_views": sorted({*(parent.params.get("supplied_views") or []), view})}
     sc.set_params(**merged)
     sc.set_metrics(views=keep)
@@ -1402,7 +1402,7 @@ async def upload(sc: StageContext, params: dict[str, Any], view: str | None = No
 def turnaround_views(v: Any) -> list[str]:
     """Every view a turnaround version has: the ones its settings list plus any it holds a result for. (A redraw made
     before 2026-11-06 left only the redrawn view in the settings, so the results are read too.)"""
-    listed = list((v.params or {}).get("views") or DEFAULT_VIEWS)
+    listed = list(redo.used(v).get("views") or DEFAULT_VIEWS)
     extra = [x for x in ((v.metrics or {}).get("views") or {}) if x not in listed]
     if not extra:
         return listed
@@ -1438,7 +1438,7 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
         keep[v] = info
     # A view the person supplied and now has redrawn is no longer their own picture.
     still_supplied = [v for v in (parent.params.get("supplied_views") or []) if v not in targets]
-    merged = {**inherit(parent.params, params), "seed": params.get("seed"), "instruction": instruction, "refine_of": parent.id,
+    merged = {**inherit(redo.for_run(sc, {}), params), "seed": params.get("seed"), "instruction": instruction, "refine_of": parent.id,
               "refined_view": targets[0], "refined_views": targets, "views": all_views, "supplied_views": still_supplied}
     sc.set_params(**merged)
     sc.set_metrics(views=keep)
@@ -1554,7 +1554,7 @@ async def _add_views(sc: StageContext, parent: Version | None, source: Version |
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    merged = inherit(parent.params if parent else {}, params)
+    merged = inherit(redo.for_run(sc, {}), params)
     if not params.get("bald_only"):
         merged.pop("bald_only", None)  # the marker belongs to the adjust that asked for it
     for key in ("refined_view", "refined_views"):
@@ -1803,7 +1803,7 @@ async def _run_bald(sc: StageContext, source: Version | None, params: dict[str, 
     if sc.file("pose_ready_picture") is not None and sc.file("pose_ready_cutout") is not None:
         # The bald picture is edited from the pose-ready one, and its unchanged-share is measured against that picture.
         src, orig_cut = Path(sc.file("pose_ready_picture")), Path(sc.file("pose_ready_cutout"))
-    seed = sc.params.get("bald_seed")
+    seed = redo.used(sc.version).get("bald_seed")
     seed = int(seed) if seed not in (None, "") else _start_bald(sc, params)
     with Image.open(src) as im:
         size = im.size

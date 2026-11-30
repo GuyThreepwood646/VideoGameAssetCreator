@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from . import hairpic, safepath
+from . import hairpic, redo, safepath
 from .db import Asset, Version, get_session
 
 SOURCES = ("model", "library")
@@ -178,7 +178,7 @@ def lineage_source(sc: Any) -> str | None:
     v = sc.version if getattr(sc.version, "stage", None) == "mesh" else sc.stage_version("mesh")
     if v is None:
         return None
-    s = (v.params or {}).get("hair_source")
+    s = redo.used(v).get("hair_source")
     return s if s in SOURCES else None
 
 
@@ -406,7 +406,7 @@ def panel(db: Session, a: Asset) -> dict[str, Any]:
         family, words = None, []
     mesh_v = _selected(db, a.id, "mesh")
     prep_v = _selected(db, a.id, "prep")
-    hl = ((mesh_v.metrics or {}).get("hair_library") or {}) if mesh_v is not None and (mesh_v.params or {}).get("hair_source") == LIBRARY else {}
+    hl = ((mesh_v.metrics or {}).get("hair_library") or {}) if mesh_v is not None and redo.used(mesh_v).get("hair_source") == LIBRARY else {}
     cands = []
     for i, c in enumerate(hl.get("candidates") or [], start=1):
         cands.append({"style": c.get("style"), "name": c.get("name"), "score": c.get("score"), "fit_words": fit_words(c.get("score")),
@@ -456,7 +456,7 @@ def body_limit_source(a: Asset, mesh_v: Version | None) -> int | None:
 
         platform = a.platform_target
         rec = reference.recipe(a.style_preset, a.category, platform, strict=False)
-        return prep_triangle_limit(rec, (mesh_v.params if mesh_v is not None else None) or {}, reference.budget(a.category, platform))["limit"]
+        return prep_triangle_limit(rec, redo.used(mesh_v), reference.budget(a.category, platform))["limit"]
     except Exception:  # noqa: BLE001
         return None
 
@@ -464,9 +464,9 @@ def body_limit_source(a: Asset, mesh_v: Version | None) -> int | None:
 def kept_allowance(a: Asset, mesh_v: Version | None, prep_v: Version | None, pick: str | None) -> int | None:
     """The triangles kept for the hair on the kept body: the kept library Clean up's hair_allowance, else what Clean up
     would work out from the kept bald 3D model's candidates (and the pick); None when unknown."""
-    if prep_v is not None and (prep_v.params or {}).get("hair_source") == LIBRARY and (prep_v.params or {}).get("hair_allowance") is not None:
-        return int(prep_v.params["hair_allowance"])
-    if mesh_v is None or (mesh_v.params or {}).get("hair_source") != LIBRARY:
+    if prep_v is not None and redo.used(prep_v).get("hair_source") == LIBRARY and redo.used(prep_v).get("hair_allowance") is not None:
+        return int(redo.used(prep_v)["hair_allowance"])
+    if mesh_v is None or redo.used(mesh_v).get("hair_source") != LIBRARY:
         return None
     mm = mesh_v.metrics or {}
     if not ((mm.get("hair_library") or {}).get("candidates")) and not pick:
@@ -530,7 +530,7 @@ def rebuild_need(db: Session, a: Asset) -> dict[str, Any] | None:
     mesh_v = _selected(db, a.id, "mesh")
     if mesh_v is None:
         return None
-    built = (mesh_v.params or {}).get("hair_source") or MODEL
+    built = redo.used(mesh_v).get("hair_source") or MODEL
     if src == LIBRARY and available(a) is None:
         if bald_state(db, a) != "ready":
             return None
@@ -556,7 +556,7 @@ def queue_bald_only(db: Session, a: Asset) -> list[dict[str, Any]]:
     if kept is None or kept.status != "done" or has_bald(kept):
         return []
     extra = {"bald_only": True, "bald_views": True, "bald_seed": None}
-    v = pipeline.new_version(db, a, "turnaround", kept, {**(kept.params or {}), **extra})
+    v = pipeline.new_version(db, a, "turnaround", kept, {**redo.carried(db, kept, "tune")[0], **extra})
     job = pipeline.submit(db, a, v, "adjust", {"params": extra})
     pipeline.select(db, v)
     return [{"job": job_to_dict(job), "version": version_to_dict(v)}]
@@ -597,7 +597,7 @@ async def pick_hair(aid: str, body: HairPick, db: Session = Depends(get_session)
     if body.rebuild:
         prep_v = _selected(db, a.id, "prep")
         hl = ((prep_v.metrics or {}).get("hair_library") or {}) if prep_v is not None else {}
-        if prep_v is not None and (prep_v.params or {}).get("hair_source") == LIBRARY and hl.get("style") != body.style:
+        if prep_v is not None and redo.used(prep_v).get("hair_source") == LIBRARY and hl.get("style") != body.style:
             started = rebuild_with_style(db, a, prep_v, body.style)
     db.refresh(a)
     return {"panel": panel(db, a), "autopilot": started}
@@ -606,7 +606,7 @@ async def pick_hair(aid: str, body: HairPick, db: Session = Depends(get_session)
 def rebuild_refusal(kept: Version | None, style_id: str) -> str | None:
     """The plain reason a pick-and-rebuild may not run on `kept`, or None. A painted or separated clean-up is never
     rebuilt from the 3D model (paintsave.refusal), so the pick is refused before anything is chosen."""
-    if kept is None or (kept.params or {}).get("hair_source") != LIBRARY:
+    if kept is None or redo.used(kept).get("hair_source") != LIBRARY:
         return None
     if ((kept.metrics or {}).get("hair_library") or {}).get("style") == style_id:
         return None
@@ -634,7 +634,7 @@ def rebuild_with_style(db: Session, a: Asset, kept: Version, style_id: str) -> d
                 v.status = "rejected"  # built on the old style: rebuilt from the new Clean up
     db.commit()
     extra = {"hair_style": style_id}
-    v = pipeline.new_version(db, a, "prep", kept, {**(kept.params or {}), **extra})
+    v = pipeline.new_version(db, a, "prep", kept, {**redo.carried(db, kept, "tune")[0], **extra})
     pipeline.submit(db, a, v, "adjust", {"params": extra})
     pipeline.select(db, v)
     return autopilot.start(a.id)

@@ -135,6 +135,9 @@ Housekeeping (2026-11-04, UX review items L and M)
 
 Behaviour notes (2026-11-04 audit)
 - Version.job_id is set for every run, refine and adjust (it was always null before).
+- Version `params` holds only what the person set (and records of the request such as `source`, `instruction`); `resolved` holds what the step worked out or used (null on a version made before the two were kept apart). What a version ran with is `{...params, ...resolved}`.
+- POST /api/assets/{aid}/stages/{stage}/run also takes `again_of` (a version id of the same step of the asset, 400 otherwise): Try again. The run starts from what the person set on that version, under `params`; seeds are drawn anew and everything else is worked out again.
+- Version `metrics.size_change` `{was, now, source}` on a clean-up that reads a size (none was set) differing from the one before it; the `size_m` check sentence says so.
 - A cancelled or rejected queued or running version ends as status "rejected" (never "error"), and a reject taken while the job runs stands when the job finishes.
 - A server stop while a job runs puts the job back to "queued" ("re-queued after restart"); autopilots in state "running" resume at startup.
 - GET /api/declared-parts/moving?category=&name=... -> {moving: bool}: whether any named part is a moving one for the category (declared_parts.kind_from_name). The setup form ticks Make it move for it; nothing is saved. 400 for an unknown category.

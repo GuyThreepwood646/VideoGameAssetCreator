@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import select as sql_select
 from sqlalchemy.orm import Session
 
-from . import firstrun, guidance, lora_defaults, reference
+from . import firstrun, guidance, lora_defaults, redo, reference
 from .db import Asset, Job, Version, job_to_dict, version_to_dict
 from . import jobs
 from .jobs import JobQueue, active_queue, job_kind
@@ -81,15 +81,16 @@ def select(db: Session, v: Version) -> None:
     db.commit()
 
 
-def new_version(db: Session, asset: Asset, stage: str, parent: Version | None, params: dict[str, Any]) -> Version:
-    """A queued version with the stage defaults under `params`. The first version of a stage is kept automatically so
-    the next stage has a parent."""
-    merged = {k: v for k, v in reference.stage_defaults(stage).items() if v is not None}
-    merged.update(params or {})
+def new_version(db: Session, asset: Asset, stage: str, parent: Version | None, params: dict[str, Any],
+                resolved: dict[str, Any] | None = {}) -> Version:  # noqa: B006  (never changed here)
+    """A queued version whose `params` are what was chosen and asked for; the step records what it works out in
+    `resolved` (redo.py). `resolved` is passed for a copy of another version, and is None for a copy of one made before
+    `resolved` existed. The first version of a stage is kept automatically so the next stage has a parent."""
     # Your LoRAs that start on for this kind of asset (lora_defaults.py), in every LoRA setting the version does not have.
-    merged = lora_defaults.fill(stage, asset.category, merged)
+    merged = lora_defaults.fill(stage, asset.category, dict(params or {}))
     v = Version(asset_id=asset.id, stage=stage, parent_version_id=parent.id if parent else None, status="queued")
     v.params = merged
+    v.resolved = None if resolved is None else dict(resolved)
     db.add(v)
     db.commit()
     db.refresh(v)
@@ -191,9 +192,7 @@ def run_stage(db: Session, a: Asset, stage: str, count: int = 1, params: dict[st
     fresh = bool(params) and bool(params.get(FRESH_ATTEMPT))
     if params:
         params = {k: v for k, v in params.items() if k != FRESH_ATTEMPT}
-    base_params = validate_params(stage, params, a.category)
-    if stage == "concept" and not base_params.get("model") and getattr(a, "concept_model", None):
-        base_params["model"] = a.concept_model
+    base_params = redo.mark_own(stage, validate_params(stage, params, a.category))
     versions, jobs = [], []
     for i in range(count):
         p = dict(base_params)

@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
 from . import report as bug_report_mod
-from . import __version__, autopilot, cardmem, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, reference, reshape, shape, safepath
+from . import __version__, autopilot, cardmem, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -313,6 +313,8 @@ class AssetPatch(BaseModel):
 
 class RunIn(BaseModel):
     parent_version_id: str | None = None
+    # Try again: start from the settings the person chose on this version of the same step (redo.py), under `params`.
+    again_of: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     count: int = Field(default=1, ge=1, le=4)
 
@@ -983,7 +985,8 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     db.refresh(a)
     # Copy the base concept (files included) as a done, selected concept version of the variant.
     copy = Version(asset_id=a.id, stage="concept", parent_version_id=None, status="done", selected=True)
-    copy.params = {**src.params, "copied_from_version": src.id, "copied_from_asset": base.id}
+    params, copy.resolved = redo.carried(db, src, "copy")
+    copy.params = {**params, "copied_from_version": src.id, "copied_from_asset": base.id}
     copy.metrics = dict(src.metrics)
     db.add(copy)
     db.commit()
@@ -1001,7 +1004,7 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     db.commit()
     # Refine with the change so the identity holds.
     vparams = _params("concept", body.params, a.category)
-    v = pipeline.new_version(db, a, "concept", copy, {**copy.params, **vparams})
+    v = pipeline.new_version(db, a, "concept", copy, {**redo.carried(db, copy, "tune")[0], **redo.mark_own("concept", vparams)})
     job = pipeline.submit(db, a, v, "refine", {"instruction": change, "view": None, "mask_png": None, "params": vparams})
     return {"asset": asset_to_dict(a), "job": job_to_dict(job), "version": version_to_dict(v)}
 
@@ -1078,6 +1081,11 @@ def delete_asset(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]
 def run_stage(aid: str, stage: str, body: RunIn, db: Session = Depends(get_session)) -> Any:
     a = _asset(db, aid)
     params = dict(body.params)
+    if body.again_of:
+        old = _version(db, body.again_of)
+        if old.asset_id != a.id or old.stage != stage:
+            raise HTTPException(400, "Try again repeats a version of this step of this asset")
+        params = {**redo.carried(db, old, "again")[0], **params}
     # Your own side and back views (turnaround params provided_views {view: picture}): checked here, written before the job.
     prepare = own_images.provided_views_prepare(db, a, params) if stage == "turnaround" else None
     pairs = pipeline.run_stage(db, a, stage, count=body.count, params=params, parent_version_id=body.parent_version_id, prepare=prepare)
@@ -1270,13 +1278,14 @@ def refine_version(vid: str, body: RefineIn, db: Session = Depends(get_session))
     elif parent.stage == "concept":
         # Nothing chosen for this refine: your LoRAs that start on for refines of this kind of asset (lora_defaults.py).
         rparams = lora_defaults.fill("concept", a.category, rparams, knobs=["edit_addons"])
-    inherited = {k: val for k, val in reference.inherited_params(parent.stage, parent.params).items()
-                 if k not in ("reference_experimental", "fix_for", "edit_addons", "edit_addons_applied", "edit_addons_by_default")}
+    inherited = {k: val for k, val in redo.carried(db, parent, "tune")[0].items()
+                 if k not in ("reference_experimental", "edit_addons", "edit_addons_applied", "edit_addons_by_default", "edit_addons_own")}
     # The checks this redraw was made to fix (fixes.compose): recorded on the new version only, never inherited.
     fix_for = fixes.check_fix_for(body.fix_for or [])
     if body.fix_for and parent.stage != "concept":
         raise HTTPException(400, "only the first picture is redrawn to fix checks")
-    v = pipeline.new_version(db, a, parent.stage, parent, {**inherited, **rparams, **({"fix_for": fix_for} if fix_for else {})})
+    v = pipeline.new_version(db, a, parent.stage, parent,
+                             {**inherited, **redo.mark_own(parent.stage, rparams), **({"fix_for": fix_for} if fix_for else {})})
     if reference_img is not None:
         own_images.write_reference(db, a, v, reference_img)
     job = pipeline.submit(db, a, v, "refine", {"instruction": body.instruction, "view": body.view, "views": views, "mask_png": body.mask_png,
@@ -1293,9 +1302,16 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
-    v = pipeline.new_version(db, a, parent.stage, parent, {**{k: val for k, val in reference.inherited_params(parent.stage, parent.params).items() if k != "fix_for"}, **aparams})
+    v = pipeline.new_version(db, a, parent.stage, parent, {**redo.carried(db, parent, "tune")[0], **redo.mark_own(parent.stage, aparams)})
     job = pipeline.submit(db, a, v, "adjust", {"params": aparams})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
+
+
+def _copy_of(db: Session, a: Asset, source: Version) -> Version:
+    """A new clean-up version that works on `source` as it is: its settings and what was worked out, unchanged."""
+    params, resolved = redo.carried(db, source, "copy")
+    params.pop("fix_for", None)
+    return pipeline.new_version(db, a, "prep", source, params, resolved=resolved)
 
 
 @app.post("/api/versions/{vid}/paint")
@@ -1316,8 +1332,7 @@ def paint_version(vid: str, body: PaintIn, db: Session = Depends(get_session)) -
                                          glow_b64=body.glow_png, glow_mask_b64=body.glow_mask_png)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    inherited = {k: val for k, val in reference.inherited_params(parent.stage, parent.params).items() if k != "fix_for"}
-    v = pipeline.new_version(db, a, "prep", parent, inherited)
+    v = _copy_of(db, a, parent)
     paintsave.write_inputs(library.version_dir(a, v, get_settings()), inputs)
     job = pipeline.submit(db, a, v, "paint", {})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
@@ -1343,8 +1358,7 @@ def reshape_version(vid: str, body: ReshapeIn, db: Session = Depends(get_session
         reshape.check(glb, request)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
-    inherited = {k: val for k, val in reference.inherited_params(parent.stage, parent.params).items() if k != "fix_for"}
-    v = pipeline.new_version(db, a, "prep", parent, inherited)
+    v = _copy_of(db, a, parent)
     reshape.write_input(library.version_dir(a, v, get_settings()), request)
     job = pipeline.submit(db, a, v, "reshape", {})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
@@ -1375,8 +1389,7 @@ def describe_version(vid: str, body: DescribeIn, db: Session = Depends(get_sessi
             describe.read_mask(mask, im.size)
     except (ValueError, OSError) as e:
         raise HTTPException(400, str(e)) from None
-    inherited = {k: val for k, val in reference.inherited_params(parent.stage, parent.params).items() if k != "fix_for"}
-    v = pipeline.new_version(db, a, "prep", parent, inherited)
+    v = _copy_of(db, a, parent)
     describe.write_inputs(library.version_dir(a, v, get_settings()), mask, instruction, view, body.relief, body.seed)
     job = describe.submit(db, a, v)
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
@@ -1392,8 +1405,7 @@ def smooth_version(vid: str, body: SmoothIn, db: Session = Depends(get_session))
     if parent.stage != "prep" or not paintsave.is_painted(parent):
         raise HTTPException(400, "only a painted clean-up can be smoothed")
     a = _asset(db, parent.asset_id)
-    inherited = {k: val for k, val in reference.inherited_params(parent.stage, parent.params).items() if k != "fix_for"}
-    v = pipeline.new_version(db, a, "prep", parent, inherited)
+    v = _copy_of(db, a, parent)
     job = pipeline.submit(db, a, v, "smooth", {"params": {"strength": body.strength}})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
 
@@ -1428,8 +1440,7 @@ def shape_version(vid: str, body: ShapeIn, db: Session = Depends(get_session)) -
         raise HTTPException(400, str(e)) from None
     if source.status != "done":
         raise HTTPException(409, f"the clean-up is {source.status}, not done")
-    inherited = {k: val for k, val in reference.inherited_params(source.stage, source.params).items() if k != "fix_for"}
-    v = pipeline.new_version(db, a, "prep", source, inherited)
+    v = _copy_of(db, a, source)
     job = pipeline.submit(db, a, v, "shape", {"params": {**params, "rig_version_id": rig.id}})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
 

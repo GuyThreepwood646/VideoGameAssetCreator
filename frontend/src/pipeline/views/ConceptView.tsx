@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { libraryUrl, type Version } from '../../api'
+import { libraryUrl, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { PictureViewer, Zoomable } from '../../components/PictureViewer'
 import { modelLabel } from '../../help'
@@ -39,15 +39,15 @@ export function ConceptView({ version }: { version: Version }) {
               a picture of your 3D model
               <Info term="term.own_model" />
             </>
-          ) : version.params.model ? (
+          ) : settingsOf(version).model ? (
             <>
-              drawn by {modelLabel(String(version.params.model))}
-              <Info term={'model.' + String(version.params.model)} />
+              drawn by {modelLabel(String(settingsOf(version).model))}
+              <Info term={'model.' + String(settingsOf(version).model)} />
             </>
           ) : null}
-          {version.params.source !== 'upload' && version.params.source !== 'from_model' && version.params.seed !== undefined && version.params.seed !== null ? (
+          {version.params.source !== 'upload' && version.params.source !== 'from_model' && settingsOf(version).seed !== undefined && settingsOf(version).seed !== null ? (
             <>
-              , picture number {String(version.params.seed)} <small className="muted">(seed)</small>
+              , picture number {String(settingsOf(version).seed)} <small className="muted">(seed)</small>
               <Info term="term.seed" />
             </>
           ) : null}

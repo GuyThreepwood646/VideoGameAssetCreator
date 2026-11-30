@@ -54,7 +54,7 @@ from typing import Any, Awaitable, Callable
 import psutil
 from sqlalchemy import func, select
 
-from . import cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs
+from . import cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
 from .comfy import JOB_PROMPTS, ComfyClient, withdraw_job_prompts
 from .config import Settings, get_settings
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Job, Version, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
@@ -246,7 +246,7 @@ def _same_input(a: Any, b: Any) -> bool:
     if a.parent_version_id is not None:
         return True
     strip = lambda p: {k: x for k, x in (p or {}).items() if k not in _SEED_KEYS}  # noqa: E731
-    return strip(a.params) == strip(b.params)
+    return strip(redo.used(a)) == strip(redo.used(b))
 
 
 def seed_pin(db: Any, v: Any, settings: Settings | None = None) -> str | None:
@@ -254,17 +254,17 @@ def seed_pin(db: Any, v: Any, settings: Settings | None = None) -> str | None:
     The version being repeated is `v`'s parent when that is a finished version of the same step with the same seed
     (redo, adjust and refine of it); otherwise, with no such parent, the latest finished version of the same asset and
     step with the same seed and the same input (same parent version; no parent: same settings). None for a new seed, a version never made on one known card, or a step with no seed."""
-    seed = (v.params or {}).get("seed")
+    seed = redo.used(v).get("seed")
     if seed is None:
         return None
     parent = db.get(Version, v.parent_version_id) if getattr(v, "parent_version_id", None) else None
     if parent is not None and parent.stage == v.stage:
-        source = parent if parent.status == "done" and (parent.params or {}).get("seed") == seed else None
+        source = parent if parent.status == "done" and redo.used(parent).get("seed") == seed else None
     else:
         rows = db.scalars(select(Version).where(Version.asset_id == v.asset_id, Version.stage == v.stage,
                                                 Version.id != v.id, Version.status == "done")
                           .order_by(Version.created_at.desc())).all()
-        source = next((r for r in rows if (r.params or {}).get("seed") == seed and _same_input(r, v)), None)
+        source = next((r for r in rows if redo.used(r).get("seed") == seed and _same_input(r, v)), None)
     return version_card(db, source, settings) if source is not None else None
 
 
@@ -1604,7 +1604,7 @@ class JobQueue:
                         payload.update({"card_pin": pin} if instance == pin else {"seed_card_note": guidance.SEED_OTHER_CARD})
                     job.payload = payload
                     for key in RESUME_SEEDS:
-                        seed = (v.params or {}).get(key)
+                        seed = redo.used(v).get(key)
                         if seed is not None and isinstance(payload.get("params"), dict) and payload["params"].get(key) is None:
                             payload["params"] = {**payload["params"], key: seed}
                             job.payload = payload

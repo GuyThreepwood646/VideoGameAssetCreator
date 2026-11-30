@@ -19,6 +19,7 @@ Python 3.13 package `vgac` under `backend/`, FastAPI on port 8765, SQLite in `li
 | `instances.py` | Starts a ComfyUI instance on demand from its `engine` settings (`engine_command`; else a `start_script`), finds it by card, and stops only what the backend started. |
 | `prefs.py` | `library/prefs.json`: cards turned off, allowed kinds, default card, share when busy, free memory after a job, idle stop. |
 | `pipeline.py` | Rules shared by the API and the autopilot: which version is kept, making a version, submitting its job, starting a stage run with the right parent. |
+| `redo.py` | What a version carries into the next one: the person's choices (`Version.params`) apart from what a step worked out (`Version.resolved`); the rules for versions made before the two were kept apart. |
 | `autopilot.py` | Runs the steps in order, keeps results that pass, pauses on a failed check. |
 | `events.py` | `EventBus` behind `WS /api/ws/events`: `job` on every job change, `version` when a version changes, `gpus` when a card's state changes, `autopilot` when a run's state changes. |
 | `stages/base.py` | `StageContext`: asset, project, category, style, budget, version folder, progress, `comfy()`, `cutout()`, `blender()`, `unity()`, lineage lookups (`lineage_file`, `stage_version`), `use_model()` for the licence list. |

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useBlocker } from 'react-router'
-import { api, creditText, libraryUrl, type Asset, type LibraryHairMetrics, type ShapeLog, type Version } from '../../api'
+import { api, creditText, libraryUrl, type Asset, type LibraryHairMetrics, type ShapeLog, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { aboutSize, gridReadout, measuredSize, sizeAxisOf } from '../../help'
 import { versionLook } from '../../recipe'
@@ -52,7 +52,7 @@ export function MeshView({ version, category, asset, hairFocus, onFix, onChanged
   const libHair = version.stage === 'prep' ? ((version.metrics?.hair_library ?? null) as LibraryHairMetrics | null) : null
   const libHairOn = !!libHair?.attached
   const hairFit = version.stage === 'prep' ? libraryUrl(version.files.hair_fit_sheet) : null
-  const showPicker = version.stage === 'mesh' && !!asset && (version.params?.hair_source === 'library' || !!version.metrics?.hair_library)
+  const showPicker = version.stage === 'mesh' && !!asset && (settingsOf(version).hair_source === 'library' || !!version.metrics?.hair_library)
   // Prep sets the size (3.2): "About 1.8 m tall", measured on the category's axis.
   const size = version.stage === 'prep' && category ? measuredSize(version.metrics, category) : null
   // Scenery on a grid: "On the grid: 3 x 1 squares, 3 m tall".
@@ -283,7 +283,7 @@ export function MeshView({ version, category, asset, hairFocus, onFix, onChanged
             {tris !== null ? `Your model: ${tris.toLocaleString('en-US')} triangles` : 'triangle count unknown'}
             {libHairOn && tris !== null && typeof libHair?.triangles === 'number' ? ` in the body and ${libHair.triangles.toLocaleString('en-US')} in the hair` : ''}
             {typeof texPx === 'number' ? `, ${texPx} px texture` : ''}
-            {version.stage === 'mesh' && version.params?.head_room ? ' (over the budget on purpose: the clean-up step brings it back down and gives the head a bigger share of the triangles)' : ''}
+            {version.stage === 'mesh' && settingsOf(version).head_room ? ' (over the budget on purpose: the clean-up step brings it back down and gives the head a bigger share of the triangles)' : ''}
           </div>
         </div>
         {greyViews && (

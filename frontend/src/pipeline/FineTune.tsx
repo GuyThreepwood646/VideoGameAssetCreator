@@ -1,7 +1,7 @@
 // Fine-tune (the Adjust form) with a simple layer and an Advanced disclosure.
 // Applying it posts /api/versions/{vid}/adjust: a new version with these settings.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { libraryUrl, selectedVersion, type AddonChoice, type AdjustParam, type Asset, type StageId, type Suggestion, type TurnMethod, type Version } from '../api'
+import { libraryUrl, selectedVersion, type AddonChoice, type AdjustParam, type Asset, type StageId, type Suggestion, type TurnMethod, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, Field } from '../components/ui'
 import { aboutSize, fmtDuration, plainJargon, gridReadout, isSimpleParam, knobShown, measuredSize, modelLabel, MOTION_BY_CATEGORY, MOVES_BY_MOTION, optionLabel, paramPlain, platformPlain, sizeHint, sizeQuestion, totalEstimate } from '../help'
@@ -64,12 +64,12 @@ export function FineTune({
   // fills the same ones in when the version is made, lora_defaults.py).
   const loraStart = (knob: string) => loraDefaults(myAddons?.addons, knob, asset.category)
   const startKey = JSON.stringify(visible.filter((p) => p.type === 'addons' || isEditKnob(p.type)).map((p) => loraStart(p.name)))
-  const resetKey = `${target.id}|${JSON.stringify(visible)}|${JSON.stringify(target.params ?? {})}|${startKey}`
+  const resetKey = `${target.id}|${JSON.stringify(visible)}|${JSON.stringify(settingsOf(target))}|${startKey}`
   const initial = useMemo(() => {
     const out: Record<string, unknown> = {}
     for (const p of visible) {
       // size_m was height_m in older versions (3.2): read the old name as an alias.
-      const current = target.params?.[p.name] ?? (p.name === 'size_m' ? target.params?.height_m : undefined)
+      const current = settingsOf(target)[p.name] ?? (p.name === 'size_m' ? settingsOf(target).height_m : undefined)
       // A per-category default (by_category, 3.2) wins over the knob's single default.
       const catDefault = p.by_category?.[asset.category]?.default
       out[p.name] = current !== undefined ? current : catDefault !== undefined ? catDefault : p.default !== undefined ? p.default : defaultFor(p)
@@ -80,7 +80,7 @@ export function FineTune({
       const p = visible.find((x) => x.name === name)
       if (!p) continue
       const cur = out[name]
-      if (cur === null || cur === undefined || (Array.isArray(cur) && cur.length === 0 && target.params?.[name] == null)) out[name] = shownOptions(p, out.motion).map(String)
+      if (cur === null || cur === undefined || (Array.isArray(cur) && cur.length === 0 && settingsOf(target)[name] == null)) out[name] = shownOptions(p, out.motion).map(String)
       else if (Array.isArray(cur)) out[name] = [...new Set(cur.map((c) => (c === 'turn_left' || c === 'turn_right' ? 'turn' : String(c))))]
     }
     // Add-ons: only the choices this version made ({id: off | subtle | normal | strong}); the rest follow the recipe.
@@ -121,7 +121,7 @@ export function FineTune({
   // Add-ons (concept) follow the recipe for this asset's look; the turnaround lists its own helpers read-only.
   const recipe = useRecipe(asset.style_preset, asset.category, asset.platform_target, stage === 'concept' || stage === 'turnaround')
   const addonsParam = visible.find((p) => p.type === 'addons')
-  const painter = String(values.model ?? target.params?.model ?? suggestion?.model ?? recipe?.concept.model ?? '')
+  const painter = String(values.model ?? settingsOf(target).model ?? suggestion?.model ?? recipe?.concept.model ?? '')
   // The tested add-ons from the schema plus your own from the live list (GET /api/my-addons).
   const editParams = visible.filter((p) => isEditKnob(p.type))
   // Your LoRAs for the picture-edit uses (picture_loras.py): one choice per use, never shared between uses.
@@ -145,7 +145,7 @@ export function FineTune({
   }
   const turnaroundAddons = stage === 'turnaround' ? (recipe?.addon_entries ?? []).filter((e) => e.stage === 'turnaround') : []
   // How the views are turned (turn_method): the LoRA list and the angle strength follow the choice on screen.
-  const turnMethod = (String(values.turn_method ?? target.params?.turn_method ?? 'standard') || 'standard') as TurnMethod
+  const turnMethod = (String(values.turn_method ?? settingsOf(target).turn_method ?? 'standard') || 'standard') as TurnMethod
 
   // WP-76: a rig whose hands are one lump (no finger bones) relaxes only the wrist; the rig step records the finger count per hand.
   const handFingers = target.metrics?.hand_fingers
@@ -387,7 +387,7 @@ export function FineTune({
       const meshGlb = libraryUrl(selectedVersion(asset, 'mesh')?.files.glb)
       const m = target.metrics ?? {}
       // "chosen" marks the turn prep applied, only when this version asked for Automatic.
-      const wasAuto = target.params?.face_yaw === undefined || target.params?.face_yaw === 'auto'
+      const wasAuto = settingsOf(target).face_yaw === undefined || settingsOf(target).face_yaw === 'auto'
       const applied = wasAuto ? (typeof m.face_yaw_applied === 'number' ? m.face_yaw_applied : undefined) : undefined
       return (
         <FrontPicker
@@ -588,7 +588,7 @@ const AUTO_BOOLEANS: Record<string, { label: string; now?: (v: Version) => strin
   },
   remesh: {
     label: 'Automatic (on, except for scenery)',
-    now: (v) => (v.stage !== 'mesh' || typeof v.params?.remesh !== 'boolean' ? null : v.params.remesh ? 'This version: the surface was rebuilt as one closed shell.' : 'This version: the surface was left as built.'),
+    now: (v) => (v.stage !== 'mesh' || typeof settingsOf(v).remesh !== 'boolean' ? null : settingsOf(v).remesh ? 'This version: the surface was rebuilt as one closed shell.' : 'This version: the surface was left as built.'),
   },
 }
 
@@ -599,10 +599,10 @@ function poseReadyUpstream(asset: Asset, target: Version): boolean {
   for (const list of Object.values(asset.stages ?? {})) for (const v of list ?? []) all.set(v.id, v)
   let v: Version | undefined = target
   for (let guard = 0; v && guard < 100; guard++) {
-    if (v.stage === 'turnaround') return v.params?.pose_ready === true
+    if (v.stage === 'turnaround') return settingsOf(v).pose_ready === true
     v = v.parent_version_id ? all.get(v.parent_version_id) : undefined
   }
-  return selectedVersion(asset, 'turnaround')?.params?.pose_ready === true
+  return (selectedVersion(asset, 'turnaround')?.resolved ?? selectedVersion(asset, 'turnaround')?.params)?.pose_ready === true
 }
 
 // A stored add-ons value as {id: choice}, keeping only the four known choices.

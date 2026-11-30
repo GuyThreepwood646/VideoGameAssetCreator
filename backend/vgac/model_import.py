@@ -40,7 +40,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from PIL import Image
 from pydantic import BaseModel
 
-from . import library, pipeline, safepath
+from . import library, pipeline, redo, safepath
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, session_factory, version_to_dict
 
@@ -471,7 +471,7 @@ def post_turn_model(vid: str, body: TurnIn) -> dict[str, Any]:
         src_dir = library.version_dir(a, old, settings, create=False) / SOURCE_DIR
         if not src_dir.is_dir():
             raise HTTPException(409, "the model file for this version is missing")
-        params = {k: val for k, val in (old.params or {}).items() if k in ("source", "engine", "file_name", "hair_source")}
+        params = {k: val for k, val in redo.used(old).items() if k in ("source", "engine", "file_name", "hair_source")}
         params["turn"] = ((old.params or {}).get("turn", 0) + turn) % 360
         v = pipeline.new_version(db, a, "mesh", None, params)
         shutil.copytree(src_dir, library.version_dir(a, v, settings) / SOURCE_DIR)

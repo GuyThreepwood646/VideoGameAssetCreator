@@ -14,7 +14,7 @@ from typing import Any, Iterator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import library, reference
+from .. import library, redo, reference
 from ..comfy import ComfyClient, ComfyError, ComfyStalled, time_limit_for
 from ..db import Asset, Project, Version
 from ..graphs.birefnet import cutout_graph
@@ -27,7 +27,7 @@ log = logging.getLogger("vgac.stages")
 
 
 def _lineage_entry(v: Version) -> dict[str, Any]:
-    return {"stage": v.stage, "version_id": v.id, "params": v.params, "files": v.files}
+    return {"stage": v.stage, "version_id": v.id, "params": redo.used(v), "files": v.files}
 
 
 def manifest_provenance(sc: "StageContext") -> dict[str, Any]:
@@ -43,8 +43,8 @@ def manifest_provenance(sc: "StageContext") -> dict[str, Any]:
             models = {k: m for k, m in models.items() if m.get("role") != "moves"}
         for m in v.metrics.get("models") or []:
             models[m.get("id", m.get("name"))] = m
-        if v.params.get("seed") is not None:
-            seeds[v.stage] = v.params.get("seed")
+        if redo.used(v).get("seed") is not None:
+            seeds[v.stage] = redo.used(v).get("seed")
         if v.stage == "turnaround":
             seeds["turnaround_views"] = {k: info.get("seed") for k, info in (v.metrics.get("views") or {}).items()}
     for m in sc.models_used.values():
@@ -116,10 +116,23 @@ class StageContext:
         self.save()
 
     def set_params(self, **values: Any) -> None:
+        """Record what the step used. A setting of the step (or a companion of one) goes to `resolved` and never
+        creates or changes a choice in `params`; anything else is a record of the request (redo.py). A version made
+        before `resolved` existed keeps everything in `params`."""
         p = self.version.params
-        p.update(values)
+        r = getattr(self.version, "resolved", None)
+        worked = redo.worked_names(self.version.stage) if r is not None else set()
+        for key, value in values.items():
+            if key in worked:
+                r[key] = value
+            else:
+                p[key] = value
         self.version.params = p
+        if r is not None:
+            self.version.resolved = r
         self.save()
+
+
 
     def use_model(self, model_id: str) -> None:
         self.models_used[model_id] = reference.model_record(model_id)

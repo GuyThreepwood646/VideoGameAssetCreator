@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { libraryUrl, TURNAROUND_VIEWS, type Check, type Version } from '../../api'
+import { libraryUrl, TURNAROUND_VIEWS, type Check, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { PictureViewer, Zoomable, type PictureItem } from '../../components/PictureViewer'
 import { Disclosure, fmtNum, isCheckList, PlainChecks, TrafficDot } from '../../components/ui'
@@ -82,7 +82,7 @@ function PoseReadyRow({ version, originalFiles, cutout }: { version: Version; or
   const [open, setOpen] = useState<number | null>(null)
   const posed = cutout ? (version.files.pose_ready_cutout ?? version.files.pose_ready_picture) : version.files.pose_ready_picture
   if (!posed) return null
-  const mouth = version.params?.neutral_mouth === true
+  const mouth = settingsOf(version).neutral_mouth === true
   const original = originalFiles ? (cutout ? (originalFiles.cutout ?? originalFiles.image) : originalFiles.image) : null
   const items: PictureItem[] = [
     ...(original ? [{ src: libraryUrl(original)!, label: 'Your step 1 picture' }] : []),
@@ -234,7 +234,7 @@ export function TurnaroundView({ version, onRedraw, words = '', onWords, busy, l
                 )}
               </div>
               {/* A view drawn another way than the version asked for: a sheet side redrawn, or a side the way cannot draw. */}
-              {typeof m?.method === 'string' && m.method !== 'supplied' && m.method !== 'from_model' && m.method !== (version.params?.turn_method ?? 'standard') && (
+              {typeof m?.method === 'string' && m.method !== 'supplied' && m.method !== 'from_model' && m.method !== (settingsOf(version).turn_method ?? 'standard') && (
                 <div className="muted small">{m.method === 'edit' ? 'Changed by editing the earlier picture of this view.' : `Drawn the ${m.method === 'standard' ? 'standard' : m.method === 'sheet' ? 'all-sides-in-one-picture' : 'shadow-free'} way.`}</div>
               )}
               {checks && checks.length > 0 && <PlainChecks checks={checks} compact />}

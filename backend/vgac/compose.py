@@ -30,7 +30,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import library, people, pipeline, uploads
+from . import library, people, pipeline, redo, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
 from .graphs.qwen_edit import COMPOSE_MAX, compose_graph
@@ -185,7 +185,7 @@ async def adjust(sc, params: dict[str, Any]) -> None:
         if src is None:
             raise FileNotFoundError(f"picture {i + 1} to combine is missing")
         sc.register(f"compose_{i + 1}", sc.copy_in(src, f"compose_{i + 1}.png"))
-    merged = {**(parent.params or {}), **(params or {})}
+    merged = {**redo.for_run(sc, {}), **(params or {})}
     merged.pop("prompt", None)
     if "seed" not in (params or {}):
         merged.pop("seed", None)

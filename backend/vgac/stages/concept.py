@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .. import declared_parts, imaging, reference
+from .. import declared_parts, imaging, redo, reference
 from ..graphs.concept import concept_graph, prompt_with_triggers, save_node
 from ..graphs.qwen_edit import edit_graph
 from .picture_loras import edit_loras
@@ -227,7 +227,8 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
 
 
 def resolve_model(sc: StageContext, params: dict[str, Any]) -> str:
-    return params.get("model") or reference.painter(look_lock(sc), sc.style.get("id"), getattr(sc, "platform", None))[0]
+    own = getattr(getattr(sc, "asset", None), "concept_model", None)  # the painter chosen for the asset
+    return params.get("model") or own or reference.painter(look_lock(sc), sc.style.get("id"), getattr(sc, "platform", None))[0]
 
 
 def resolve_concept_addons(sc: StageContext, model: str, params: dict[str, Any], rec: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -361,7 +362,8 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
     try:
         held = getattr(getattr(sc, "asset", None), "held_item", None) or {}
         checks = await asyncio.to_thread(readiness.concept_checks, cutout, sc.category,
-                                         (held.get("label") or "item") if held else None)
+                                         (held.get("label") or "item") if held else None,
+                                         getattr(getattr(sc, "asset", None), "face_matters", None) is not False)
     except (OSError, ValueError) as e:  # an unreadable cutout: no readiness checks, never a failed picture
         sc.set_metrics(readiness_error=str(e)[:200])
         return
@@ -390,10 +392,12 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
 
 
 def _hair_check(sc: StageContext, cutout: Path) -> dict[str, Any] | None:
-    """Hair over the eyes (vgac/hairpic.py), for characters with head hair whose description does not ask for it.
-    Never fails the picture: anything unexpected means no check."""
+    """Hair over the eyes (vgac/hairpic.py), for characters with head hair whose description does not ask for it,
+    and not when the face does not matter. Never fails the picture: anything unexpected means no check."""
     from .. import hairpic
 
+    if getattr(getattr(sc, "asset", None), "face_matters", None) is False:
+        return None
     try:
         params = getattr(getattr(sc, "version", None), "params", None) or {}
         text = (params.get("prompt_override") or "").strip() or (getattr(sc.asset, "prompt", "") or "")
@@ -678,7 +682,7 @@ async def upscale(sc: StageContext, params: dict[str, Any]) -> None:
     photo = sc.asset.style_preset == "realistic_pbr" or parent.params.get("source") in ("upload", "upload_edit")
     plan = upscale_plan(size, float(subject) if subject else None, photo)
     source = "upload_edit" if parent.params.get("source") in ("upload", "upload_edit", None) else parent.params.get("source")
-    sc.set_params(**{**parent.params, "source": source, "upscaled_from": parent.id, "upscale_model": plan["model"],
+    sc.set_params(**{**redo.for_run(sc, {}), "source": source, "upscaled_from": parent.id, "upscale_model": plan["model"],
                      "upscale_factor": plan["factor"], "upload_size": [plan["width"], plan["height"]]})
     sc.use_model("upscale_photo" if photo else "upscale_art")
     name = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_upscale_src.png")
@@ -717,7 +721,7 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     source = "upload_edit" if parent.params.get("source") in ("upload", "upload_edit") else parent.params.get("source")
     if source == "compose":
         source = "compose_edit"  # its folder has no source pictures, so a fine-tune of it paints afresh
-    sc.set_params(**{**reference.inherited_params("concept", parent.params), **params, **refine_own_choices(params), "seed": seed,
+    sc.set_params(**{**redo.for_run(sc, {}), **params, **refine_own_choices(params), "seed": seed,
                      "instruction": instruction, "refine_of": parent.id, "source": source})
     sc.use_model("qwen_edit")
     sc.use_model("qwen_lightning_lora")
@@ -798,11 +802,11 @@ async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
         src = library.version_file(parent, "image", sc.settings)
         if src is None:
             raise FileNotFoundError("the uploaded picture is missing")
-        sc.set_params(**{**reference.inherited_params("concept", parent.params), **params})
+        sc.set_params(**{**redo.for_run(sc, {}), **params})
         sc.register("image", sc.copy_in(src, "image.png"))
         await upload(sc, params)
         return
-    merged = {**reference.inherited_params("concept", parent.params if parent else {}), **params}
+    merged = {**redo.for_run(sc, {}), **params}
     merged.pop("prompt", None)
     merged.pop("addons_applied", None)
     await _generate(sc, merged)

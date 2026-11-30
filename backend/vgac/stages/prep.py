@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import creaturemetal, eyes, face, facing, guidance, hairlib, hairmat, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, reference, skinmetal, srcproject, steptime, texcolour, trifloor
+from .. import creaturemetal, eyes, face, facing, guidance, hairlib, hairmat, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -129,6 +129,19 @@ def resolve_size(category_id: str, params: dict[str, Any], description: str | No
     if not word or (axis != spec["axis"] and word == spec["word"] and source != "description"):
         word = spec["word"] if axis == spec["axis"] else reference.AXIS_WORD_DEFAULT[axis]
     return {"size_m": size, "size_axis": axis, "size_word": word, "size_source": source}
+
+
+def note_size_change(sc: StageContext, size: dict[str, Any]) -> None:
+    """metrics.size_change {was, now, source} when this clean-up reads a size (nobody set one) that differs from the
+    clean-up it repeats: the version it is made from, else the kept one."""
+    if size["size_source"] == "chosen" or sc.asset.category in reference.GRID_CATEGORIES:
+        return
+    before = sc.parent if sc.parent is not None and sc.parent.stage == "prep" else sc.selected_version("prep")
+    if before is None or before.id == sc.version.id:
+        return
+    was = redo.used(before).get("size_m") or redo.used(before).get("height_m")
+    if was and abs(float(was) - size["size_m"]) > 1e-6:
+        sc.set_metrics(size_change={"was": float(was), "now": size["size_m"], "source": size["size_source"]})
 
 
 def resolve_grid(category: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
@@ -216,7 +229,7 @@ def facing_picture(sc: StageContext, dims: Any = None) -> dict[str, Any] | None:
 def paints_full_first(mesh_v: Any, own_maps: dict[str, Path]) -> bool:
     """A Hunyuan3D mesh (engine hy3d) has no texture of its own: it is painted from the pictures at full detail, then
     shrunk to the budget with the paint baked onto the shrunk model (shrink_after_paint). Every other mesh is as before."""
-    return bool(mesh_v is not None and (mesh_v.params or {}).get("engine") == "hy3d" and not own_maps.get("base_color"))
+    return bool(mesh_v is not None and redo.used(mesh_v).get("engine") == "hy3d" and not own_maps.get("base_color"))
 
 
 def placeholder_maps(out_dir: Path, tex: int, keep_normal: bool) -> dict[str, Path]:
@@ -310,6 +323,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if src is None:
         raise FileNotFoundError("This model has no 3D mesh file to clean up. Build the 3D model again, then clean up.")
     size = resolve_size(sc.asset.category, params, sc.asset.prompt)
+    note_size_change(sc, size)
     toes = await asyncio.to_thread(facing.toes_of_file, src, sc.asset.category)
     facing_ = await asyncio.to_thread(resolve_facing, sc.category, params.get("face_yaw", "auto"), mesh_v.metrics if mesh_v else None,
                                       toes, facing_colour(sc), await asyncio.to_thread(facing_picture, sc, (mesh_v.metrics or {}).get("dims") if mesh_v else None))
@@ -323,7 +337,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     surface = resolve_surface(sc.style, params)
     rec = stage_recipe(sc)
     shading = resolve_shading(rec, params)
-    mesh_v_params = mesh_v.params if mesh_v is not None else {}
+    mesh_v_params = redo.used(mesh_v)
     tri_limit = prep_triangle_limit(rec, mesh_v_params, sc.budget)
     hair = hair_plan(sc, params, mesh_v, tri_limit["limit"]) if hairlib.is_library(sc) else None
     if hair is not None:
@@ -333,13 +347,14 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     floor_plan = await triangle_floor_plan(sc, rec, src, mesh_v, tri_limit) if hair is None else None
     if floor_plan is not None:
         tri_limit = {**tri_limit, "limit": floor_plan["limit"], "source": "floor" if floor_plan["state"] in ("raised", "over_max") else tri_limit["source"]}
-    head = headtris.plan(rec, sc.asset.category, params, shading["shading"], mesh_v_params)
+    face_matters = getattr(sc.asset, "face_matters", None) is not False
+    head = headtris.plan(rec, sc.asset.category, params, shading["shading"], mesh_v_params, face_matters)
     sc.set_params(size_m=size["size_m"], size_axis=size["size_axis"], size_word=size["size_word"],
                   face_yaw=face_yaw if face_yaw not in (None, "") else "auto", symmetric=symmetric, pivot=pivot, smooth_angle=smooth,
                   delight=params.get("delight") or "auto", pbr_fix=surface["pbr_fix"], rebake=bool(params.get("rebake") or False),
                   shading=params.get("shading") if params.get("shading") in reference.SHADING_OPTIONS else "auto", **(grid or {}))
     if headtris.applies(rec, sc.asset.category):
-        sc.set_params(**{headtris.PARAM: headtris.on(params), headtris.HAND_PARAM: headtris.hands_on(params)})
+        sc.set_params(**{headtris.PARAM: headtris.head_on(params, face_matters), headtris.HAND_PARAM: headtris.hands_on(params)})
     if hair is not None:
         sc.set_params(hair_source=hairlib.LIBRARY, hair_style=hair["style"], hair_style_source=hair["style_source"],
                       hair_allowance=hair["allowance"], hair_cover=hair["cover"])
@@ -367,10 +382,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         budget_now = max(int(budget_now) - eye_room, 1)
     if budget_now:
         args += ["--budget", int(budget_now)]
-        if head["weighted"]:
-            args += ["--protect-head", headtris.HEAD_SHARE, "--head-gain", headtris.HEAD_GAIN]
-            if headtris.hands_on(params):
-                args += ["--hand-gain", headtris.HAND_GAIN]
+        args += headtris.blender_args(head, headtris.hands_on(params))
     if symmetric:
         args.append("--symmetric")
     if grid:
@@ -391,7 +403,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if paint_first:
         # the paint goes on at the mesh's UV size, at full detail; the budget is applied after the paint (below)
         mesh_maps = placeholder_maps(sc.dir / "placeholder", int((mesh_v.metrics or {}).get("unwrap_resolution") or 2048), keep_normal)
-    tex = texture_size_of(mesh_maps, mesh_v.params if mesh_v else {}, sc.budget.get("texture"))
+    tex = texture_size_of(mesh_maps, redo.used(mesh_v), sc.budget.get("texture"))
     if mesh_maps:
         maps_json = sc.dir / "bake_maps.json"
         maps_json.write_text(json.dumps({k: str(p) for k, p in mesh_maps.items()}), encoding="utf-8")
@@ -490,8 +502,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 await srcproject.fit_for_glow(sc, out, current, params, body_views, head_yaw=head_yaw, front_known=front_known)
         if paint_first and tri_limit["limit"] and int(report.get("triangles") or 0) > int(tri_limit["limit"]):
             # the same head (and hands) protection as the budget pass of the normal path (only when the head is weighted)
-            head_args = (["--protect-head", headtris.HEAD_SHARE, "--head-gain", headtris.HEAD_GAIN]
-                         + (["--hand-gain", headtris.HAND_GAIN] if headtris.hands_on(params) else [])) if head["weighted"] else []
+            head_args = headtris.blender_args(head, headtris.hands_on(params))
             current = await shrink_after_paint(sc, out, current, int(tri_limit["limit"]) - eye_room, size, pivot, smooth, shading["shading"], tex,
                                                look, surface["delight"], surface["pbr_fix"], light_after, keep_normal, head_args)
 
@@ -500,7 +511,6 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 return await srcproject.run_again(sc, glb_, maps_, body_views)
 
         # "The face matters" off on the asset: the pass is skipped unless this run turns it on
-        face_matters = getattr(sc.asset, "face_matters", None) is not False
         if params.get("face_detail") is None and not face_matters:
             params = {**params, "_face_matters": False}
         sc.set_params(face_detail=params.get("face_detail") is not False and face_matters if params.get("face_detail") is None
@@ -915,6 +925,7 @@ async def hair_only(sc: StageContext, parent: Any, merged: dict[str, Any], expli
     as they are (prep.glb byte for byte, so body_glb_hash stays the same) and only the hair is attached again."""
     from .. import library
 
+    redo.adopt(sc, parent)
     pdir = library.version_dir(sc.asset, parent, sc.settings, create=False).resolve()
     files = sc.version.files
     for key, rel in (parent.files or {}).items():
@@ -938,8 +949,8 @@ async def hair_only(sc: StageContext, parent: Any, merged: dict[str, Any], expli
     mm = (mesh_v.metrics if mesh_v is not None else None) or {}
     style, source = hairlib.resolve_style(explicit.get("hair_style") or merged.get("hair_style"), sc.asset, mm)
     if not explicit.get("hair_style") and merged.get("hair_style"):
-        source = (parent.params or {}).get("hair_style_source") or source
-    hair = {"style": style, "style_source": source, "allowance": int(parent.params.get("hair_allowance") or 0),
+        source = redo.used(parent).get("hair_style_source") or source
+    hair = {"style": style, "style_source": source, "allowance": int(redo.used(parent).get("hair_allowance") or 0),
             "cover": hairlib.cover_of(merged), "budget": ((parent.metrics or {}).get("hair_library") or {}).get("budget")}
     sc.set_params(**{**merged, "hair_source": hairlib.LIBRARY, "hair_style": style, "hair_style_source": source,
                      "hair_allowance": hair["allowance"], "hair_cover": hair["cover"], "hair_only_of": parent.id})
@@ -954,7 +965,7 @@ def _hair_merge(merged: dict[str, Any], params: dict[str, Any]) -> dict[str, Any
     """Under library hair a new Clean up resolves the style and allowance again: an inherited style stays only when
     the person chose it, and the allowance and source are worked out anew. Nothing changes for today's hair."""
     out = dict(merged)
-    if "hair_style" not in params and out.get("hair_style_source") != "chosen":
+    if "hair_style" not in params and out.get("hair_style_source") not in (None, "chosen"):  # None: only a choice was carried
         out.pop("hair_style", None)
     for key in ("hair_style_source", "hair_allowance", "hair_source", "hair_only_of"):
         if key not in params:
@@ -972,7 +983,7 @@ async def repair_normal(sc: StageContext, mesh_v: Any, src: Path, mesh_maps: dic
     version is never flipped again. -> {glb, normal, glb_images} or None when nothing needed repair."""
     if mesh_v is None or not keep_normal or mesh_maps.get("normal") is None:
         return None
-    if not normalfix.needs_fix(mesh_v.params, mesh_v.metrics, True):
+    if not normalfix.needs_fix(redo.used(mesh_v), mesh_v.metrics, True):
         return None
     rep = await asyncio.to_thread(normalfix.repair_inputs, Path(src), Path(mesh_maps["normal"]), sc.dir / NORMAL_FIX_DIR)
     if rep.get("normal") is None:
@@ -995,7 +1006,8 @@ def head_metrics(report: dict[str, Any], head: dict[str, Any]) -> dict[str, Any]
     13 percent); head_weighted and, when the weighted decimation ran, what an even one would have left the head, what
     the 3D model had there, the factor and the seconds; head_weight_reason when it did not run (off, look, flat,
     no_room) and head_weight_error when it failed and the plain decimation ran instead."""
-    out: dict[str, Any] = {"head_triangles": report.get("head_triangles"), "head_weighted": bool(report.get("head_weighted"))}
+    favoured = bool(report.get("head_weighted")) and head.get("head", True)  # a weighted run may favour the hands only
+    out: dict[str, Any] = {"head_triangles": report.get("head_triangles"), "head_weighted": favoured}
     if out["head_weighted"]:
         out.update(head_triangles_even=report.get("head_triangles_even"), head_triangles_source=report.get("head_triangles_source"),
                    head_weight_factor=report.get("head_weight_factor"), head_weight_seconds=report.get("head_weight_seconds"))
@@ -1409,6 +1421,12 @@ def prep_checks(report: dict[str, Any], params: dict[str, Any], metrics: dict[st
             if c.get("name") == "triangle_budget":
                 c["vars"] = {**(c.get("vars") or {}), **tri_vars}
                 c.update(guidance.describe_check(c))  # the sentence again, with the new values
+    change = metrics.get("size_change")
+    if change:
+        for c in checks:
+            if c.get("name") == "size_m":
+                c["vars"] = {**(c.get("vars") or {}), "was": change["was"], "size_from": change["source"]}
+                c.update(guidance.describe_check(c))
     if on_grid:
         checks += quality.grid_checks(report["grid"], params)
     fc = facing_check(metrics, category_id)
@@ -1611,7 +1629,7 @@ async def picture_colour(sc: StageContext) -> dict[str, Any] | None:
     from .mesh import _input_image
 
     try:
-        params = (mv.params if mv is not None else None) or {}
+        params = redo.used(mv)
         view = params.get("input_view") or sc.category.get("input_view_default") or "concept"
         return await asyncio.to_thread(texcolour.picture_stats, _input_image(sc, view))
     except Exception:  # noqa: BLE001  (no picture: the look's darks stay excused, as before)
@@ -1639,9 +1657,9 @@ async def judge(sc: StageContext) -> None:
     if hairlib.is_library(sc):
         # The limit is the body's share: the sentence also names the triangles kept for the hair and the whole budget.
         hl = m.get("hair_library") or {}
-        tri_vars = {**(tri_vars or {}), "hair_allowance": (sc.version.params or {}).get("hair_allowance"),
+        tri_vars = {**(tri_vars or {}), "hair_allowance": redo.used(sc.version).get("hair_allowance"),
                     "platform_triangles": hl.get("budget") or sc.budget.get("triangles")}
-    checks = prep_checks(report, sc.version.params, m, sc.asset.category, limit, tri_vars)
+    checks = prep_checks(report, redo.used(sc.version), m, sc.asset.category, limit, tri_vars)
     if (m.get("pbr") or {}).get("albedo_out") is not None and "texture_match" not in m:
         # The shipped base colour against the picture, measured once: albedo_range excuses a kept look's darks only
         # while it passes (texcolour.kept_look_excused).
@@ -1652,11 +1670,11 @@ async def judge(sc: StageContext) -> None:
             tex = None
         sc.set_metrics(picture_colour=pic, texture_match=texcolour.compare(pic, tex))
         m = sc.version.metrics
-    checks += surface_checks(m, sc.version.params)
+    checks += surface_checks(m, redo.used(sc.version))
     sk = skin_metal_check(m, sc.asset.category)
     if sk is not None:
         checks.append(sk)
-    pc = projection_check(m, sc.version.params or {}, sc.asset.category, texture_look(rec))
+    pc = projection_check(m, redo.used(sc.version), sc.asset.category, texture_look(rec))
     if pc is not None:
         checks.append(pc)
         if m.get("srcproject_applied"):
@@ -1680,11 +1698,11 @@ async def judge(sc: StageContext) -> None:
     from .mesh import fidelity_checks
 
     mv = sc.stage_version("mesh")  # the finished texture against the picture the 3D model was built from (report-only)
-    checks += await fidelity_checks(sc, rec, ((mv.params if mv is not None else None) or {}).get("input_view"))
+    checks += await fidelity_checks(sc, rec, redo.used(mv).get("input_view"))
     if hairlib.is_library(sc):
         hl = m.get("hair_library") or {}
         checks += hairlib.prep_checks(m, hl.get("budget") or sc.budget.get("triangles"),
-                                      picked=(sc.version.params or {}).get("hair_style_source") in ("picked", "chosen"))
+                                      picked=redo.used(sc.version).get("hair_style_source") in ("picked", "chosen"))
     if (rec.get("mesh") or {}).get("normal_map", True) and sc.file("normal") is not None:
         from .mesh import upright_check
 
@@ -1713,7 +1731,7 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
 async def refine(sc: StageContext, instruction: str, view: str | None, mask_png: Path | None, params: dict[str, Any]) -> None:
     _refuse_painted(sc)
     parent = sc.parent
-    merged = {**_hair_merge(_merge(parent.params if parent else {}, params), params), "instruction": instruction}
+    merged = {**_hair_merge(_merge(redo.for_run(sc, {}), params), params), "instruction": instruction}
     await _prep(sc, merged)
 
 
@@ -1748,14 +1766,14 @@ def _refuse_painted(sc: StageContext) -> None:
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     _refuse_painted(sc)
     parent = sc.parent
-    merged = _merge(parent.params if parent else {}, params)
+    merged = _merge(redo.for_run(sc, {}), params)
     if params.get(FACE_FRESH):
         await _prep(sc, _hair_merge(fresh_face(sc, merged), params))
         return
     if parent is not None and parent.stage == "prep" and hairlib.is_library(sc):
         mesh_v = sc.stage_version("mesh")
-        style = params.get("hair_style") or parent.params.get("hair_style")
-        if hairlib.only_hair_change(parent.params, params, hairlib.style_triangles(style, mesh_v.metrics if mesh_v else None)):
+        style = params.get("hair_style") or redo.used(parent).get("hair_style")
+        if hairlib.only_hair_change(redo.used(parent), params, hairlib.style_triangles(style, mesh_v.metrics if mesh_v else None)):
             await hair_only(sc, parent, merged, params)
             return
     await _prep(sc, _hair_merge(merged, params))

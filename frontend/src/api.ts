@@ -240,13 +240,20 @@ export type Check = {
 // `check` names a check whose Fix button a warn line shows; without it the line's id is tried.
 export type FinishLine = { id: string; text: string; state: 'ok' | 'warn'; term?: string; check?: string }
 
+// Everything a version ran with: what the person set, then what the step worked out (backend redo.used).
+export function settingsOf(v: { params?: Record<string, unknown>; resolved?: Record<string, unknown> | null }): Record<string, unknown> {
+  return { ...(v.params ?? {}), ...(v.resolved ?? {}) }
+}
 export type Version = {
   id: string
   asset_id: string
   stage: StageId
   parent_version_id: string | null
   status: VersionStatus
+  // What the person set, and records of the request (source, instruction). Read what a version ran with via settingsOf.
   params: Record<string, unknown>
+  // What the step worked out; null or absent for a version made before the two were kept apart.
+  resolved?: Record<string, unknown> | null
   files: Record<string, string>
   metrics: Record<string, unknown>
   job_id: string | null
@@ -846,7 +853,8 @@ export type GpuPatch = { enabled?: boolean; allowed_kinds?: GpuKind[]; free_afte
 // default_instance null: each step's usual card.
 export type GpuSharingPatch = { default_instance?: string | null; share_when_busy?: boolean }
 
-export type RunStageBody = { parent_version_id?: string; params?: Record<string, unknown>; count?: number }
+// again_of (Try again): start from the settings the person set on that version.
+export type RunStageBody = { parent_version_id?: string; params?: Record<string, unknown>; count?: number; again_of?: string }
 // reference_image (experimental): a data: URL the concept refine passes to the edit model as a second picture.
 // `views` (Check all sides): several views redrawn together in one new version.
 export type RefineBody = { instruction: string; view?: string; views?: string[]; mask_png?: string; params?: Record<string, unknown>; reference_image?: string; fix_for?: string[]; edit_addons?: Record<string, EditChoice> }

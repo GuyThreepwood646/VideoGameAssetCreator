@@ -3,7 +3,7 @@
 // the page: it lives here, except in the review state where it is the "Yes, keep it"
 // answer next to the picture.
 import { Link } from 'react-router'
-import { api, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version } from '../api'
+import { api, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, ResumeButton, StopButton, type FixRequest } from '../components/ui'
 import { conceptCountLabel } from '../guide'
@@ -244,7 +244,7 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
       const job = activeJobFor(jobs, versions)
       const progress = job?.progress ?? 0
       // Your own 3D model is read by Blender on this computer: seconds to a minute, not a build's minutes.
-      const importing = job ? job.kind === 'mesh.upload' : versions.some((v) => (v.status === 'queued' || v.status === 'running') && v.params?.engine === 'upload')
+      const importing = job ? job.kind === 'mesh.upload' : versions.some((v) => (v.status === 'queued' || v.status === 'running') && settingsOf(v).engine === 'upload')
       const runEst = importing ? MODEL_IMPORT_SECONDS : est
       const left = job?.status === 'running' ? runEst * (1 - progress) : runEst
       const isVariantRepaint = stage === 'concept' && !!asset.base_asset_id && (job?.kind.includes('refine') || versions.length <= 2)

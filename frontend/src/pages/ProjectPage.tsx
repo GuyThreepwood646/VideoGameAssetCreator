@@ -837,7 +837,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           hint={`${PICTURE_POSITION_GUIDE} The app cuts it out and checks it is ready for 3D. ${SIZE_ADVICE}`}
         />
       )}
-      {fromPicture && sizeNote(picture) && <div className="tool-note small">{sizeNote(picture)}</div>}
+      {fromPicture && sizeNote(picture) && <div className="tool-note small">{sizeNote(picture, category !== 'humanoid' || faceMatters)}</div>}
       <Field label="1. What are you making?" term={'category.' + category}>
         <div className="category-tiles" role="radiogroup" aria-label="What are you making?">
           {groupCategories(ref?.categories ?? []).map((g) => (
