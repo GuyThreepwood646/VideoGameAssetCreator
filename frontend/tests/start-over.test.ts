@@ -74,7 +74,10 @@ test('a redo up to step 3 keeps a 3D model the person brought, and says where it
   const asset = made('prop_rigid', { concept: { source: 'from_model' }, turnaround: { source: 'from_model' }, mesh: { source: 'upload' } })
   for (const from of ['concept', 'turnaround', 'mesh'] as StageId[]) assert.deepEqual(redoStart(asset, from), { stage: 'prep', kept: 'model' }, from)
   assert.equal(redoStart(asset, 'prep').kept, null)
-  assert.equal(redoNote(asset, 'mesh', () => 'Clean up'), 'Your own 3D model is kept, so this starts at step 4, Clean up.')
+  const names: Record<string, string> = { prep: 'Clean up', rig: 'Make it move', export: 'Hand off' }
+  const note = redoNote(asset, 'mesh', (s) => names[s])
+  assert.equal(note, 'Your own 3D model is kept: steps 1 to 3 are not run again. Made again: Clean up, Make it move and Hand off. To build a new model from a new picture instead, use "Just this step" at step 1, then step 2, then step 3, and keep each result.')
+  assert.match(redoNote({ ...asset, make_it_move: false }, 'concept', (s) => names[s]) ?? '', /Made again: Clean up and Hand off\./)
   assert.equal(redoNote(made('prop_rigid', { concept: {} }), 'concept', () => 'Views'), null)
 })
 

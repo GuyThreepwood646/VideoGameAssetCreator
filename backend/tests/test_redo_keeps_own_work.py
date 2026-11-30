@@ -7,7 +7,7 @@ import pytest
 
 from vgac.db import Version, session_factory
 
-from test_api import _project_asset, client, fake_execute  # noqa: F401  (fixtures)
+from test_api import _project_asset, client, fake_execute, wait_job  # noqa: F401  (fixtures)
 from test_autopilot_step_settings import _start, _wait_autopilot
 
 
@@ -89,3 +89,19 @@ def test_redoing_a_later_step_of_an_upload_is_unchanged(client, fake_execute):  
     _mark(client, aid, "concept", source="upload")
     mesh = _kept(client, aid, "mesh")
     assert "mesh" in _redo(client, aid, "mesh", fake_execute) and _kept(client, aid, "mesh") != mesh
+
+
+def test_a_new_picture_and_model_made_step_by_step_end_the_keeping(client, fake_execute):  # noqa: F811
+    # The way out the confirmation names: "Just this step" at steps 1, 2 and 3, keeping each result.
+    aid = _built(client)
+    _mark(client, aid, "concept", source="from_model")
+    _mark(client, aid, "turnaround", source="from_model")
+    own = _mark(client, aid, "mesh", source="upload", engine="upload")
+    for stage in ("concept", "turnaround", "mesh"):
+        made = client.post(f"/api/assets/{aid}/stages/{stage}/run", json={}).json()
+        made = made[0] if isinstance(made, list) else made
+        assert wait_job(client, made["job"]["id"])["status"] == "done", stage
+        assert client.post(f"/api/versions/{made['version']['id']}/select").status_code == 200
+    new = _kept(client, aid, "mesh")
+    assert new != own and next(v for v in _stages(client, aid)["mesh"] if v["id"] == new)["params"].get("source") is None
+    assert "concept" in _redo(client, aid, "concept", fake_execute)

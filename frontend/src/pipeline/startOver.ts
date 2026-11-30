@@ -70,9 +70,17 @@ export function redoStart(asset: Asset, from: StageId): { stage: StageId; kept: 
   return { stage: from, kept: null }
 }
 
-// The sentence that says so, with the step it starts at by number and name; null when nothing of theirs is in the way.
+// The sentences that say so: what is kept, which steps are made again, and how to get a new one instead. Null when
+// nothing of theirs is in the way.
 export function redoNote(asset: Asset, from: StageId, name: (s: StageId) => string): string | null {
   const { stage, kept } = redoStart(asset, from)
   if (!kept) return null
-  return `Your own ${kept === 'model' ? '3D model' : 'picture'} is kept, so this starts at step ${STAGES.indexOf(stage) + 1}, ${name(stage)}.`
+  const skipped = (s: StageId) => (s === 'rig' && asset.make_it_move === false) || (s === 'turnaround' && asset.category === 'material')
+  const names = STAGES.slice(STAGES.indexOf(stage)).filter((s) => !skipped(s)).map(name)
+  const again = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]
+  const [what, notRun, instead] =
+    kept === 'model'
+      ? ['3D model', 'steps 1 to 3 are', 'To build a new model from a new picture instead, use "Just this step" at step 1, then step 2, then step 3, and keep each result.']
+      : ['picture', 'step 1 is', 'To paint a new picture from the description instead, use "Just this step" at step 1 and keep the result.']
+  return `Your own ${what} is kept: ${notRun} not run again. Made again: ${again}. ${instead}`
 }

@@ -203,7 +203,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const startWholeChain = async (changes: Record<string, unknown>) => {
     const ok = await confirm.ask({
       title: 'Start this step and every step after it over?',
-      body: `${keptNote ? `${keptNote} The current results from that step on` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.`,
+      body: `${keptNote ? `${keptNote} The current results of the steps made again` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.`,
       confirmLabel: 'Start over from this step',
       danger: true,
     })
