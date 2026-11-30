@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import creaturemetal, eyes, face, facing, guidance, hairlib, hairmat, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
+from .. import cheekfill, creaturemetal, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -511,6 +511,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             head_args = headtris.blender_args(head, headtris.hands_on(params))
             current = await shrink_after_paint(sc, out, current, int(tri_limit["limit"]) - eye_room, size, pivot, smooth, shading["shading"], tex,
                                                look, surface["delight"], surface["pbr_fix"], light_after, keep_normal, head_args)
+            body_views.pop("cheek", None)  # it was measured on the layout before the shrink
 
         async def paint_body_again(glb_: Path, maps_: dict[str, Path]) -> dict[str, Path]:
             with steptime.part(sc, "second_compose"):
@@ -537,12 +538,14 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         hf = await hair_detail.find(sc, out, current, rec, params,
                                     skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None))
         face_detail_seed = params.get("face_detail_seed")
+        cheek_first = body_views.get("cheek")  # what the first picture paint left of the cheeks to fill (cheekfill.measure)
         with steptime.part(sc, "face_detail"):   # the second compose and the sharpening redraw are inside it
             fd = await face_detail.run(sc, out, current, rec, params, hair_plan=hf.get("plan"), face_detail_seed=face_detail_seed,
                                        after_relayout=paint_body_again if painted_on and body_views.get("views") else None,
                                        body_painted=painted_on and bool(body_views.get("views")),
                                        head_yaw=head_yaw)
         fdm = (fd.get("metrics") or {}).get("face_detail") or {}
+        cheek = cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
         steptime.add(sc, "sharpening", fdm.get("redraw_seconds") or None)
         steptime.add(sc, "face_rebake", (fdm.get("layout") or {}).get("rebake_seconds") or None)
         if not sc.category.get("emission_map"):
@@ -553,6 +556,10 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if fd["relayout"]:
             sc.set_metrics(**await asyncio.to_thread(layout_measures, out, tex))
         after_face = {**current, **{k: Path(p) for k, p in fd["files"].items() if k in TEXTURE_KEYS}}
+        if not fd["relayout"] and float((hf.get("plan") or {}).get("gain") or 1.0) > 1.0:
+            # The hair pass may lay the texture out again, and the cheeks' change is per texel of this layout, so it is made
+            # now: on this path the hair pass and the light removal read the filled cheeks.
+            after_face, cheek = await fill_cheeks(sc, out, after_face, cheek), None
         if fd["relayout"]:
             # the face pass laid the texture out again: the cleared metal was baked across, and the skin is looked at once more on
             # the new layout (the face's own texels in particular)
@@ -567,6 +574,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         final = {**after_face, **{k: Path(p) for k, p in hd["files"].items() if k in TEXTURE_KEYS}}
         if light_after and final.get("base_color"):
             final = await remove_light(sc, out, final, hf)
+        if cheek is not None:  # after the face and hair passes and the light removal (unless filled before the hair, above)
+            final = await fill_cheeks(sc, out, final, cheek)
         if eyes_wanted(sc, params) and final.get("base_color"):
             final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))
         if (rec.get("surface") or {}).get("colour_per_face") and final.get("base_color"):
@@ -593,6 +602,39 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if hair is not None:
         await attach_hair(sc, out, hair, mesh_v.metrics if mesh_v else {})
     await steptime.run(sc, "judge", judge(sc))
+
+
+def cheek_on_layout(first: dict[str, Any] | None, latest: dict[str, Any] | None, relaid: bool) -> dict[str, Any] | None:
+    """The cheek measure that belongs to the layout the model now has: the latest paint's when the face pass kept its new
+    layout (relaid), else the first paint's (a face pass that painted a new layout and then failed leaves the old one)."""
+    return latest if relaid else first
+
+
+async def fill_cheeks(sc: StageContext, glb: Path, maps: dict[str, Path], cheek: dict[str, Any] | None) -> dict[str, Path]:
+    """The cheek surface no picture painted, filled (vgac/cheekfill.py) on a character whose face shows: where the
+    picture paint measured a gap of cheekfill.MIN_GAP or more that looks different (cheekfill.LOOKS_APART).
+    metrics.cheek_fill: {gap_share, gap_apart, texels, reason}. Without a fill the base colour is not touched.
+    -> the maps from here."""
+    if sc.asset.category != "humanoid" or cheek is None or maps.get("base_color") is None:
+        return maps
+    record: dict[str, Any] = {"gap_share": cheek["gap_share"], "gap_apart": cheek["gap_apart"], "texels": 0, "reason": cheek["reason"]}
+    hidden = hairpic.face_hidden(sc.asset.prompt)
+    if hidden not in (None, "hair"):  # a mask, a closed helmet, a face turned away: no skin is added
+        record["reason"] = f"face_{hidden}"
+    elif cheek["delta"] is not None:
+        out_png = sc.dir / "cheek" / "base_color.png"
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            record["texels"] = await asyncio.to_thread(cheekfill.apply, maps["base_color"], cheek["delta"],
+                                                       sc.dir / "face" / cheekfill.FACE_WEIGHT_FILE, out_png)
+        except Exception as e:  # noqa: BLE001  (never fails the step: the colour stays as it was)
+            record["reason"] = f"failed: {str(e)[:200]}"
+        if record["texels"]:
+            await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=out_png)
+            sc.register("base_color", out_png)
+            maps = {**maps, "base_color": out_png}
+    sc.set_metrics(cheek_fill=record)
+    return maps
 
 
 def pose_search_seconds(sc: StageContext) -> float | None:

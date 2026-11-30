@@ -3,6 +3,8 @@ could not cut."""
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from tests.machine_tools import blender as machine_blender
 from vgac import declared_parts as dp, guidance
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vgac" / "blender"))
@@ -308,6 +311,162 @@ def test_a_single_triangle_cut_off_from_its_kind_goes_to_what_it_touches():
     owner[:] = 2
     owner[7] = -1
     assert (wf.lone(s, owner, [0]) == owner).all()  # a piece that is not a wheel is left as it is
+
+
+def _tyre(n=96, m=48, half=0.3):
+    """A round tyre about x (centre at the origin, radius 1): a ring of round section. -> (vertices, faces)"""
+    a, b = np.linspace(0, 2 * np.pi, n, endpoint=False), np.linspace(0, 2 * np.pi, m, endpoint=False)
+    A, B = np.meshgrid(a, b, indexing="ij")
+    r = 0.7 + half * np.cos(B)
+    v = np.stack([half * np.sin(B), r * np.cos(A), r * np.sin(A)], axis=-1).reshape(-1, 3)
+    i, j = np.meshgrid(np.arange(n), np.arange(m), indexing="ij")
+    k = lambda i, j: (i % n) * m + j % m  # noqa: E731
+    f = np.concatenate([np.stack([k(i, j), k(i + 1, j), k(i + 1, j + 1)], -1), np.stack([k(i, j), k(i + 1, j + 1), k(i, j + 1)], -1)]).reshape(-1, 3)
+    return v, f
+
+
+TYRE = {"centre": np.zeros(3), "axis": np.array((1.0, 0.0, 0.0)), "outer": 1.0}
+
+
+def _tyre_line():
+    return wf.outline(_tyre(192, 96)[0], TYRE)
+
+
+def _hole(turn, way, size=0.35, n=24):
+    """The edge of a hole in the tyre, about a turn and a direction across it (0 the tread, a quarter turn the side)."""
+    a = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    b, c = way + size / 0.3 * np.sin(a), turn + size * np.cos(a)
+    r = 0.7 + 0.3 * np.cos(b)
+    return np.c_[0.3 * np.sin(b), r * np.cos(c), r * np.sin(c)]
+
+
+def _off(p):
+    """How far points lie off the round tyre."""
+    return np.abs(np.hypot(np.hypot(p[:, 1], p[:, 2]) - 0.7, p[:, 0]) - 0.3)
+
+
+def test_the_outline_across_a_tyre_is_read_below_the_axle_only():
+    v, _ = _tyre(192, 96)
+    line = wf.outline(v, TYRE)
+    high = v.copy()
+    high[v[:, 2] > 0.1] *= 1.3  # whatever stands over the upper half
+    assert np.allclose(wf.outline(high, TYRE), line)
+    assert wf.outline(v[v[:, 2] > 0], TYRE) is None  # nothing of it shows below
+    tyre = line[line[:, 0] > 0.6]
+    assert np.abs(np.hypot(tyre[:, 0] - 0.7, tyre[:, 1]) - 0.3).max() < 0.02
+
+
+def test_a_point_put_on_the_outline_and_back_is_where_it_was():
+    line = _tyre_line()
+    p = np.r_[_hole(1.2, 0.0), _hole(0.4, 0.7)]
+    along, high, ang = wf.on_outline(p, TYRE, line)
+    assert np.abs(wf.off_outline(along, high, ang, TYRE, line) - p).max() < 0.03
+
+
+@pytest.mark.parametrize("way", [0.0, 0.6, -0.6])
+def test_the_inner_points_of_a_fill_lie_on_the_tyre(way):
+    ring = _hole(1.4, way)
+    fill = wf.Fill(ring, TYRE, _tyre_line())
+    assert fill.fits
+    laid = [fill.spread(k, 60)[1] for k in range(3)]
+    assert all(len(p) for p in laid) and max(_off(p).max() for p in laid) < 0.05
+    top = ring.mean(axis=0)
+    assert _off(top[None])[0] > 0.05  # the middle of a fan does not
+    for out, fan, f in fill.webs(top):
+        assert _off(out).max() < 0.06 and len(fan) == len(out) and set(f.ravel()) == set(range(len(ring) + len(out)))
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+        _, n = np.unique(e, axis=0, return_counts=True)
+        assert (n == 1).sum() == len(ring) and n.max() == 2  # it closes the hole, and nothing is laid twice
+
+
+def test_a_fill_nearer_the_outline_measures_nearer():
+    ring = _hole(1.4, 0.0)
+    fill = wf.Fill(ring, TYRE, _tyre_line())
+    n = len(ring)
+    fan = fill.apart(ring.mean(axis=0)[None], np.array([[n, i, (i + 1) % n] for i in range(n)]))
+    out, _, f = next(fill.webs(ring.mean(axis=0)))
+    assert fill.apart(out, f) < 0.6 * fan
+
+
+def test_a_hub_end_keeps_its_fan():
+    a = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    ring = np.c_[np.full(16, 0.3), 0.2 * np.cos(a), 0.2 * np.sin(a)]
+    assert not wf.Fill(ring, TYRE, _tyre_line()).fits
+
+
+def test_a_fold_a_thin_triangle_and_an_empty_one_are_counted():
+    p = np.array([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.1, 0.9, 0.01), (0.5, 0.001, 0)], dtype=float)
+    assert wf.flaws(p, np.array([(0, 1, 2)]))[0] == (0, 0, 0)
+    (fold, _, _), bad = wf.flaws(p, np.array([(0, 1, 2), (1, 0, 3)]))
+    assert fold == 1 and bad.all()
+    assert wf.flaws(p, np.array([(0, 1, 4)]))[0][1] == 1
+    assert wf.flaws(p, np.array([(0, 1, 1)]))[0][2] == 1
+
+
+def test_a_failure_while_shaping_a_fill_is_put_on_the_row_and_goes_no_further(monkeypatch):
+    def fails(ob, wheel):
+        raise ValueError("no outline")
+    monkeypatch.setattr(mp, "_shape_caps", fails)
+    row = {"node": "wheels_1"}
+    mp._shape_or_fan(None, TYRE, row)
+    assert row["fan_kept"] == "ValueError: no outline"
+    monkeypatch.setattr(mp, "_shape_caps", lambda ob, wheel: None)
+    row = {"node": "wheels_1"}
+    mp._shape_or_fan(None, TYRE, row)
+    assert row == {"node": "wheels_1"}
+
+
+FILL_SCRIPT = """
+import sys, json, bpy, bmesh
+import numpy as np
+scripts, out = sys.argv[-2:]
+sys.path.insert(0, scripts)
+import moving_parts as mp
+N, M = 96, 48
+at = lambda i, j: (i % N) * M + j % M
+a, b = np.meshgrid(np.linspace(0, 2 * np.pi, N, endpoint=False), np.linspace(0, 2 * np.pi, M, endpoint=False), indexing="ij")
+r = 0.7 + 0.3 * np.cos(b)
+pts = np.stack([0.3 * np.sin(b), r * np.cos(a), r * np.sin(a)], axis=-1).reshape(-1, 3).tolist()
+gone = {(i, j % M) for lo in (14, 28) for i in range(lo, lo + 7) for j in range(-3, 4)}
+quads = [(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) for i in range(N) for j in range(M) if (i, j) not in gone]
+for lo in (14, 28):  # two holes in the tread, each closed by a fan
+    ring = ([at(i, -3) for i in range(lo, lo + 7)] + [at(lo + 7, j) for j in range(-3, 4)]
+            + [at(i, 4) for i in range(lo + 7, lo, -1)] + [at(lo, j) for j in range(4, -3, -1)])
+    pts.append(np.mean([pts[i] for i in ring], axis=0).tolist())
+    quads += [(len(pts) - 1, x, y) for x, y in zip(ring, ring[1:] + ring[:1])]
+real, made = mp.wheelfit.Fill, []
+def second_fails(*a):
+    made.append(1)
+    if len(made) == 2:
+        raise ValueError("planted")
+    return real(*a)
+res = {}
+for name, kind in (("shaped", real), ("failed", second_fails)):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(pts, [], quads)
+    cap = me.attributes.new("vgac_cap", "INT", "FACE")
+    for p in me.polygons:
+        cap.data[p.index].value = int(len(p.vertices) == 3)
+    ob, row = bpy.data.objects.new(name, me), {"node": name}
+    look = lambda: [[v.co[:] for v in ob.data.vertices], [tuple(p.vertices) for p in ob.data.polygons]]
+    was = look()
+    mp.wheelfit.Fill = kind
+    mp._shape_or_fan(ob, {"centre": np.zeros(3), "axis": np.array((1.0, 0.0, 0.0)), "outer": 1.0}, row)
+    res[name] = {"row": row, "same": look() == was, "tries": len(made)}
+json.dump(res, open(out, "w"))
+"""
+
+
+@pytest.mark.skipif(machine_blender() is None, reason="needs Blender (VGAC_TEST_BLENDER)")
+def test_a_failure_part_way_through_a_wheel_leaves_every_fan_of_it(tmp_path):
+    (tmp_path / "s.py").write_text(FILL_SCRIPT, encoding="utf-8")
+    out = tmp_path / "out.json"
+    run = subprocess.run([str(machine_blender()), "-b", "-t", "2", "--factory-startup", "--python", str(tmp_path / "s.py"), "--",
+                          str(Path(mp.__file__).parent), str(out)], capture_output=True, text=True, timeout=300)
+    assert out.is_file(), run.stdout[-800:] + run.stderr[-800:]
+    res = json.loads(out.read_text())
+    assert not res["shaped"]["same"] and "fan_kept" not in res["shaped"]["row"]  # both fills change when nothing fails
+    assert res["failed"]["tries"] == 2 and res["failed"]["same"] and res["failed"]["row"]["fan_kept"] == "ValueError: planted"
 
 
 def _row(x, z):

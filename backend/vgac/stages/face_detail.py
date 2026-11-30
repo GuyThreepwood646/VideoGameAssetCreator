@@ -34,7 +34,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .. import face, facecloseup, facemarks, imaging, quality, srcproject
+from .. import cheekfill, face, facecloseup, facemarks, imaging, quality, srcproject
 from ..tools import ToolError
 from ..comfy import ComfyClient, ComfyError
 from ..graphs.qwen_edit import compose_graph, edit_graph
@@ -1038,6 +1038,9 @@ def fit_and_paint(glb: Path, base_color: Path, picture: Path, before_glb: Path, 
     uvm = imaging.load_uv_mesh(glb)
     coverage = imaging.rasterise_uv(uvm, T)["labels"] > 0
     new_tex = face.grow_into_gutter(spread, coverage, res["bbox"], imaging.dilation_px(T))
+    # where the face was painted, for what is added to the base colour after this pass (cheekfill.apply)
+    painted_at = imaging.dilate(res["texel_weight"], coverage, imaging.dilation_px(T))
+    Image.fromarray(face.to_uint8(painted_at)).save(out_dir / cheekfill.FACE_WEIGHT_FILE)
     # The cheeks, jaw sides and temples from the side pictures, only where the front painted little or nothing.
     side_record: dict[str, Any] = {}
     if sides and seg.get("found"):

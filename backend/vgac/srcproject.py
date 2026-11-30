@@ -50,7 +50,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 from PIL import Image
 
-from . import face, imaging, picture_view, redo
+from . import cheekfill, face, imaging, picture_view, redo
 
 SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
 PIC_N = 1024            # side the pictures are worked at when they come as they are
@@ -1358,10 +1358,11 @@ def face_zone(mesh: dict[str, np.ndarray], tex: np.ndarray, head_yaw: float = 0.
     out["neck"] = (nose_y - HEAD_NECK[0] * L, nose_y - HEAD_NECK[1] * L)  # heights the head views fade in between
     out["chin"] = {"nose_y": nose_y, "L": L, "centre": [float(head.centre[0]), float(head.centre[2])], "width": float(head.width)}
     # where a skin fill may go: the eyes, nose and mouth (face.features_box), feathered. The model's own features all
-    # lie there; on the rest of the face (cheeks, jaw, temples) a fill showed as a flat band round the face on the
-    # stored W1-outfit1 and P1-outfit1 runs, and the old colour with its tone shifted (finish) reads better there.
+    # lie there; on the rest of the face (cheeks, jaw, temples) a one-colour fill reads as a flat band round the face,
+    # and the old colour with its tone shifted (finish) reads better there.
     box = (face.features_box(info) & info["region"]).astype(np.float64)
     out["fill"] = np.clip(face.blur(box, max(2.0, FILL_FEATHER * float(info["width_px"]))) * 2.0, 0.0, 1.0) * info["region"]
+    out.update(cheekfill.zone(view, info))
     return out
 
 
@@ -1879,6 +1880,12 @@ def zone_texels(atlas: Atlas, zone: dict[str, Any] | None) -> dict[str, np.ndarr
     out = {"face": np.clip(w, 0.0, 1.0), "keep": keep}
     if zone.get("fill") is not None:
         out["fill"] = np.clip(_sample(zone["fill"][..., None], sp[:, 0], sp[:, 1])[:, 0] * vis, 0.0, 1.0)
+    if zone.get("oval") is not None:  # the cheek fill's maps (cheekfill)
+        out["oval"] = np.clip(_sample(zone["oval"][..., None], sp[:, 0], sp[:, 1])[:, 0] * vis, 0.0, 1.0)
+        seen = vis * (cosv > cheekfill.COS_SEEN) * np.clip(cosv, 0.0, 1.0)
+        out["cheek"] = zone["cheeks"][yi, xi] * seen
+        if zone.get("colours") is not None:
+            out["colours"] = zone["colours"]
     if zone.get("chin") is not None:
         out["under"] = chin_underside(atlas, zone["chin"])
     if zone.get("neck") is not None:  # above the head views' neck fade: there they keep the body fits off (blend)
@@ -2172,7 +2179,7 @@ def zone_record(zone: dict[str, Any] | None) -> dict[str, Any] | None:
     """What of the face region is kept to paint again on another layout (repaint): the head picture's camera and maps."""
     if not zone or not zone.get("found"):
         return None
-    return {k: zone.get(k) for k in ("found", "cam", "weight", "z", "keep", "fill", "chin", "neck")}
+    return {k: zone.get(k) for k in ("found", "cam", "weight", "z", "keep", "fill", "oval", "cheeks", "colours", "chin", "neck")}
 
 
 def zone_metrics(zone: dict[str, Any] | None, c: dict[str, Any]) -> dict[str, Any]:
@@ -2997,19 +3004,23 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
     res.update(applied=True, base_color=new)
     if keep is not None:  # the fitted views, to paint again on another layout of the same model (repaint)
         keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category)
+        if category == "humanoid":
+            keep["cheek"] = cheekfill.measure(atlas, tex, c)
     return res
 
 
 def repaint(mesh: dict[str, np.ndarray], tex: np.ndarray, kept: dict[str, Any]) -> dict[str, Any]:
     """The views paint() fitted, painted again into `tex` on another texture layout of the same model (the face pass
-    packs the texture again and bakes every map onto the new layout, which softens what was painted: measured on the
-    knight, front sharpness 0.73 before that bake and 0.41 after). Nothing is fitted again: the model has not moved,
-    only its layout has. Returns {applied, base_color, reason}."""
+    packs the texture again and bakes every map onto the new layout, which softens what was painted). Nothing is
+    fitted again: the model has not moved, only its layout has. Returns {applied, base_color, reason}."""
+    kept.pop("cheek", None)  # it belongs to the earlier layout
     atlas = Atlas(mesh, tex.shape[0])
     atlas.surface_reach = surface_reach(kept.get("category"))
     if atlas.shared > MAX_SHARED:
         return {"applied": False, "base_color": tex, "reason": "the new layout is mirrored"}
     c = compose(atlas, kept["views"], kept["images"], kept["n_primary"], tex, kept.get("zone"))
+    if kept.get("category") == "humanoid":
+        kept["cheek"] = cheekfill.measure(atlas, tex, c)
     return {"applied": True, "base_color": c["base_color"], "reason": None}
 
 
@@ -3412,6 +3423,7 @@ async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, A
     base = maps.get("base_color")
     if not kept or not kept.get("views") or base is None:
         return maps
+    kept.pop("cheek", None)
     t0 = time.time()
     out = sc.dir / "srcproject" / "base_color_relaid.png"
 
