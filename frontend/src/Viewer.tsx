@@ -91,7 +91,7 @@ type Props = {
   // Called once a model is drawn, with its meshes and picker (paint uses them). Not called when the model is cleared.
   onModelLoaded?: (model: ViewerModel) => void
   // The stiff region to draw over the model (WP-69 preview). Null to clear.
-  highlight?: RegionHighlight | null
+  highlight?: RegionHighlight[] | null
   // Where the camera looks (the model's own space, with a radius to fit). Set when a tool needs a part of the model in view (the
   // Shape tab's arm). Null leaves the camera as the model framed it.
   focus?: { point: [number, number, number]; radius: number } | null
@@ -629,20 +629,20 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   toolExitRef.current = onToolExit
   const pickerRef = useRef<SurfacePicker | null>(null)
   const brushRingRef = useRef<THREE.Mesh | null>(null)
-  const regionRef = useRef<THREE.Object3D | null>(null)
+  const regionRef = useRef<THREE.Object3D[]>([])
   const onModelLoadedRef = useRef(onModelLoaded)
   onModelLoadedRef.current = onModelLoaded
-  // The stiff region preview (regionOverlay.ts): drawn over the model it was grown on, removed when cleared.
+  // The highlight over the model (regionOverlay.ts): one overlay per mesh it was grown on, removed when cleared.
   useEffect(() => {
-    if (regionRef.current) {
-      disposeRegionOverlay(regionRef.current)
-      regionRef.current = null
+    for (const o of regionRef.current) disposeRegionOverlay(o)
+    regionRef.current = []
+    for (const h of highlight ?? []) {
+      if (!h.mesh.parent) continue
+      const o = buildRegionOverlay(h.mesh, h.triangles)
+      if (!o) continue
+      h.mesh.parent.add(o)
+      regionRef.current.push(o)
     }
-    if (!highlight || !highlight.mesh.parent) return
-    const o = buildRegionOverlay(highlight.mesh, highlight.triangles)
-    if (!o) return
-    highlight.mesh.parent.add(o)
-    regionRef.current = o
   }, [highlight])
   // The camera focus (the Shape tab's arm): applied now, and again whenever a model is framed (focusRef).
   const focusRef = useRef(focus)
