@@ -145,7 +145,7 @@ Behaviour notes (2026-11-04 audit)
   prop_articulated, vehicle, environment). Asset JSON shows `hover`. The rig step reads the version's `hover` first, else
   the asset's; the clip is one whole-object loop named `hover` (2 seconds: each motion repeats twice in it; in a circle, `bob_x` and `bob_z` once).
 - Stage run parents: the kept version of the previous stage, walking back only over stages the category lists in `skips` (material skips turnaround) and the rig step ("rig", Make it move) when the asset's `make_it_move` is false (asset create takes `make_it_move` bool; else on when a typed part is a moving one, else the category default; PUT /api/assets/{id} takes it too; a variant copies its base asset's; asset JSON shows it, true for assets made before it existed). Missing a stage the category needs gives 409 naming that stage.
-- Stage params are validated against the Adjust schema (400 with a plain message); mask_png must be base64 PNG data; unity_project_path must be an existing Unity project folder.
+- Stage params are validated against the Adjust schema (400 with a plain message). The forms a step records are accepted back: `lods` as a list of numbers (kept as comma-separated text) and, in `moves`, `turn_left` and `turn_right`; mask_png must be base64 PNG data; unity_project_path must be an existing Unity project folder.
 - The API refuses foreign Origin headers on state-changing requests, unknown Host headers, and foreign-origin websocket connections. The SQLite database is never served from /api/library.
 
 Graphics cards on and off (2026-11-04)
