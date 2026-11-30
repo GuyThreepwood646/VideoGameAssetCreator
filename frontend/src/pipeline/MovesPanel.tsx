@@ -16,7 +16,7 @@ const SOURCE_WORD: Record<CharacterMove['source'], string> = { library: 'from th
 const BUSY_POLL_MS = 4000
 
 // previewClips: the clips the viewer can play (from the file, named like the move: `clip` is the library id, not the file's name); a move outside it says so. onPlay plays one in the viewer.
-export function MovesPanel({ version, previewClips = null, onPlay }: { version: Version; previewClips?: string[] | null; onPlay?: (clip: string) => void }) {
+export function MovesPanel({ version, previewClips = null, onPlay, playOff }: { version: Version; previewClips?: string[] | null; onPlay?: (clip: string) => void; playOff?: string }) {
   const aid = version.asset_id
   const [data, setData] = useState<CharacterMoves | null>(null)
   const [missing, setMissing] = useState(false)
@@ -108,7 +108,7 @@ export function MovesPanel({ version, previewClips = null, onPlay }: { version: 
         {data.moves.map((m) => (
           <li key={m.name} className={m.made ? '' : 'move-not-made'}>
             {onPlay && previewClips?.includes(m.name) && (
-              <button type="button" className="small-btn" aria-label={`Play ${m.label} in the viewer`} title="Play this move in the viewer above" onClick={() => onPlay(m.name)}>
+              <button type="button" className="small-btn" aria-label={`Play ${m.label} in the viewer`} disabled={!!playOff} title={playOff ?? 'Play this move in the viewer above'} onClick={() => onPlay(m.name)}>
                 Play
               </button>
             )}

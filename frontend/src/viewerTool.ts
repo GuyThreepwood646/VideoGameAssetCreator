@@ -41,6 +41,8 @@ export type ViewerTool = {
   id: string
   // Cursor over the picture while the tool is active (default crosshair).
   cursor?: string
+  // The model is held in its rest pose while the tool is set, so the spot picked is the spot seen (restPose.ts).
+  still?: boolean
   // Called with the view when the tool is set, before any pointer event.
   bind?: (view: ToolView) => void
   // Left button pressed over the picture; hit is null when the pointer is off the model.
