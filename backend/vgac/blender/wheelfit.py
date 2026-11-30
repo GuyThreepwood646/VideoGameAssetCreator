@@ -694,6 +694,189 @@ def stands_off(w, prof, p):
     return off & (r > RINGS[0])
 
 
+def _unpolar(t, r, ang, w):
+    a = np.asarray(w["axis"], dtype=float)
+    e1 = np.cross(a, (0.0, 0.0, 1.0))
+    e1 = e1 / max(np.linalg.norm(e1), 1e-12)
+    return w["centre"] + np.outer(t, a) + np.outer(r * np.cos(ang), e1) + np.outer(r * np.sin(ang), (0.0, 0.0, 1.0))
+
+
+OUT = 0.05  # the outline across a wheel is read in steps of this many radii
+HEART = 0.7  # the tyre's own roundness is read from a point this far out, in radii, in the middle of its width
+TURN = 100  # ... in the directions this many degrees either side of straight out
+WIDE = 10  # degrees to a direction
+
+
+def outline(p, w):
+    """The outline across wheel w, from points p of its surface, read under the axle where no body is: a line from near the axle
+    out along one side, over the tread and back along the other. -> (n, 2) of (distance from the axle, place along it) in radii,
+    or None when too little of it shows."""
+    t, r, _, ang = _polar(p, w["centre"], w["axis"])
+    low = BELOW[((ang + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES]
+    t, r = t[low] / w["outer"], r[low] / w["outer"]
+    rim = r > HEART
+    if rim.sum() < 200:
+        return None
+    mid = (np.quantile(t[rim], 0.02) + np.quantile(t[rim], 0.98)) / 2
+    way, far = np.degrees(np.arctan2(t - mid, r - HEART)), np.hypot(t - mid, r - HEART)
+    at = np.arange(-TURN, TURN + 1, WIDE)
+    reach = np.array([np.quantile(far[k], 0.9) if k.sum() >= 4 else np.nan for k in (np.abs(way - x) < WIDE / 2 for x in at)])
+    ok = np.isfinite(reach)
+    if ok.sum() < 0.9 * len(at):
+        return None
+    reach = np.interp(at, at[ok], reach[ok])
+    round_ = np.c_[HEART + reach * np.cos(np.radians(at)), mid + reach * np.sin(np.radians(at))]
+    sides = []
+    for sign, end in ((-1, round_[0]), (1, round_[-1])):
+        rows, x = [], end[0] - OUT
+        while x > 0.1:
+            k = np.abs(r - x) < OUT / 2
+            if k.sum() >= 4:
+                rows.append((x, mid + sign * np.quantile((t[k] - mid) * sign, 0.9)))
+            x -= OUT
+        sides.append(np.array(rows).reshape(-1, 2))
+    return np.r_[sides[0][::-1], round_, sides[1]]
+
+
+def _along(line):
+    return np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+
+
+def on_outline(p, w, line):
+    """Points p against the outline: -> (place along the line, height off it, turn), radii and radians."""
+    t, r, _, ang = _polar(p, w["centre"], w["axis"])
+    q = np.c_[r, t] / w["outer"]
+    a, d = line[:-1], np.diff(line, axis=0)
+    size = np.maximum(np.linalg.norm(d, axis=1), 1e-9)
+    k = np.clip(((q[:, None] - a) * d).sum(axis=2) / size ** 2, 0, 1)
+    gap = q[:, None] - a - k[:, :, None] * d
+    best = np.linalg.norm(gap, axis=2).argmin(axis=1)
+    i = np.arange(len(q))
+    out = np.c_[-d[:, 1], d[:, 0]] / size[:, None]
+    return _along(line)[best] + k[i, best] * size[best], (gap[i, best] * out[best]).sum(axis=1), ang
+
+
+def off_outline(along, high, ang, w, line):
+    """Back from on_outline. -> (n, 3)"""
+    x = _along(line)
+    k = np.clip(np.searchsorted(x, along) - 1, 0, len(line) - 2)
+    d = np.diff(line, axis=0)[k]
+    size = np.maximum(np.linalg.norm(d, axis=1), 1e-9)[:, None]
+    q = line[k] + d / size * (along - x[k])[:, None] + np.c_[-d[:, 1], d[:, 0]] / size * high[:, None]
+    return _unpolar(w["outer"] * q[:, 1], w["outer"] * q[:, 0], ang, w)
+
+
+def within_line(flat, q):
+    """Which points q lie inside the closed line flat. -> mask"""
+    a, b = flat, np.roll(flat, -1, axis=0)
+    up = (a[:, 1] > q[:, None, 1]) != (b[:, 1] > q[:, None, 1])
+    x = a[:, 0] + (q[:, None, 1] - a[:, 1]) * (b[:, 0] - a[:, 0]) / np.where(b[:, 1] == a[:, 1], 1e-12, b[:, 1] - a[:, 1])
+    return (up & (q[:, None, 0] < x)).sum(axis=1) % 2 == 1
+
+
+FILL_STEP = 0.07  # points in a fill this far apart, in radii
+
+
+class Fill:
+    """A patch that closes the opening with the edge `ring` (points in order) on wheel w's own outline."""
+
+    def __init__(self, ring, w, line):
+        along, self.high, ang = on_outline(ring, w, line)
+        self.ring, self.w, self.line = ring, w, line
+        whole = _along(line)[-1]
+        left = along.mean() < whole / 2
+        far = along if left else whole - along
+        mid = np.arctan2(np.sin(ang).mean(), np.cos(ang).mean())
+        turn = (ang - mid + np.pi) % (2 * np.pi) - np.pi
+        o = ring.mean(axis=0)
+        x, y = np.linalg.svd(ring - o, full_matrices=False)[2][:2]
+        R = w["outer"]
+        # the edge laid flat, three ways: seen along the axle, rolled out, seen straight on; each with its way back to the outline
+        self.maps = [
+            (np.c_[far * np.cos(ang), far * np.sin(ang)],
+             lambda q, h: off_outline(*(lambda d: (d if left else whole - d, h, np.arctan2(q[:, 1], q[:, 0])))(np.hypot(q[:, 0], q[:, 1])), w, line)),
+            (np.c_[turn, along], lambda q, h: off_outline(q[:, 1], h, q[:, 0] + mid, w, line)),
+            (np.c_[(ring - o) @ x, (ring - o) @ y] / R, lambda q, h: self.onto(o + R * (np.outer(q[:, 0], x) + np.outer(q[:, 1], y)), h)),
+        ]
+        # not a hub's end, nor a hole that goes over onto both sides
+        self.fits = bool((_polar(ring, w["centre"], w["axis"])[1] > 0.6 * R).mean() > 0.5 and far.max() < 0.9 * whole)
+
+    def onto(self, p, high):
+        along, _, ang = on_outline(p, self.w, self.line)
+        return off_outline(along, high, ang, self.w, self.line)
+
+    def apart(self, more, f):
+        """How far the triangles f (over the edge's points, then more) lie off the outline, on average over their area, in radii."""
+        v = np.r_[self.ring, more][f]
+        area = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+        mix = np.array([(1, 1, 1), (3, 3, 0), (0, 3, 3), (3, 0, 3)], dtype=float)
+        p = np.einsum("kj,ijd->ikd", mix / mix.sum(axis=1)[:, None], v).reshape(-1, 3)
+        _, high, _ = on_outline(p, self.w, self.line)
+        return float((np.abs(high).reshape(-1, len(mix)).mean(axis=1) * area).sum() / max(area.sum(), 1e-18))
+
+    def lift(self, k, q, share=1.0):
+        """Flat points of map k in space, bent to meet the edge: less the further from it."""
+        flat, back = self.maps[k]
+        d = np.linalg.norm(q[:, None] - flat, axis=2)
+        near = 1 / np.maximum(d, 1e-4) ** 3
+        bend = (near * np.clip(self.high, -0.06, 0.06)).sum(axis=1) / near.sum(axis=1) * np.exp(-d.min(axis=1, initial=9.0) / 0.1)
+        return back(q, share * bend)
+
+    def spread(self, k, most):
+        """Even inner points of map k, at most that many, for an edge that does not cross itself there. -> (flat, in space)"""
+        a = self.maps[k][0]
+        b = np.roll(a, -1, axis=0)
+        lo, hi = a.min(axis=0), a.max(axis=0)
+        step = max(FILL_STEP, float((hi - lo).max()) / 60)
+        while True:
+            x, y = np.meshgrid(np.arange(lo[0], hi[0] + step, step), np.arange(lo[1], hi[1] + step, step * 0.866))
+            x = x + (np.arange(len(x)) % 2)[:, None] * step / 2
+            q = np.c_[x.ravel(), y.ravel()]
+            q = q[within_line(a, q)]
+            t = np.clip(((q[:, None] - a) * (b - a)).sum(axis=2) / np.maximum(((b - a) ** 2).sum(axis=1), 1e-12), 0, 1)
+            d = np.linalg.norm(q[:, None] - a - t[:, :, None] * (b - a), axis=2)
+            q = q[d.min(axis=1, initial=9.0) > 0.4 * step]
+            if len(q) <= most:
+                return q, self.lift(k, q)
+            step *= 1.2
+
+    def webs(self, top):
+        """For an edge that crosses itself: coarser rings part of the way to the middle, and the middle. -> yields (where they
+        lie on the outline, where they lie on the fan with the middle `top`, triangles over the edge's points, then these)"""
+        n = len(self.ring)
+        for k, (flat, _) in enumerate(self.maps):
+            for part, size in ((0.5, 3), (0.75, 3), (0.5, 6), (0.75, 6), (0.3, 6)):
+                m = max(n // size, 3)
+                at = [i * n // m for i in range(m + 1)]
+                mid = flat.mean(axis=0)
+                q = np.r_[[mid + part * (flat[at[i]:at[i + 1]].mean(axis=0) - mid) for i in range(m)], [mid]]
+                of = np.repeat(np.arange(m), np.diff(at))
+                f = [(i, (i + 1) % n, n + of[i]) for i in range(n)]
+                f += [((i + 1) % n, n + of[(i + 1) % n], n + of[i]) for i in range(n) if of[i] != of[(i + 1) % n]]
+                f += [(n + i, n + (i + 1) % m, n + m) for i in range(m)]
+                fan = np.r_[[top + part * (self.ring[at[i]:at[i + 1]].mean(axis=0) - top) for i in range(m)], [top]]
+                yield self.lift(k, q, 0.5), fan, np.array(f)
+
+
+def flaws(p, f):
+    """Of the triangles f over points p: (folds, two that share an edge turned more than 150 degrees; thin ones; ones with no
+    area), and which triangles they are."""
+    n = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+    area = np.linalg.norm(n, axis=1)
+    n = n / np.maximum(area, 1e-18)[:, None]
+    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    key = e.min(axis=1) * len(p) + e.max(axis=1)
+    o = np.argsort(key, kind="stable")
+    face = np.tile(np.arange(len(f)), 3)[o]
+    m = np.where(key[o][1:] == key[o][:-1])[0]
+    fold = (n[face[m]] * n[face[m + 1]]).sum(axis=1) < np.cos(np.radians(150))
+    longest = np.linalg.norm(p[f] - p[np.roll(f, -1, axis=1)], axis=2).max(axis=1)
+    thin = area < 0.02 * longest ** 2
+    bad = thin.copy()
+    bad[face[m][fold]] = bad[face[m + 1][fold]] = True
+    return (int(fold.sum()), int(thin.sum()), int((area <= 1e-12 * longest.max() ** 2).sum())), bad
+
+
 def _edge_ids(s, f):
     e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
     return e[:, 0] * len(s.wco) + e[:, 1]

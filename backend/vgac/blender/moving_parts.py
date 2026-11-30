@@ -840,6 +840,8 @@ def main():  # pragma: no cover - runs inside Blender
             axis = roll_axis(inf.get("axis", (1.0, 0.0, 0.0)))
             row.update(how="axis from the normals", radius=round(float(inf.get("radius", 0.0)), 4))
             _round_caps(ob, axis, pivot)
+            if "wheel" in inf:
+                _shape_or_fan(ob, inf["wheel"], row)
             amount, sign = 360.0, 1.0
         elif kind == "hinge":
             pivot, axis, how = hinge_line(pc.get("ring", np.zeros((0, 3))), pts, facing, part.get("side", "auto"), part["name"])
@@ -1011,7 +1013,7 @@ def _cap(ob):  # pragma: no cover
 
 
 def _round_caps(ob, axis, centre):  # pragma: no cover
-    """A wheel's caps follow its round: where the tyre was fused to the body (the tray it touched) the cut leaves a
+    """A wheel's caps follow its round: where the tyre was fused to the body the cut leaves a
     hole in the tread, and a flat cap there shows once the wheel turns. Each cap's middle point goes out to its ring's
     distance from the axis, and the cap takes the colour of the nearest face of the wheel's own surface."""
     import bmesh
@@ -1042,6 +1044,122 @@ def _round_caps(ob, axis, centre):  # pragma: no cover
             near = min(own, key=lambda f: (f.calc_center_median() - v.co).length)
             colour = sum((lp[uv].uv for lp in near.loops), near.loops[0][uv].uv * 0) / len(near.loops)
             for f in v.link_faces:
+                for lp in f.loops:
+                    lp[uv].uv = colour
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+
+
+def _shape_or_fan(ob, wheel, row):
+    """Shape the fills of a wheel. A failure there must not fail the step, since the fan already closes the hole: the mesh is
+    written only once every fill is done, so it is left as it came, and the part's row says why."""
+    try:
+        _shape_caps(ob, wheel)
+    except Exception as e:  # noqa: BLE001
+        row["fan_kept"] = f"{type(e).__name__}: {e}"[:200]
+        print(f"[moving parts] the fill of {row.get('node')} stays a fan: {row['fan_kept']}")
+
+
+def _shape_caps(ob, wheel):  # pragma: no cover
+    """The fill of a hole in a wheel's tyre follows the tyre's own outline (wheelfit.outline, Fill) instead of a fan of
+    flat triangles. The fan stays where the outline does not show, and where every patch tried would have more folded, thin or empty
+    triangles than the fan."""
+    import bmesh
+    from mathutils.geometry import delaunay_2d_cdt
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    cap = bm.faces.layers.int.get("vgac_cap")
+    uv = bm.loops.layers.uv.active
+    own = [f for f in bm.faces if cap is not None and not f[cap]]
+    if not own:
+        bm.free()
+        return
+    def corners(f):
+        return [f.verts[k].co[:] for i in range(1, len(f.verts) - 1) for k in (0, i, i + 1)]
+    tri = np.array([c for f in own for c in corners(f)], dtype=float).reshape(-1, 3, 3)
+    mix = np.array([(1, 1, 1), (4, 1, 1), (1, 4, 1), (1, 1, 4), (3, 3, 0), (0, 3, 3), (3, 0, 3)], dtype=float)
+    line = wheelfit.outline(np.einsum("kj,ijd->ikd", mix / mix.sum(axis=1)[:, None], tri).reshape(-1, 3), wheel)
+    whole = sum(f.calc_area() for f in bm.faces)
+    bm.verts.index_update()
+    for v in [v for v in bm.verts if line is not None and v.link_faces and all(f[cap] for f in v.link_faces)]:
+        fan = list(v.link_faces)
+        after = {}
+        for f in fan:
+            lp = next(lp for lp in f.loops if lp.vert is v)
+            after[lp.link_loop_next.vert] = lp.link_loop_next.link_loop_next.vert
+        ring = [min(after, key=lambda x: x.index)]
+        while len(ring) < len(after) and after.get(ring[-1]) not in (None, ring[0]):
+            ring.append(after[ring[-1]])
+        n = len(ring)
+        if n != len(fan) or n < 4 or sum(f.calc_area() for f in fan) < wheelfit.SPECK * whole:
+            continue
+        pts = np.array([x.co[:] for x in ring], dtype=float)
+        fill = wheelfit.Fill(pts, wheel, line)
+        if not fill.fits:
+            continue
+        # with the wheel's own faces along the edge, so a fold at the seam counts too
+        edges = [bm.edges.get((a, b)) for a, b in zip(ring, ring[1:] + ring[:1])]
+        side = list(dict.fromkeys(f for e in edges if e is not None for f in e.link_faces if f not in fan))
+        co = np.array([c for f in side for c in corners(f)], dtype=float).reshape(-1, 3)
+
+        def judged(more, tri):
+            pool = np.r_[pts, more, co]
+            _, first, same = np.unique(np.round(pool, 9), axis=0, return_index=True, return_inverse=True)
+            rows = np.r_[tri, np.arange(len(co)).reshape(-1, 3) + len(pts) + len(more)]
+            return wheelfit.flaws(pool[first], same.reshape(-1)[rows])
+
+        def facing(more, tri):
+            pool = np.r_[pts, more]
+            return np.cross(pool[tri[:, 1]] - pool[tri[:, 0]], pool[tri[:, 2]] - pool[tri[:, 0]]).sum(axis=0)
+        old = np.array(v.co[:])[None], np.array([[n, i, (i + 1) % n] for i in range(n)])
+        ways = []
+        for k, (edge, _) in enumerate(fill.maps):
+            q, more = fill.spread(k, min(60, len(own) // 25))
+            both = [tuple(x) for x in np.r_[edge, q].tolist()]
+            out = delaunay_2d_cdt(both, [], [list(range(n))], 1, 1e-7)
+            if len(out[0]) == len(both) and all(len(o) == 1 for o in out[3]):  # the edge does not cross itself
+                ways.append((more, np.array([[out[3][i][0] for i in f] for f in out[2]], dtype=int).reshape(-1, 3)))
+        was = judged(*old)[0]
+        for target, flat_fan, tri in fill.webs(old[0][0]):
+            if facing(flat_fan, tri) @ facing(*old) < 0:
+                tri = tri[:, ::-1]
+            for start in (1.0, 0.8, 0.6, 0.4, 0.2):
+                share = np.full(len(target), start)
+                for _ in range(6):  # a point beside a fold or a thin triangle goes back towards the fan, until nothing is worse than it
+                    more = flat_fan + share[:, None] * (target - flat_fan)
+                    now, bad = judged(more, tri)
+                    if all(x <= y for x, y in zip(now, was)):
+                        ways.append((more, tri))
+                        break
+                    at = np.unique(tri[bad[:len(tri)]])
+                    at = at[at >= n] - n
+                    if not len(at) or not share[at].any():
+                        break
+                    share[at] = np.maximum(share[at] - 0.2, 0.0)
+        best, pick = fill.apart(*old), None  # the one nearest to the outline, of those with no more wrong than the fan
+        for more, new in ways:
+            if facing(more, new) @ facing(*old) < 0:
+                new = new[:, ::-1]
+            if set(new.ravel().tolist()) != set(range(n + len(more))) or any(x > y for x, y in zip(judged(more, new)[0], was)):
+                continue
+            near = {(i, j) for t in new.tolist() for i, j in (t[:2], t[1:], t[::2]) if max(i, j) < n and abs(i - j) not in (1, n - 1)}
+            if any(bm.edges.get((ring[i], ring[j])) for i, j in near):
+                continue  # it would share an edge with faces that are there already
+            d = fill.apart(more, new)
+            if d < best:
+                best, pick = d, (more, new)
+        if pick is None:
+            continue
+        more, new = pick
+        mat, smooth = fan[0].material_index, sum(f.smooth for f in side) * 2 > len(side)
+        colour = None if uv is None else fan[0].loops[0][uv].uv.copy()
+        bmesh.ops.delete(bm, geom=[v], context="VERTS")
+        verts = ring + [bm.verts.new(x) for x in more.tolist()]
+        for t in new.tolist():
+            f = bm.faces.new([verts[i] for i in t])
+            f[cap], f.material_index, f.smooth = 1, mat, smooth
+            if colour is not None:
                 for lp in f.loops:
                     lp[uv].uv = colour
     bm.to_mesh(ob.data)
