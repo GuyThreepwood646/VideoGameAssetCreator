@@ -151,21 +151,38 @@ def one_wheeled(name: Any, prompt: Any) -> bool:
     return bool(set(_words(name or "") + _words(prompt or "")).intersection(("wheelbarrow", "barrow", "unicycle", "monowheel")))
 
 
+def _cut_wheels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if r.get("kind") == "spin" and names_wheel(r.get("name")) and r.get("pivot")]
+
+
+def wheels_across(wheels: list[dict[str, Any]]) -> int:
+    """The way the wheels face each other, along their axles: 0 (x), or 2 (z) when every axle says the model lies sideways."""
+    axles = [w.get("axis") for w in wheels]
+    return 2 if axles and all(a and abs(a[2]) > abs(a[0]) for a in axles) else 0
+
+
+def _alone(wheels: list[dict[str, Any]], size: float) -> list[dict[str, Any]]:
+    """The wheels off the middle line with none facing them on the other side."""
+    a = wheels_across(wheels)
+    b = 2 - a
+    out = []
+    for w in wheels:
+        p = w["pivot"]
+        if abs(p[a]) < WHEEL_MIDDLE * size:
+            continue
+        near = max(WHEEL_FACING * size, float(w.get("radius") or 0.0))
+        if not any(o["pivot"][a] * p[a] < 0 and abs(o["pivot"][b] - p[b]) <= near for o in wheels):
+            out.append(w)
+    return out
+
+
 def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str]:
     """Where a vehicle's wheel has no wheel facing it on the other side ("front left"): a sign that the search missed one.
     rows: the cut pieces (moving_parts.json), pivots in the glTF frame: x to the vehicle's left, z forward. A wheel on the
     middle line (a wheelbarrow, a bicycle) needs none."""
-    wheels = [r for r in rows if r.get("kind") == "spin" and names_wheel(r.get("name")) and r.get("pivot")]
+    wheels = _cut_wheels(rows)
     size = float(size or 1.0)
-    out = []
-    for w in wheels:
-        x, _, z = w["pivot"]
-        if abs(x) < WHEEL_MIDDLE * size:
-            continue
-        near = max(WHEEL_FACING * size, float(w.get("radius") or 0.0))
-        if not any(o["pivot"][0] * x < 0 and abs(o["pivot"][2] - z) <= near for o in wheels):
-            out.append(wheel_place(w["pivot"], wheels, size))
-    return out
+    return [wheel_place(w["pivot"], wheels, size) for w in _alone(wheels, size)]
 
 
 # Why a point placed on a wheel cut nothing (blender/wheelfit.py good, at), in words.
@@ -189,16 +206,19 @@ def missing_wheels(rows: list[dict[str, Any]], spots: list[list[float]], size: f
     """Where a wheel was probably missed, in words: wheels with none facing them (unmatched_wheels), places a found wheel
     points to where none was found (spots, the cut report's missing), and the other end of a vehicle with a single pair of
     wheels, unless it is one that has only a pair. "front left" names the place of the missing wheel."""
-    wheels = [r for r in rows if r.get("kind") == "spin" and names_wheel(r.get("name")) and r.get("pivot")]
+    wheels = _cut_wheels(rows)
     size = float(size or 1.0)
-    other = {"left": "right", "right": "left"}
-    out = [" ".join(other.get(w, w) for w in place.split()) for place in unmatched_wheels(rows, size)]
+    a = wheels_across(wheels)
+    b = 2 - a
+    over = [[-v if i == a else v for i, v in enumerate(w["pivot"])] for w in _alone(wheels, size)]  # where each one's partner would be
+    out = [wheel_place(p, wheels + [{"pivot": q} for q in over], size) for p in over]
     out += [wheel_place(p, wheels + [{"pivot": q} for q in spots], size) for p in spots]
     if len(wheels) == 2 and not out:
-        (x1, _, z1), (x2, _, z2) = (w["pivot"] for w in wheels)
-        if (x1 * x2 < 0 and abs(z1 - z2) <= WHEEL_FACING * size
+        p, q = (w["pivot"] for w in wheels)
+        if (p[a] * q[a] < 0 and abs(p[b] - q[b]) <= WHEEL_FACING * size
                 and not set(_words(name or "") + _words(prompt or "")).intersection(TWO_WHEELED)):
-            out.append("back" if z1 + z2 > 0 else "front")
+            here, there = ("left", "right") if a else ("front", "back")
+            out.append(there if p[b] + q[b] > 0 else here)
     return list(dict.fromkeys(out))
 
 

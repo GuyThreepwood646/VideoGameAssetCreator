@@ -328,6 +328,33 @@ def test_a_likely_missing_wheel_is_named_by_its_place(rows, spots, words, says):
     assert dp.missing_wheels([_row(*r) for r in rows], spots, 4.0, "Thing", words) == says
 
 
+def _side(x, z, axle=(0.0, 0.0, -1.0)):
+    return {**_row(x, z), "axis": list(axle)}
+
+
+THREE = [(0.4, 0.66), (0.4, -0.66), (-1.7, 0.0)]  # a pair facing each other along z and a single wheel at the other end
+
+
+@pytest.mark.parametrize("gone, says", [(None, []), (0, ["front left"]), (1, ["back left"]), (2, ["right"])])
+def test_the_wheels_of_a_model_that_lies_sideways_face_each_other_along_their_axles(gone, says):
+    rows = [_side(*p) for i, p in enumerate(THREE) if i != gone]
+    assert dp.missing_wheels(rows, [], 4.0, "Thing", "a wheelbarrow") == says
+
+
+@pytest.mark.parametrize("gone", range(3))
+def test_a_place_a_found_wheel_points_to_is_named_on_a_model_that_lies_sideways_too(gone):
+    rows = [_side(*p) for i, p in enumerate(THREE) if i != gone]
+    x, z = THREE[gone]
+    assert dp.wheel_place([x, 0.4, z], rows + [_side(x, z)], 4.0) in dp.missing_wheels(rows, [[x, 0.4, z]], 4.0, "Thing", "a wheelbarrow")
+
+
+@pytest.mark.parametrize("last", [(1.0, 0.0, 0.0), None])
+def test_wheels_whose_axles_disagree_face_each_other_across_the_model(last):
+    rows = [_side(*p) for p in THREE[:2]] + [_side(*THREE[2], axle=last) if last else _row(*THREE[2])]
+    assert dp.missing_wheels(rows, [], 4.0, "Thing", "a wheelbarrow") == dp.missing_wheels(
+        [_row(*p) for p in THREE], [], 4.0, "Thing", "a wheelbarrow") != []
+
+
 def test_the_check_says_which_point_cut_nothing_and_why():
     rows = [{"point": [0.8, 0.4, 1.4], "why": "rough"}, {"point": [-0.8, 0.4, -1.4], "why": "round"}]
     words = dp.not_cut_words(rows, 4.0)
