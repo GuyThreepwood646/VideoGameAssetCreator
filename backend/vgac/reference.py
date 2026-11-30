@@ -265,6 +265,8 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
 }
 
 MAX_STRING_PARAM = 4000
+# The turn move is offered as "turn"; step 5 records the two clips it makes, and Try again sends them back.
+MOVE_NAMES_RECORDED = ("turn_left", "turn_right")
 
 
 def _match_option(value: Any, opts: list[Any]) -> Any:
@@ -316,6 +318,8 @@ def validate_params(stage: str, params: dict[str, Any] | None, category: str | N
                 out[key] = value
         elif t == "multiselect":
             opts = p.get("options") or []
+            if key == "moves":
+                opts = [*opts, *MOVE_NAMES_RECORDED]
             if not isinstance(value, list):
                 raise ValueError(f"{key} must be a list drawn from {opts}")
             value = [_match_option(v, opts) for v in value]
@@ -323,6 +327,8 @@ def validate_params(stage: str, params: dict[str, Any] | None, category: str | N
                 raise ValueError(f"{key} must be a list drawn from {opts}")
             out[key] = value
         elif t == "string":
+            if key == "lods" and isinstance(value, list) and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value):
+                value = out[key] = ", ".join(str(x) for x in value)  # step 6 records the ratios as a list, and Try again sends it back
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be text")
             if len(value) > MAX_STRING_PARAM:

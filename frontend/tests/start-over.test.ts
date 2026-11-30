@@ -16,6 +16,13 @@ test('a setting the version did not store is not invented', () => {
   assert.deepEqual(freshParams(null, SCHEMA), {})
 })
 
+test('a stored choice the step does not offer is left out, so the step works it out again', () => {
+  const select = (name: string, options: unknown[]) => ({ name, type: 'select', options, default: null }) as AdjustParam
+  const schema = [select('model', ['one', 'two']), select('engine', ['trellis', 'hy3d']), select('texture_size', [1024, 2048])]
+  assert.deepEqual(freshParams({ model: 'editor', engine: 'material', texture_size: '2048' }, schema), { texture_size: '2048' })
+  assert.deepEqual(freshParams({ model: 'two', engine: 'hy3d' }, schema), { model: 'two', engine: 'hy3d' })
+})
+
 test('seed names are recognised, other names are not', () => {
   assert.equal(isSeedName('seed'), true)
   assert.equal(isSeedName('face_closeup_seed_2'), false)
