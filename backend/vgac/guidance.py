@@ -654,6 +654,12 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                  "three-quarter views did not paint the face. Install the mediapipe package and the face landmarker model (setup), "
                  "then run the clean-up again."),
     },
+    "sign_backs_shown": {
+        "severity": "warn",
+        "ok": "Flattening the signs left no surface showing its back.",
+        "fail": ("Flattening a sign or panel left parts of the surface facing the wrong way. They can show as black marks. "
+                 "Look at the signs closely, or keep an earlier version."),
+    },
     "picture_projection": {
         "severity": "warn",
         "vars": lambda c: {"reason": _var(c, "reason") or "no reason was recorded"},

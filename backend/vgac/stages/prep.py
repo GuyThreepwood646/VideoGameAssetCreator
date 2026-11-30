@@ -1451,6 +1451,11 @@ def prep_checks(report: dict[str, Any], params: dict[str, Any], metrics: dict[st
     ff = (metrics.get("srcproject_face_finder") or {}).get("missing")
     if ff:  # the processor finder was asked for and is not there (nothing asked for: nothing said)
         checks.append(quality.check("face_finder", False, ff, "found", vars={"reason": ff}))
+    from .. import signface
+
+    backs = (((metrics.get("colour_per_face") or {}).get("sign_keep")) or {}).get("backs_shown")
+    if backs is not None and backs > signface.BACKS_MAX:  # flattening a sign left surfaces showing their backs
+        checks.append(quality.check("sign_backs_shown", False, int(backs), signface.BACKS_MAX))
     return checks
 
 

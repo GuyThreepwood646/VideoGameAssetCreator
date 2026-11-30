@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from vgac import face, glow, signface, signkeep, srcproject
+from vgac.stages import prep
 
 CREAM, INK, WALL = (0.95, 0.92, 0.84), (0.20, 0.55, 0.65), (0.30, 0.20, 0.15)
 
@@ -246,3 +247,46 @@ def test_the_sign_keep_treats_the_panels_of_an_angled_picture(tmp_path, monkeypa
                                     masks_for=lambda images: [np.zeros(im.shape[:2], bool) for im in images],
                                     panels_for=lambda images: [[_det("sign", box, mask)]] * len(images))
     assert rec["panels"][0]["applied"] and rec["kept"] == len(tris) > 0 and rec["camera"]["turn"] == 30.0
+
+
+def _canopy(path):
+    """A panel with a recess behind it, in section (x, z): the face, a short wall down from its edge and the underside
+    running back under the face, extruded in y. Every point is within a flattening's reach of the face."""
+    section = [(-1.0, 0.0), (0.0, 0.0), (0.5, 0.004), (0.5, -0.02), (-0.5, -0.016)]
+    pos = np.array([(x, y, z) for y in (-0.5, 0.5) for x, z in section])
+    n = len(section)
+    tris = []
+    for i in range(n - 1):
+        tris += [(i, i + 1, n + i + 1), (i, n + i + 1, n + i)]
+    uv = np.stack([(pos[:, 0] + 1) / 2, 0.5 - pos[:, 1]], axis=-1)
+    _write_glb(path, pos, np.array(tris), uv, np.full((16, 16, 3), 0.5))
+
+
+def test_flattening_never_leaves_a_surface_showing_its_back(tmp_path):
+    glb = tmp_path / "canopy.glb"
+    _canopy(glb)
+    before = face.load_mesh(glb)
+    signface.move_to_plane(glb, (-2.0, -1.0, 2.0, 1.0), 0.0, 0.03)
+    after = face.load_mesh(glb)
+    n = np.cross(*(after["verts"][after["faces"][:, k]] - after["verts"][after["faces"][:, 0]] for k in (1, 2)))
+    area = np.linalg.norm(n, axis=1)
+    flat = (np.abs(after["verts"][after["faces"]][:, :, 2]) < 1e-6).all(1) & (area > 1e-9)
+    assert not (flat & (n[:, 2] < 0)).any()   # no underside landed on the face, facing into the wall
+    assert not signface.turned_or_folded(before["verts"], after["verts"], before["faces"]).any()
+    assert signface.backs_shown(before, after) == 0
+    assert (after["verts"] != before["verts"]).any()   # the low ridge of the face itself is still flattened
+
+
+def test_a_triangle_turned_over_is_named_and_warned():
+    verts = np.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+    moved = verts.copy()
+    moved[2] = (0.0, -1.0, 0.0)
+    assert signface.turned_or_folded(verts, moved, np.array([(0, 1, 2)])).all()
+    mesh = lambda v: {"verts": v, "faces": np.array([(0, 1, 2)])}
+    assert signface.backs_shown(mesh(verts), mesh(moved)) > signface.BACKS_MAX
+
+    def named(backs):
+        metrics = {"colour_per_face": {"sign_keep": {"backs_shown": backs}}}
+        return [c for c in prep.prep_checks({}, {}, metrics, "environment", None) if c.get("name") == "sign_backs_shown"]
+
+    assert len(named(signface.BACKS_MAX + 1)) == 1 and not named(0)

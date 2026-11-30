@@ -53,6 +53,7 @@ HEADLINES: dict[str, str] = {
     "neck_join": "The seam between face and body paint may show at the neck",
     "look_applied": "The chosen look was not fully applied",
     "face_matches_picture": "The face does not match the picture well",
+    "sign_backs_shown": "A flattened sign may show black marks",
     "face_finder": "The eyes and mouth were not found, so the head was painted the older way",
     "hair_matches_picture": "The hair does not match the picture well",
     "hair_fit": "The library hairstyle does not fit the head well",

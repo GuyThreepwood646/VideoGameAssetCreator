@@ -83,6 +83,7 @@ NOTES: dict[str, tuple[str, str]] = {
     "head_build": ("by_hand", "The model still works with the body's own head. Build the 3D model again for another try, or accept it."),
     "albedo_range": ("by_hand", "Pure black or white comes from the picture. Redraw the front picture a little lighter or darker in the first step "
                                 "(Refine), then run Clean up for the game again."),
+    "sign_backs_shown": ("by_hand", "Look at the signs closely. If there are black marks, go back to an earlier version of this step."),
     "face_finder": ("by_hand", "Open Setup and check that the face finder is installed, then run Clean up for the game again."),
     "neck_join": ("by_hand", "No button moves this join on this version. Look at the neck from the front and the sides; if the line "
                              "shows, accept it or touch up the neck in the exported colour texture."),
