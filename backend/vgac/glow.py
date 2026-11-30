@@ -14,7 +14,8 @@ about a minute on a black map, and without the finishing when nothing glows. Bui
 
 A picture shows a lamp from one side. The finder's lights (not signs or windows, which are flat) therefore glow all round
 their part: the glow is carried along the surface into the texels no view saw, as far as the base colour stays the
-lamp's own (spread_lights).
+lamp's own (spread_lights). Not on buildings: what the light prompts find there is mostly lit windows, and the carry would
+light the wall round them.
 """
 from __future__ import annotations
 
@@ -294,7 +295,7 @@ def emission_map(mesh: dict[str, np.ndarray], kept: dict[str, Any], size: int,
         c = glow_compose(atlas, kept["views"], images, kept["n_primary"])
     em, alpha = c["base_color"], c["alpha"] > 0.5
     spread, t0 = 0, time.time()
-    if lights is not None and base is not None and any(np.asarray(g).max() > 0 for g in lights):
+    if kept.get("category") != "environment" and lights is not None and base is not None and any(np.asarray(g).max() > 0 for g in lights):
         heads = [v.name.startswith(srcproject.HEAD_VIEW) for v in kept["views"]]
         limgs = [np.clip(np.asarray(im), 0.0, 1.0) * np.asarray(g)[..., None] for im, g in zip(kept["images"], lights)]
         lpaint, lalpha, _ = srcproject.blend(atlas, c["projs"], limgs, kept["n_primary"], heads)
