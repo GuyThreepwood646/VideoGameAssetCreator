@@ -118,6 +118,9 @@
 // the hand-off requests and the preview scene stay in Assets/VGAC), and -vgacShowcase off leaves the preview scene out. An
 // equipped item whose prefab is not where attachments.json says is looked up by its name.
 //
+// Version 30: the collision meshes of a model with clips are hidden in every prefab. From Version 23 the clip import had
+// switched them back on, drawing them over the model.
+//
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
 using System;
@@ -133,7 +136,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "29";
+    public const string Version = "30";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -772,6 +775,7 @@ public static class VgacImport
             // An FBX with material slots (the hair's own material) is imported again by the clip settings above, which
             // puts the import's default materials back on the instance: the materials are assigned once more here.
             AssignMaterials(false);
+            HideColliderMeshes(instance);  // the same import switches the hidden collision meshes back on
             PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
             UnityEngine.Object.DestroyImmediate(instance);
             built = null;
@@ -1172,6 +1176,14 @@ public static class VgacImport
         }
         AssetDatabase.SaveAssets();
         return ctrl;
+    }
+
+    // The collision meshes' drawings, switched off: the shapes themselves are the colliders under Colliders. A moving piece's
+    // hull carries its collider on its own node, which stays on.
+    static void HideColliderMeshes(GameObject root)
+    {
+        foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
+            if (IsColliderName(mf.name) && mf.GetComponent<Collider>() == null) mf.gameObject.SetActive(false);
     }
 
     static float[] ParseFloats(string s)
