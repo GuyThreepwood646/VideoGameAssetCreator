@@ -98,7 +98,13 @@ turnaround: views [front,left,back,right,quarter,quarter2,top] (default front, l
 mesh: engine "trellis|hy3d", builder "trellis2|pixal3d" (trellis engine; with none given the category decides: humanoid builds with pixal3d, every other category with trellis2, and a humanoid falls back to trellis2 with a plain `metrics.builder_note` when its hair comes from the library, its model files are missing, or a step 2 picture is missing or flagged; a builder named in params, including the one a version was built with, always wins; pixal3d builds from the front, left, back and right views and is listed, and accepted, only when its model files are present; the knob lists each category's default in `by_category`; recorded in params, metrics.builder and metrics.recipe.mesh.builder; a build records metrics.camera_fov_deg and camera_fov_source), camera_angle (Pixal3D only, degrees 1 to 170; empty is the front picture's own estimate, "picture"; a number is "chosen"), input_view "concept|front|quarter", target_faces, texture_size, upsample (1024|1536), seed, remesh (bool), head_build (bool, humanoid; empty means off), head_crop (0.18 to 0.4, empty means 0.26)
 prep: height_m, symmetric (bool), pivot "base|center", smooth_angle, quarter_pictures (bool, humanoid, default true; false leaves the two three-quarter pictures out of the picture projection and the face pass)
 rig: template "auto|mixamo|generic|none", target_faces, group_per_vertex, bottom_center_origin, bend_test (bool)
-export: lods [ratios], collider "auto|hull|decompose|mesh|none" (default auto), collider_max_parts (1 to 32), formats [fbx, glb], unity (bool), clips_library "ual1|ual2|none", sprites (bool), sprite_directions, sprite_size
+export: lods [ratios], collider "auto|hull|decompose|mesh|none" (default auto), collider_max_parts (1 to 32), formats [fbx, glb], unity (bool), clips_library "ual1|ual2|none", drive_prefab (bool, default false, vehicle), sprites (bool), sprite_directions, sprite_size
+
+`drive_prefab`: step 6 writes `drive.json` (`backend/vgac/drive.py`: `ok`, `reason`, `wheels` of `node`, `radius`, `steer`,
+`drive`, `wheel_nodes`, `notes`) and passes it as `-vgacDrive`; the importer builds `<Name> (drive).prefab` or says why not
+(`unity_report.drivePrefab`, `driveMessage`, `driveNotes`, also in `metrics.unity_howto` and `unity_project_import`).
+It needs 3 or more wheels cut by step 5. Without the setting no argument, file, parameter or report entry is added. A drive
+prefab from an earlier import is never removed. A Unity project without the built-in Vehicles module is told why instead.
 
 ## Additions (2026-11-04)
 

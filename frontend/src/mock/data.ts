@@ -438,6 +438,7 @@ export const stages: StageInfo[] = [
       { name: 'movement_shape', label: 'Movement shape', type: 'select', options: ['auto', 'upright', 'along', 'box', 'none'], default: 'auto', categories: [...RIGGED_IDS] },
       { name: 'formats', label: 'Formats', type: 'multiselect', options: ['fbx', 'glb'], default: ['fbx', 'glb'] },
       { name: 'unity', label: 'Build Unity prefab', type: 'boolean', default: true },
+      { name: 'drive_prefab', label: 'Make it drivable in Unity', type: 'boolean', default: false, categories: ['vehicle'] },
       // Humanoids only (2.3): the shared human animation libraries.
       { name: 'clips_library', label: 'Clip library', type: 'select', options: ['ual1', 'ual2', 'none'], default: 'ual1', categories: ['humanoid'] },
       { name: 'sprites', label: 'Render sprite sheet', type: 'boolean', default: false },

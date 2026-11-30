@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import colliders, declared_parts, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
+from .. import colliders, declared_parts, drive, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
@@ -323,6 +323,34 @@ def sync_spring_script(src: Path | str, dest: Path | str) -> dict[str, Any]:
     return {"action": "current" if old == new else "kept_newer", "version": old, "previous": old}
 
 
+# The ready-to-drive prefab's runtime script, copied only into a project that is asked for that prefab.
+DRIVE_SCRIPT_REL = Path("Assets") / "VgacScripts" / "VgacDrive.cs"
+_DRIVE_VERSION_RE = re.compile(r"VgacDrive\s+Version\s+(\d+)")
+
+
+def drive_script_version(path: Path | str) -> int | None:
+    """The "// VgacDrive Version N" line of VgacDrive.cs; None when the file or the line is missing."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    m = _DRIVE_VERSION_RE.search(p.read_text(encoding="utf-8", errors="replace"))
+    return int(m.group(1)) if m else None
+
+
+def sync_drive_script(src: Path | str, dest: Path | str) -> dict[str, Any]:
+    """Copy VgacDrive.cs into a project when the copy there is missing or older, as sync_spring_script does."""
+    src_p, dest_p = Path(src), Path(dest)
+    if not src_p.is_file():
+        return {"action": "no_source", "version": None, "previous": drive_script_version(dest_p)}
+    new, old = drive_script_version(src_p), drive_script_version(dest_p)
+    existed = dest_p.is_file()
+    if not existed or old is None or (new is not None and old < new):
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_p, dest_p)
+        return {"action": "updated" if existed else "copied", "version": new, "previous": old}
+    return {"action": "current" if old == new else "kept_newer", "version": old, "previous": old}
+
+
 # --- Hand-off to an open Unity Editor ---------------------------------------------------------------------------------
 # Unity refuses to open a project in batch mode while the Editor has it open, which is the usual case for a game
 # maker's own project. Then the export leaves the importer's inputs and a request file in the project and the Editor
@@ -493,7 +521,7 @@ def handoff_to_editor(src_dir: Path | str, project: Path | str, name: str, args:
     for k, v in args.items():
         if k == "-vgacInput":
             value = rel_folder  # the Editor reads its inputs from the request's own folder
-        elif isinstance(v, Path) or (isinstance(v, str) and k in ("-vgacHitboxes", "-vgacColliders", "-vgacClipInfo", "-vgacClips", "-vgacSockets", "-vgacAttachments", "-vgacSprings")):
+        elif isinstance(v, Path) or (isinstance(v, str) and k in ("-vgacHitboxes", "-vgacColliders", "-vgacClipInfo", "-vgacClips", "-vgacSockets", "-vgacAttachments", "-vgacSprings", "-vgacDrive")):
             p = Path(v)
             # Inputs from this export's folder travel with the request; anything else (the shared clip library)
             # is read where it is.
@@ -1008,7 +1036,22 @@ def _unity_args(sc: StageContext, params: dict[str, Any], name: str) -> tuple[di
     sky = showcase_sky()
     if sky is not None:
         args["-vgacHdri"] = sky  # the showcase scene's sky and light, sun clipped (beauty.py)
+    args.update(_drive_args(sc, params))
     return args, flags, warnings
+
+
+def _drive_args(sc: StageContext, params: dict[str, Any]) -> dict[str, Any]:
+    """-vgacDrive drive.json when a vehicle's export asks for the ready-to-drive prefab; nothing at all otherwise.
+    drive.json says which wheels steer and push, or why there is no drive (drive.plan)."""
+    asset = getattr(sc, "asset", None)
+    if not params.get("drive_prefab") or getattr(asset, "category", None) != declared_parts.MOVEMENT_CATEGORY:
+        return {}
+    doc = _read_json(Path(sc.dir) / "anim_clips.json") or {}
+    hover = any(c.get("name") == "hover" for c in doc.get("clips") or [])
+    plan = drive.plan(doc.get("parts"), movement_manifest(asset), hover)
+    path = Path(sc.dir) / "drive.json"
+    path.write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    return {"-vgacDrive": path}
 
 
 def unity_metrics(report: dict[str, Any]) -> dict[str, Any]:
@@ -1042,7 +1085,9 @@ def unity_metrics(report: dict[str, Any]) -> dict[str, Any]:
             "clipFacing": report.get("clipFacing"), "facingMeasured": report.get("facingMeasured"),
             "bindFacing": report.get("bindFacing"),
             # Version 17, only when the hair is cut out or two-sided (hair from the library)
-            **{k: report[k] for k in ("hairCutout", "hairTwoSided") if report.get(k)}}
+            **{k: report[k] for k in ("hairCutout", "hairTwoSided") if report.get(k)},
+            # Version 31, only when the ready-to-drive prefab was asked for
+            **{k: report[k] for k in ("drivePrefab", "driveMessage", "driveNotes") if report.get(k)}}
 
 
 async def _unity(sc: StageContext, params: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -1735,7 +1780,8 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     check_export_room(sc.dir, name)  # refused before any export file is written
     sc.set_params(export_name=name, unity=bool(params.get("unity", True)), clips_library=params.get("clips_library", "ual1"),
                   sprites=bool(params.get("sprites", False)), sprite_directions=int(params.get("sprite_directions") or 8),
-                  sprite_size=int(params.get("sprite_size") or 128))
+                  sprite_size=int(params.get("sprite_size") or 128),
+                  **({"drive_prefab": True} if params.get("drive_prefab") else {}))
     if items.is_held_item(sc):
         await items.pivot_item(sc)  # the item's own files get their pivot at the grip
     pack_report = await steptime.run(sc, "pack", _pack(sc, params, name))
@@ -1749,7 +1795,7 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
                                 _moving_manifest(sc, pack_report), movement_manifest(sc.asset))
         line = socket_howto(unity_report.get("sockets") or [], unity_report.get("humanoidValid") is True)
         equipped = items.unity_line(unity_report, name)
-        sc.set_metrics(unity_howto=howto + ([line] if line else []) + ([equipped] if equipped else []))
+        sc.set_metrics(unity_howto=howto + ([line] if line else []) + ([equipped] if equipped else []) + drive.howto(unity_report))
     await steptime.run(sc, "sprites", _sprites(sc, params))
     await steptime.run(sc, "beauty", render_beauty(sc))  # the finish card's picture in realistic light (beauty.py)
     await steptime.run(sc, "judge", judge(sc))
@@ -1862,6 +1908,21 @@ def _project_args(sc: StageContext, args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _drive_into_project(args: dict[str, Any], sandbox: Path, proj: Path, importer: dict[str, Any]) -> None:
+    """The drive script travels with the importer (Assets/VgacScripts/VgacDrive.cs), only when the export asks for the
+    prefab, its plan can be built and the project could compile it: a refused vehicle leaves nothing behind. A project
+    that could not compile it gets that as the plan's reason."""
+    plan = _read_json(args.get("-vgacDrive")) or {}
+    if not plan.get("ok"):
+        return
+    problem = drive.project_problem(proj)
+    if problem:
+        Path(args["-vgacDrive"]).write_text(json.dumps({"ok": False, "reason": problem, "wheels": [], "wheel_nodes": [], "notes": []}),
+                                            encoding="utf-8")
+        return
+    importer["drive_script"] = sync_drive_script(Path(sandbox) / DRIVE_SCRIPT_REL, proj / DRIVE_SCRIPT_REL)
+
+
 async def import_into_project(sc: StageContext, name: str, params: dict[str, Any]) -> None:
     """Import this version's FBX into the project's Unity project (batch, or a hand-off to an open Editor) and record
     the outcome in metrics.unity_project_import. Nothing when no Unity project is set."""
@@ -1888,6 +1949,8 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
         importer["spring_script"] = sync_spring_script(Path(sc.settings.unity_project) / SPRING_SCRIPT_REL, proj / SPRING_SCRIPT_REL)
     args, flags, _ = _unity_args(sc, params, name)  # the sandbox import already recorded any clips warning
     args = _project_args(sc, args)
+    if script_src is not None:
+        _drive_into_project(args, Path(sc.settings.unity_project), proj, importer)
     unity_ok = bool(sc.settings.unity_exe) and Path(sc.settings.unity_exe).is_file()
     if unity_ok and unity_project_open(proj):
         # The Editor has the project open, so batch mode would be refused: hand the import to the open Editor.
@@ -1916,7 +1979,8 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
             report = {"ok": False, "error": "Unity wrote no report; the project may not compile or the importer script is missing"}
         sc.set_metrics(unity_project_import={"ok": bool(report.get("ok")), "project": str(proj), "prefab": report.get("prefab", ""),
                                              "error": (report.get("error") or "")[:300], "importer": importer,
-                                             "importer_version": report.get("importer_version")})
+                                             "importer_version": report.get("importer_version"),
+                                             **{k: report[k] for k in ("drivePrefab", "driveMessage") if report.get(k)}})
     except Exception as e:  # noqa: BLE001
         sc.set_metrics(unity_project_import={"ok": False, "project": str(proj), "error": str(e)[-500:], "importer": importer})
 
