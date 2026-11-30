@@ -1753,14 +1753,17 @@ def model_label_long(mid: str) -> str:
 
 
 def suggest(category: str, style: str, platform: str, categories: list[dict[str, Any]], styles: list[dict[str, Any]],
-            platforms: list[dict[str, Any]]) -> dict[str, Any]:
+            platforms: list[dict[str, Any]], project_lock: dict[str, Any] | None = None) -> dict[str, Any]:
+    from . import reference
+
     cat = next((c for c in categories if c["id"] == category), None) or {}
     sty = next((s for s in styles if s["id"] == style), None) or {}
     plat = next((p for p in platforms if p["id"] == platform), None) or {}
-    model = sty.get("model") or "zturbo"
+    model, why = reference.painter(reference.step1_lock(project_lock, style), style, platform)
     reasons = []
-    if style == "painted" and platform in ("high",):
-        model = "zbase"
+    if why == "project":
+        reasons.append("it is the painter this project's look names")
+    elif why == "showcase":
         reasons.append("a showcase target deserves the slower, higher-quality model")
     elif style == "painted":
         reasons.append("the fastest painted look at this size")

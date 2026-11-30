@@ -1040,7 +1040,7 @@ export const api = {
   checkTiers: () => get<CheckTiers>('/api/check-tiers'),
   models: () => get<ModelInfo[]>('/api/models'),
   credits: () => get<CreditsAnswer>('/api/credits'),
-  suggest: (params: { category?: string; style?: string; platform?: string }) => get<Suggestion>('/api/suggest' + q(params)),
+  suggest: (params: { category?: string; style?: string; platform?: string; project_id?: string }) => get<Suggestion>('/api/suggest' + q(params)),
   recipe: (params: { style: string; category: string; platform: string }) => get<Recipe>('/api/recipe' + q(params)),
   stylePresets: () => get<LookPreset[]>('/api/style-presets'),
 

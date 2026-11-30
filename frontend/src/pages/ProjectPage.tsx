@@ -649,14 +649,14 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   useEffect(() => {
     if (!category || !style) return
     let alive = true
-    api.suggest({ category, style, platform }).then(
+    api.suggest({ category, style, platform, project_id: project.id }).then(
       (s) => alive && setSuggestion(s),
       () => alive && setSuggestion(suggestFallback(category, style, platform, ref)),
     )
     return () => {
       alive = false
     }
-  }, [category, style, platform, ref])
+  }, [category, style, platform, ref, project.id, project.style_lock])
 
   // As the person types, look for carried-item words (the list lives in the backend's data/items.yaml).
   useEffect(() => {
@@ -725,7 +725,8 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         prompt: prompt.trim(),
         ...(folderId ? { folder_id: folderId } : {}),
         ...(partsTyped ? { parts: parts.map((name) => ({ name })) } : {}),
-        ...(chosenModel && !fromPicture && !fromModel ? { concept_model: chosenModel } : {}),
+        // Only a painter the person picked: sent otherwise, the suggestion would count as their choice from then on.
+        ...(model && !fromPicture && !fromModel ? { concept_model: model } : {}),
         ...(fromPicture && picture ? { image: picture.dataUrl } : {}),
         // A box round the main person cuts the photo first; the people found are recorded with it (no box = the whole photo).
         ...(features.length && !fromModel

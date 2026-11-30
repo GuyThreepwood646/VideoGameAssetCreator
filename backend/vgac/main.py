@@ -685,10 +685,11 @@ def recipe_(style: str = "painted", category: str = "humanoid", platform: str = 
 
 
 @app.get("/api/suggest")
-def suggest_(category: str = "humanoid", style: str = "painted", platform: str = "pc_mid",
+def suggest_(category: str = "humanoid", style: str = "painted", platform: str = "pc_mid", project_id: str | None = None,
              db: Session = Depends(get_session)) -> dict[str, Any]:
     from . import guidance
-    res = guidance.suggest(category, style, platform, reference.categories(), reference.styles(), reference.platforms())
+    lock = _project(db, project_id).style_lock if project_id else None
+    res = guidance.suggest(category, style, platform, reference.categories(), reference.styles(), reference.platforms(), lock)
     return estimates.suggest_with_history(db, res, category, platform)
 
 

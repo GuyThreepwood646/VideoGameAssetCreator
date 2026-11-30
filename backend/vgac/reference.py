@@ -597,6 +597,32 @@ def style_presets() -> list[dict[str, Any]]:
     return out
 
 
+def step1_lock(project_lock: dict[str, Any] | None, style_id: str | None) -> dict[str, Any]:
+    """The look settings step 1 paints an asset with: the project's, or, when the asset's look is not the project's
+    (the person chose another for it), that look's own words, painter, add-ons, palette and avoid list. The project's
+    rules apply either way. A project that names no look (a custom one with nothing it is based on) keeps its own."""
+    lock = project_lock or {}
+    base = lock.get("preset") or lock.get("based_on")
+    if not base or not style_id or style_id == base:
+        return lock
+    own = next((p["style_lock"] for p in style_presets() if p["id"] == style_id), None)
+    return lock if own is None else {**own, "rules": list(lock.get("rules") or [])}
+
+
+def painter(lock: dict[str, Any], style_id: str | None, platform_id: str | None) -> tuple[str, str]:
+    """The painter for step 1 when nobody chose one for the asset: (model id, "project" | "showcase" | "look").
+    "project": the look settings name a painter other than their look's own. "showcase": a painted asset for the
+    showcase platform gets the slower, higher-quality one. `lock` is step1_lock's answer."""
+    s = next((x for x in styles() if x["id"] == style_id), None) or {}
+    own = lock.get("model")
+    preset = next((p["style_lock"] for p in style_presets() if p["id"] == lock.get("preset")), None) or {}
+    if own and own != preset.get("model"):
+        return own, "project"
+    if style_id == "painted" and platform_id == "high":
+        return "zbase", "showcase"
+    return s.get("model") or own or "zturbo", "look"
+
+
 # --- Add-ons (data/addons.yaml, plus the person's own in user_addons.py) --------------------------------------------
 #
 # The registry is the only list of add-ons: the tested ones in data/addons.yaml, then the person's own from

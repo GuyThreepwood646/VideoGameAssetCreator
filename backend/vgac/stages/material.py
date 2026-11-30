@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .. import library, quality
+from .. import library, quality, reference
 from ..db import _iso, utcnow
 from ..graphs.material import (TRIAL_DRAW, UPSCALE_OUT, crop_margin, derive_maps, draw_size, is_wood, make_seamless, seam_error, t2i_graph,
                                upscale_graph, upscale_plan, wrap_pad)
@@ -24,7 +24,7 @@ MAP_KEYS = ("base_color", "normal", "roughness", "height", "metallic", "tile_pre
 
 
 def _prompt(sc: StageContext, params: dict[str, Any]) -> str:
-    lock = sc.project.style_lock or {}
+    lock = reference.step1_lock(sc.project.style_lock, getattr(sc.asset, "style_preset", None))
     base = (params.get("prompt_override") or "").strip() or sc.asset.prompt.strip()
     block = (lock.get("prompt_block") or "").strip()
     return f"{base} {block}".strip() if block else base
