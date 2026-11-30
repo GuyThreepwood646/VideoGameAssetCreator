@@ -28,7 +28,7 @@ const H = (plain: string, meaning: string, why: string, technical: string): Help
 // Stages
 // ---------------------------------------------------------------------------
 
-// The Describe the change box where typed changes are not used (steps 4 to 6, and a four-view build at step 3).
+// The Describe the change box where typed changes are not used (step 6, a four-view build at step 3, a material).
 export const WORDS_NOT_READ = 'Typed changes are not used here yet. See below.'
 // placeholder: the example shown in the empty "Describe the change" box of this step.
 // Time estimates are not kept here: they come from GET /api/stages (see stageEstimate).
@@ -63,7 +63,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Clean up for the game',
     verb: 'Clean up for the game',
     gerund: 'Cleaning up for the game',
-    placeholder: WORDS_NOT_READ,
+    placeholder: 'e.g. more scratches on the left shoulder',
     tech: 'Retopology, UV unwrap, texture bake',
     help: H('Clean up for the game', 'Turns the model to face forward, sets its real size, puts its anchor point at the base, removes stray bits and checks the textures.', 'Game engines expect models at the right scale, facing the right way, with a clean surface and textures painted for that surface.', 'Retopology, UV unwrap, texture bake'),
   },
@@ -71,7 +71,7 @@ export const STAGE_TEXT: Record<StageId, StageText> = {
     plain: 'Make it move',
     verb: 'Make it move',
     gerund: 'Adding a skeleton',
-    placeholder: WORDS_NOT_READ,
+    placeholder: 'e.g. the backpack should be stiff',
     tech: 'Rigging, skin weights, animation',
     help: H('Make it move', 'Puts a skeleton inside the model, joins the surface to it, and makes the full set of moves for it.', 'Without a skeleton the model cannot animate.', 'Rigging, skin weights, animation'),
   },
@@ -188,10 +188,10 @@ export function stageVerb(stage: StageId, info?: StageInfo | null): string {
 
 // The example in the Describe the change box. It fits the kind of thing being made, so a chest is not offered a helmet (UI-36).
 const CHANGE_EXAMPLES: Record<string, Partial<Record<StageId, string>>> = {
-  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base' },
-  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs' },
-  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood' },
-  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls' },
+  prop: { concept: 'e.g. make the lid rounder and the metal darker', turnaround: 'e.g. the back view should show the hinges', mesh: 'e.g. thicker corners and a flatter base', prep: 'e.g. dirt on the left side', rig: 'e.g. the lid should open' },
+  creature: { concept: 'e.g. longer horns and a thicker tail', turnaround: 'e.g. the back view should show the spikes', mesh: 'e.g. rounder belly and thicker legs', prep: 'e.g. darker stripes on the back', rig: 'e.g. the saddle should be stiff' },
+  vehicle: { concept: 'e.g. bigger wheels and a lower roof', turnaround: 'e.g. the back view should show the exhaust', mesh: 'e.g. sharper edges on the hood', prep: 'e.g. rust on the front', rig: 'e.g. the left door should open' },
+  scenery: { concept: 'e.g. more moss on the stones and a wider archway', turnaround: 'e.g. the back view should show the steps', mesh: 'e.g. flatter ground and thicker walls', prep: 'e.g. moss on the left wall', rig: 'e.g. the gate should slide open' },
 }
 export function stagePlaceholder(stage: StageId, category?: string, reads = true): string {
   if (!reads) return WORDS_NOT_READ

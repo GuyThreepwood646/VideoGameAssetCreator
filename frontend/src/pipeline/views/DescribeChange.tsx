@@ -35,7 +35,7 @@ function maskPng(bytes: Uint8ClampedArray<ArrayBuffer>, width: number, height: n
 
 type Marking = { session: PaintSession; handle: MarkTool; end: () => void; camera: () => THREE.Camera | null }
 
-export function DescribeChange({ model, versionId, blocked, onMarking, onSaved }: { model: ViewerModel | null; versionId: string; blocked: string | null; onMarking: (mark: MarkTool | null) => void; onSaved?: () => void }) {
+export function DescribeChange({ model, versionId, words, blocked, onMarking, onSaved }: { words?: { text: string; nonce: number } | null; model: ViewerModel | null; versionId: string; blocked: string | null; onMarking: (mark: MarkTool | null) => void; onSaved?: () => void }) {
   const [settings, setSettings] = useState<PaintSettings>(MARK)
   const settingsRef = useRef(settings)
   useEffect(() => {
@@ -47,6 +47,11 @@ export function DescribeChange({ model, versionId, blocked, onMarking, onSaved }
   const [relief, setRelief] = useState(false)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
+  useEffect(() => {
+    if (!words) return
+    setInstruction(words.text)
+    setNote('Your words are filled in. Press Mark an area, then paint the spot they are about.')
+  }, [words?.nonce]) // eslint-disable-line react-hooks/exhaustive-deps
   const current = useRef<Marking | null>(null)
   const onMarkingRef = useRef(onMarking)
   useEffect(() => {

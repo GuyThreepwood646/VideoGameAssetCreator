@@ -77,6 +77,7 @@ Running stages (all return {job, version})
   `metrics.views.<view>.method` is `edit`); a plain redraw, several views or all views are drawn from the concept.
   `views` on any other step is a 400.
 - A refine whose words would change nothing answers 409 with a plain sentence and makes no version or job: steps prep, rig and export, a 3D build that is not a one-picture TRELLIS one, and every material step but concept (`change_words.py`). An autopilot `refine` fix on prep, rig or export answers 400.
+- POST /api/versions/{vid}/read-change  body { "text": str } on a done prep or rig version: `{actions, params, not_understood, instead}`. Each action has `kind` (adjust, again, open or none), `line`, `scope`, `keeps`, `words` (the part of the text used) and, by kind, `params`, `find`, `knob`, `stage` or `ui`. `params` is every adjust action together, to send to POST adjust. Starts no job and writes nothing. 400 for another step, 409 for a painted or shaped clean-up.
 - POST /api/versions/{vid}/adjust  body { "params": {...} }
   New version in the same stage with parent = vid, produced by re-running the deterministic part with new params.
 - POST /api/versions/{vid}/select -> marks it selected for its stage (and unselects siblings).

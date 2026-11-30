@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
 from . import report as bug_report_mod
-from . import __version__, asset_size, autopilot, cardmem, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, autopilot, cardmem, change_resolve, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, read_change, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -1297,6 +1297,31 @@ def _refine_views(parent: Version, body: RefineIn) -> list[str] | None:
         if view not in have:
             raise HTTPException(400, f"this version has no {view} view to redraw")
     return wanted
+
+
+class ReadChangeIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/api/versions/{vid}/read-change")
+def read_change_version(vid: str, body: ReadChangeIn, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """What the typed words would do on this version (change_resolve.py). Starts no job and writes nothing."""
+    v = _version(db, vid)
+    if v.status != "done":
+        raise HTTPException(409, f"version is {v.status}, not done")
+    if v.stage not in read_change.STEPS:
+        raise HTTPException(400, "typed changes are read at steps 4 and 5")
+    if (why := paintsave.refusal(v)):
+        raise HTTPException(409, why)
+    a = _asset(db, v.asset_id)
+    facts = change_resolve.Facts(a.category, platform=a.platform_target, face_matters=a.face_matters is not False, metrics=v.metrics or {},
+                                 size_answer=a.size, reading=asset_size.reading(a.category, a.prompt) if asset_size.sized(a.category)
+                                 and not asset_size.on_grid(a.category) else None)
+    out = change_resolve.read_change(v.stage, facts, redo.used(v), body.text)
+    # What the page must say about where a change made from this version ends up.
+    kept = pipeline.selected(db, a.id, v.stage)
+    busy = db.query(Version).filter(Version.asset_id == a.id, Version.stage == v.stage, Version.status.in_(("queued", "running"))).count()
+    return {**out, "kept": {"none_kept": kept is None, "from_kept": kept is not None and kept.id == v.id}, "busy": busy > 0}
 
 
 @app.post("/api/versions/{vid}/refine")

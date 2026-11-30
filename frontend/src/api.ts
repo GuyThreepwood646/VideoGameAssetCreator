@@ -457,6 +457,8 @@ export type StageInfo = {
   technical_short?: string
   help?: HelpText
   estimate_seconds?: number
+  // "history" when the time rests on runs on this machine, "default" when it is only the stated figure.
+  estimate_basis?: 'history' | 'default'
   // Set when the time with both cards and with one differ by 30 percent: "about 5 minutes with both cards, about 17 minutes with one".
   estimate_note?: string
 }
@@ -467,6 +469,7 @@ export type Suggestion = {
   reason: string
   budgets: { triangles: number; texture: number }
   estimates: Record<string, number>
+  estimate_basis?: Record<string, 'history' | 'default'>
   total_minutes?: number
   platform_label?: string
   category_label?: string
@@ -1140,6 +1143,8 @@ export const api = {
   runStage: (assetId: string, stage: StageId, body: RunStageBody = {}) =>
     post<RunResult | RunResult[]>(`/api/assets/${assetId}/stages/${stage}/run`, body),
   refine: (vid: string, body: RefineBody) => post<RunResult>(`/api/versions/${vid}/refine`, body),
+  // What typed words would do on a step 4 or 5 version; starts nothing.
+  readChange: (vid: string, text: string) => post<import('./pipeline/changeConfirm').ReadResult>(`/api/versions/${vid}/read-change`, { text }),
   fixPlan: (vid: string, checks: string[]) => post<FixPlan>(`/api/versions/${vid}/fix-plan`, { checks }),
   // "Upscale it": a new step 1 version, the picture made bigger and checked again.
   upscale: (vid: string) => post<RunResult>(`/api/versions/${vid}/upscale`),

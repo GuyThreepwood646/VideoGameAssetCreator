@@ -46,7 +46,7 @@ const TEXTURE_TECH: Record<string, string> = {
 
 // Hair from the library at Clean up (metrics.hair_library on the prep version).
 
-export function MeshView({ version, category, asset, hairFocus, onFix, onChanged }: { version: Version; category?: string; asset?: Asset; hairFocus?: number | null; onFix?: (fix: FixAction) => void; onChanged?: () => void }) {
+export function MeshView({ version, category, asset, hairFocus, describeWords, onFix, onChanged }: { version: Version; category?: string; asset?: Asset; hairFocus?: number | null; describeWords?: { text: string; nonce: number } | null; onFix?: (fix: FixAction) => void; onChanged?: () => void }) {
   // With a library hairstyle the viewer shows the body with its hair (with_hair_glb), else the model as it is.
   const glb = libraryUrl(version.files.with_hair_glb ?? version.files.glb)
   const libHair = version.stage === 'prep' ? ((version.metrics?.hair_library ?? null) as LibraryHairMetrics | null) : null
@@ -237,6 +237,7 @@ export function MeshView({ version, category, asset, hairFocus, onFix, onChanged
         <DescribeChange
           model={model}
           versionId={version.id}
+          words={describeWords}
           blocked={describeBlocked}
           onMarking={(next) => {
             if (next) {

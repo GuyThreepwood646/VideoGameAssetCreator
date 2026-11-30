@@ -27,7 +27,7 @@ test('the ways offered are settings the asset has and tools its page shows', () 
 
 test('no box asks for a typed change the step does not use', () => {
   for (const c of ['humanoid', 'prop_rigid', 'quadruped', 'vehicle', 'environment', 'material']) {
-    for (const s of ['prep', 'rig', 'export'] as const) assert.equal(stagePlaceholder(s, c), WORDS_NOT_READ, `${s} ${c}`)
+    assert.equal(stagePlaceholder('export', c), WORDS_NOT_READ, c)
     assert.equal(stagePlaceholder('mesh', c, false), WORDS_NOT_READ)
     for (const s of ['concept', 'turnaround', 'mesh'] as const) assert.match(stagePlaceholder(s, c), /^e\.g\. /, `${s} ${c}`)
   }
