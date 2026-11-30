@@ -118,18 +118,20 @@
 // the hand-off requests and the preview scene stay in Assets/VGAC), and -vgacShowcase off leaves the preview scene out. An
 // equipped item whose prefab is not where attachments.json says is looked up by its name.
 //
-// Version 30: a measured walk or run speed is metres per second on that model and is placed as it is. -vgacSpeedScale applies
+// Version 30: the collision meshes of a model with clips are hidden in every prefab. From Version 23 the clip import had
+// switched them back on, drawing them over the model.
+//
+// Version 31: a measured walk or run speed is metres per second on that model and is placed as it is. -vgacSpeedScale applies
 // only to the fall-back speeds (1.4 and 3.5, and the glide's 3.5); before, it also multiplied a creature's measured walk.
 //
-// Version 31: the ready-to-drive prefab. With -vgacDrive <drive.json> (a vehicle whose export asks for it; backend/vgac/
+// Also Version 31: the ready-to-drive prefab. With -vgacDrive <drive.json> (a vehicle whose export asks for it; backend/vgac/
 // drive.py says which wheels steer and push, or why there is none) a second prefab "<Name> (drive).prefab" is built: a new
 // root with a Rigidbody, a WheelCollider per wheel and Assets/VgacScripts/VgacDrive.cs (found by name, so a project without
 // it still compiles) over a copy of the model. The wheels' own collision shapes and every kinematic Rigidbody come off, the
 // body's shapes are made convex, and its controller has no wheel layers: the script turns the wheels. The normal prefab, its
 // controller and the preview scene are the same with or without it. A drive prefab from an earlier import is never removed;
 // when none can be built now, the report says that one is out of date. Since Version 31 what the clip import reverts on the
-// instance is set again after it: the hidden collision meshes (drawn over the model from Version 23), the platform's LOD
-// switch heights, foliage cross-fade, scenery static flags and root motion off. A character's reset to its bind pose is also
+// instance is set again after it, beside the collision meshes of Version 30: the platform's LOD switch heights, foliage cross-fade, scenery static flags and root motion off. A character's reset to its bind pose is also
 // reverted by that import and is not yet made again.
 //
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
