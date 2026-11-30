@@ -230,11 +230,15 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     moves step writes for characters). -> the moving_parts check, or None when the asset declared no such part (then
     nothing here touches the version: no param, no metric, no file). metrics.moving_cut: the pass's report."""
     declared = [p for p in (sc.asset.parts or []) if p.get("kind") in declared_parts.MOVING_KINDS]
-    points = moving_points_for(sc)
+    answer = getattr(sc.asset, "movement", None) or []
+    points = [] if "none" in answer else moving_points_for(sc)
     # a part the description says the item has none of is left alone unless the person placed points for it
     placed = {p["name"].lower() for p in points}
+    # (a "wheels" answer to "How does it move?" wins over the description)
+    wheeled = set(answer).intersection(declared_parts.WHEELED)
     none_said = [p["name"] for p in declared
-                 if p["name"].lower() not in placed and declared_parts.said_none(p["name"], getattr(sc.asset, "prompt", None))]
+                 if p["name"].lower() not in placed and declared_parts.said_none(p["name"], getattr(sc.asset, "prompt", None))
+                 and not (wheeled and p["name"].lower() in ("wheel", declared_parts.WHEEL_PART))]
     declared = [p for p in declared if p["name"] not in none_said]
     note = [quality.check("moving_parts", True, 0, 0, vars={"moved": [], "none_said": none_said})] if none_said else []
     hover = hover_for(sc)

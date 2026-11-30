@@ -145,25 +145,139 @@ def _no_wheels(part_name: Any, name: Any, prompt: Any) -> bool:
     return bool(last) and last[0] in wheel_words and bool(words.intersection(HOVER_WORDS)) and not words.intersection(wheel_words)
 
 
-def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str]) -> list[dict[str, str]]:
+# "How does it move?" (db.Asset.movement): asked for vehicles. Several answers may be given; "none" stands alone.
+# Not answered: the app reads the name and the description (guess_movement).
+MOVEMENT_CATEGORY = "vehicle"
+MOVEMENTS = ("wheels", "tracks", "hover", "jets", "legs", "rails", "water", "wings", "none")
+WHEELED = ("wheels", "rails")  # answers that get a spin part for the wheels
+GROUND_GEAR = ("wheels", "tracks", "legs", "rails")  # a vehicle on any of these stands on the ground
+WHEEL_PART = "wheels"
+# Words that say how a vehicle moves, for a question that was not answered.
+MOVEMENT_WORDS = {
+    "wheels": ("wheel", "wheels", "wheeled", "tyre", "tyres", "tire", "tires"),
+    "tracks": ("tracks", "tracked", "caterpillar", "halftrack"),
+    "hover": ("hover", "hovers", "hovering", "hovercraft", "float", "floats", "floating", "levitate", "levitates",
+              "levitating", "drone", "drones"),
+    "jets": ("rocket", "rockets", "jet", "jets", "thruster", "thrusters"),
+    "legs": ("legs", "legged", "mech", "mecha", "walker"),
+    "rails": ("train", "locomotive", "tram", "railway", "railroad", "minecart"),
+    "water": ("boat", "boats", "rowboat", "sailboat", "speedboat", "motorboat", "lifeboat", "steamboat", "ship", "ships",
+              "sail", "sails", "sailing", "yacht", "canoe", "raft", "submarine", "barge"),
+    "wings": ("wing", "wings", "winged", "plane", "airplane", "aeroplane", "aircraft", "glider", "biplane"),
+}
+FLOAT_ONLY = ("float", "floats", "floating")  # beside a boat word these mean on the water, not in the air
+# Names of things that usually run on wheels: they count only when nothing else says how it moves.
+USUALLY_WHEELED = ("wheelbarrow", "car", "truck", "lorry", "van", "bus", "buggy", "cart", "handcart", "wagon", "bicycle", "bike",
+                   "motorbike", "motorcycle", "trolley", "jeep", "tractor", "kart", "carriage")
+
+
+def clean_movement(v: Any, category: str | None) -> list[str] | None:
+    """The answer in a fixed order, or None when nothing is ticked. Raises PartError."""
+    if v is None or v == []:
+        return None
+    if category != MOVEMENT_CATEGORY:
+        raise PartError("How it moves is asked for vehicles only.")
+    if not isinstance(v, list) or any(x not in MOVEMENTS for x in v):
+        raise PartError(f"How it moves is one or more of: {', '.join(MOVEMENTS)}.")
+    if "none" in v and len(set(v)) > 1:
+        raise PartError("'Does not move' cannot be ticked together with a way of moving.")
+    return [m for m in MOVEMENTS if m in v]
+
+
+def guess_movement(name: Any, prompt: Any) -> list[str]:
+    """How the name and description say a vehicle moves; empty when they do not say. "No wheels" says nothing for
+    wheels."""
+    words: list[str] = []
+    for text in (name, prompt):
+        w = _words(text or "")
+        for i, word in enumerate(w):
+            before, after = w[max(i - 2, 0):i], w[i + 1:i + 2]
+            if before[-1:] in (["no"], ["without"]) or before in (["no", "any"], ["without", "any"]):
+                continue
+            if (word == "jet" and after == ["black"]) or (word == "wing" and after in (["mirror"], ["mirrors"])):
+                continue
+            if word in ("ship", "ships") and before[-1:] in (["space"], ["star"]):
+                continue
+            words.append(word)
+    have = set(words)
+    found = {m for m, names in MOVEMENT_WORDS.items() if have.intersection(names)}
+    if "water" in found and not have.intersection(set(MOVEMENT_WORDS["hover"]) - set(FLOAT_ONLY)):
+        found.discard("hover")
+    usually = bool(have.intersection(USUALLY_WHEELED))
+    if "tank" in have and not usually and "wheels" not in found:  # "a fuel tank truck" is a truck
+        found.add("tracks")
+    if (usually and not found.intersection(("hover", "water", "tracks", "legs", "rails"))
+            and not said_none(WHEEL_PART, f"{name or ''}. {prompt or ''}")):
+        found.add("wheels")
+    return [m for m in MOVEMENTS if m in found]
+
+
+def movement_in_force(category: str | None, movement: list[str] | None, name: Any, prompt: Any) -> list[str]:
+    """The person's answer, else what the name and description say; empty for other categories."""
+    if category != MOVEMENT_CATEGORY:
+        return []
+    return list(movement) if movement else guess_movement(name, prompt)
+
+
+def movement_prompt(category: dict[str, Any], force: list[str]) -> tuple[str, str]:
+    """(the sentences the step 1 prompt adds, the terms to keep out), from the category's `movement` data. A term is
+    never kept out when the thing it names is also ticked."""
+    rows = category.get("movement") or {}
+    add = " ".join(rows[m]["add"] for m in force if (rows.get(m) or {}).get("add"))
+    avoid_words = category.get("movement_avoid_words") or {}
+    taken = set(force) | ({"tyres"} if "wheels" in force else set())
+    keys = dict.fromkeys(k for m in force for k in (rows.get(m) or {}).get("avoid") or [])
+    return add, ", ".join(avoid_words[k] for k in keys if k not in taken and k in avoid_words)
+
+
+def floats_clear(force: list[str]) -> bool:
+    """True when the picture shows the vehicle off the ground: it hovers and nothing it stands on is ticked."""
+    return "hover" in force and not set(force).intersection(GROUND_GEAR)
+
+
+def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str],
+                  movement: list[str] | None = None) -> list[dict[str, str]]:
     """The parts a new asset starts with when the person named none: the moving part the item's own name names (a
     gate gets a gate leaf, a chest a lid, a wheelbarrow a wheel), else the description's, else the category's fallback
-    names. Kinds come from the name and the category. An object with no such word and no fallback gets no part."""
+    names. Kinds come from the name and the category. An object with no such word and no fallback gets no part.
+    A vehicle's wheels come from how it moves (movement_in_force), beside a door or hatch its words name."""
     allowed = kinds_for(category)
+    vehicle = category == MOVEMENT_CATEGORY
+    force = movement_in_force(category, movement, name, prompt)
+    if "none" in force:
+        return []
+    named: list[dict[str, str]] = []
     for text in (name, prompt):
         words = set(_words(text or ""))
         for names, label, kind in ITEM_PARTS:
+            if vehicle and kind == "spin":
+                continue
             if kind in allowed and words.intersection(names) and not _no_wheels(label, name, prompt):
-                return [{"name": label, "kind": kind}]
+                named = [{"name": label, "kind": kind}]
+                break
+        if named:
+            break
+    if named and not vehicle:
+        return named
+    if force:
+        return ([{"name": WHEEL_PART, "kind": "spin"}] if set(force).intersection(WHEELED) else []) + named
     # Rows from the category's fallback carry "from": "category": the picture is not asked to draw them (concept.py).
-    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"} for n in fallback if not _no_wheels(n, name, prompt)]
+    return [{"name": n, "kind": kind_from_name(n, category), "from": "category"}
+            for n in fallback if not _no_wheels(n, name, prompt)] + named
 
 
-def default_hover(category: str | None, name: Any, prompt: Any) -> dict[str, float] | None:
+def default_hover(category: str | None, name: Any, prompt: Any,
+                  movement: list[str] | None = None) -> dict[str, float] | None:
     """The Hover values a new asset starts with when its name or description names something that floats: a gentle
-    bob, or bob plus tilt for a boat. None when nothing names it or the category has no skeleton (HOVER_CATEGORIES)."""
+    bob, or bob plus tilt for a boat. None when nothing names it or the category has no skeleton (HOVER_CATEGORIES).
+    A vehicle goes by how it moves: hovering bobs, on the water it bobs and tilts."""
     if category not in HOVER_CATEGORIES:
         return None
+    if category == MOVEMENT_CATEGORY:
+        force = movement_in_force(category, movement, name, prompt)
+        if "water" in force:
+            return dict(HOVER_START["boat"])
+        return dict(HOVER_START["float"]) if "hover" in force else None
     words = set(_words(name or "")) | set(_words(prompt or ""))
     if not words.intersection(HOVER_WORDS):
         return None

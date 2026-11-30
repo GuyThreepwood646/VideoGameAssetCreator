@@ -128,6 +128,8 @@ class Asset(Base):
     # Hover: the settings from the setup form (declared_parts.HOVER_OFF), NULL = off. The rig step's own settings (the
     # version's parts file) win over these.
     hover_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "How does it move?" for a vehicle (declared_parts.MOVEMENTS), NULL = not answered.
+    movement_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the character is made of, the person's own answer from the two tick boxes on step 1 (never a rewrite of the
     # description): wears_armour = "wears metal armour", body_is_metal = "its body is metal (a robot, a statue)". None = never
     # answered: the clean-up then reads the description (skinmetal.armoured / metal_body). True or False wins over the
@@ -186,6 +188,15 @@ class Asset(Base):
     @hover.setter
     def hover(self, value: dict[str, float | bool] | None) -> None:
         self.hover_json = _dumps(value) if value is not None else None
+
+    @property
+    def movement(self) -> list[str] | None:
+        """The answer to "How does it move?" (declared_parts.MOVEMENTS), None when not answered."""
+        return _loads(self.movement_json, None) if self.movement_json else None
+
+    @movement.setter
+    def movement(self, value: list[str] | None) -> None:
+        self.movement_json = _dumps(value) if value else None
 
     @property
     def hair(self) -> dict[str, Any] | None:
@@ -340,7 +351,7 @@ def unkeep_stopped_and_failed(engine) -> int:
 
 _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json": "TEXT"}, "asset": {"base_asset_id": "VARCHAR(36)", "variant_change": "TEXT", "concept_model": "VARCHAR(50)", "autopilot_json": "TEXT",
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
-                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT",
+                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
                                                                                           "folder_id": "VARCHAR(36)"},
                   "job": {"result_json": "TEXT"}}
@@ -501,6 +512,8 @@ def version_to_dict(v: Version) -> dict[str, Any]:
 
 
 def asset_to_dict(a: Asset, with_stages: bool = True) -> dict[str, Any]:
+    from . import declared_parts
+
     out: dict[str, Any] = {
         "id": a.id,
         "project_id": a.project_id,
@@ -520,6 +533,9 @@ def asset_to_dict(a: Asset, with_stages: bool = True) -> dict[str, Any]:
         "face_matters": a.face_matters is not False,
         "make_it_move": bool(a.make_it_move),
         "hover": a.hover,
+        # The answer, else what the name and description say; movement_set says which.
+        "movement": declared_parts.movement_in_force(a.category, a.movement, a.name, a.prompt),
+        "movement_set": a.movement is not None,
         "show_on_project": a.show_on_project is not False,
         "folder_id": a.folder_id,
         # The answer in force (the person's tick, else what the description says); wears_armour_set / body_is_metal_set

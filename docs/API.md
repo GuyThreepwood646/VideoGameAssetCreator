@@ -138,11 +138,16 @@ Behaviour notes (2026-11-04 audit)
 - A cancelled or rejected queued or running version ends as status "rejected" (never "error"), and a reject taken while the job runs stands when the job finishes.
 - A server stop while a job runs puts the job back to "queued" ("re-queued after restart"); autopilots in state "running" resume at startup.
 - GET /api/declared-parts/moving?category=&name=... -> {moving: bool}: whether any named part is a moving one for the category (declared_parts.kind_from_name). The setup form ticks Make it move for it; nothing is saved. 400 for an unknown category.
+- How a vehicle moves: asset create and update take `movement`, a list of `wheels`, `tracks`, `hover`, `jets`, `legs`, `rails`,
+  `water`, `wings`, `none` (`none` stands alone; vehicles only, 400 otherwise); empty or null is not answered. Asset JSON shows
+  `movement` (the answer, else what the name and description say) and `movement_set`. The answer words the step 1 prompt
+  (`data/categories/vehicle.yaml` `movement`), gives the starting parts and hover, and on update changes the wheels part and
+  the hover with it.
 - Hover: asset create and update take `hover` ({bob_x, bob_y, bob_z, tilt, circle}): `bob_x` side to side, `bob_y` up and
   down, `bob_z` forward and back (Unity's axes, Y up) and `tilt`, each 0 to 1, and `circle` true or false (`bob_x` and
   `bob_z` take turns, so the object goes round; needs both above 0). All sliders 0 or null is off. Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,
   levitate, drone) starts at bob_y 0.3, and a boat at bob_y 0.3 plus tilt 0.3, for a category with no skeleton (prop_rigid,
-  prop_articulated, vehicle, environment). Asset JSON shows `hover`. The rig step reads the version's `hover` first, else
+  prop_articulated, vehicle, environment); a vehicle goes by `movement` (`hover` bobs, `water` bobs and tilts). Asset JSON shows `hover`. The rig step reads the version's `hover` first, else
   the asset's; the clip is one whole-object loop named `hover` (2 seconds: each motion repeats twice in it; in a circle, `bob_x` and `bob_z` once).
 - Stage run parents: the kept version of the previous stage, walking back only over stages the category lists in `skips` (material skips turnaround) and the rig step ("rig", Make it move) when the asset's `make_it_move` is false (asset create takes `make_it_move` bool; else on when a typed part is a moving one, else the category default; PUT /api/assets/{id} takes it too; a variant copies its base asset's; asset JSON shows it, true for assets made before it existed). Missing a stage the category needs gives 409 naming that stage.
 - Stage params are validated against the Adjust schema (400 with a plain message); mask_png must be base64 PNG data; unity_project_path must be an existing Unity project folder.

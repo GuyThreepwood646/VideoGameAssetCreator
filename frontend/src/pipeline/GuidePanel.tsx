@@ -12,6 +12,7 @@ import { TieredChecks } from './TieredChecks'
 import { failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, plainJargon, stageEstimate, stageGerund, stageHelp, stagePlain, stageVerb, tryAgainLabel } from '../help'
 import { mergeStepParams } from './stepSettings'
 import { AutopilotCard, FinishCard, isAutopilotActive, isFinished, MakeItAction, type AutopilotActions } from './AutopilotPanel'
+import { MOVEMENT_CATEGORY, movementLabels, movementNotes } from './movement'
 
 
 export type GuideState = 'blocked' | 'empty' | 'running' | 'stopped' | 'error' | 'review' | 'selected' | 'finished'
@@ -165,6 +166,20 @@ export function guideState(asset: Asset, stage: StageId, jobs: Job[], selected: 
   if (last && last.status === 'error') return 'error'
   if (!prevSelected) return 'blocked'
   return 'empty'
+}
+
+export function MovementGuide({ movement, stage }: { movement: string[]; stage: 'concept' | 'rig' }) {
+  if (!movement.length) return null
+  if (stage === 'concept') return <div className="muted small">How it moves: {movementLabels(movement)}.</div>
+  return (
+    <>
+      {movementNotes(movement).map((n) => (
+        <div className="muted small" key={n}>
+          {n}
+        </div>
+      ))}
+    </>
+  )
 }
 
 export function GuidePanel({ asset, stage, jobs, stages, estimates, active, selected, keepingId, busy, baseName, autopilot, apAvailable, autopilotActions, onMakeVariant, onRun, onRunNext, onRetry, onStartAgain, onStop, onResume, onDismissStopped, onFix, onOpenTool, onChanged, firstParams, count = 2 }: Props) {
@@ -400,6 +415,10 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
         </div>
         <div className="guide-happened">{happened}</div>
         <div className="guide-now">{now}</div>
+        {/* A vehicle on the steps its answer to "How does it move?" changes. */}
+        {asset.category === MOVEMENT_CATEGORY && (cardStage === 'concept' || cardStage === 'rig') && (
+          <MovementGuide movement={asset.movement ?? []} stage={cardStage} />
+        )}
         {extra}
         {activeFailed && <div className="muted small">The version you are looking at failed: {humanError(active.error)}</div>}
         {apAvailable === false && state !== 'running' && <div className="muted small">Autopilot (one button that runs every step) is not available on this backend yet.</div>}
