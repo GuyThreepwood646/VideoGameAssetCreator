@@ -1,9 +1,12 @@
 """Step 6's ready-to-drive Unity prefab (off by default): which vehicles get one, and what the export passes on."""
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from vgac import drive, reference
 from vgac.stages import export
@@ -156,3 +159,41 @@ def test_a_refused_vehicle_leaves_no_script_in_the_project(tmp_path):
     assert script.is_file() and importer["drive_script"]["action"] == "copied"
     export._drive_into_project({}, ROOT / "unity-sandbox", tmp_path / "other", {})
     assert not (tmp_path / "other").exists()
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_the_tick_goes_with_a_redo_and_into_the_project_import(settings, tmp_path, monkeypatch, ticked):
+    """Chosen on one export, Try again and Fine-tune carry it, and the later "Export to Unity" reads what the version
+    ran with. Unticked, no version records it and no importer argument names it."""
+    from vgac import pipeline, redo
+    from vgac.db import Asset, Project, session_factory
+    from vgac.jobs import JobContext
+    from vgac.stages.base import StageContext
+
+    seen = []
+
+    async def fake_import(sc_, name, params):
+        seen.append(export._drive_args(_sc(tmp_path, parts=car(), movement=["wheels"]), params))
+
+    monkeypatch.setattr(export, "import_into_project", fake_import)
+    with session_factory()() as db:
+        p = Project(name="P", unity_project_path=str(tmp_path))
+        db.add(p)
+        db.commit()
+        a = Asset(project_id=p.id, name="a buggy", category="vehicle", style_preset="painted", platform_target="pc_mid", prompt="a buggy")
+        db.add(a)
+        db.commit()
+        first = pipeline.new_version(db, a, "export", None, {"drive_prefab": True} if ticked else {})
+        ctx = JobContext(job_id="j", instance="host", payload={}, settings=settings, clients={}, _progress_cb=lambda f, m: None)
+        sc = StageContext(ctx, db, first)
+        if ticked:
+            sc.set_params(drive_prefab=True)  # the step records it only when asked for
+        for mode in ("tune", "again"):
+            params = redo.carried(db, first, mode)[0]
+            assert params.get("drive_prefab", False) is ticked
+            assert ("drive_prefab" in params) is ticked
+        assert ("drive_prefab" in first.resolved) is ticked
+        monkeypatch.setattr(StageContext, "file", lambda self, key: tmp_path / "a.fbx")
+        monkeypatch.setattr(export, "asset_export_name", lambda sc_: "a_buggy")
+        asyncio.run(export.send_to_unity(sc))
+    assert bool(seen[0].get("-vgacDrive")) is ticked
