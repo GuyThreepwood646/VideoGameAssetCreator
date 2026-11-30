@@ -171,7 +171,8 @@ def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str
 # Why a point placed on a wheel cut nothing (blender/wheelfit.py good, at), in words.
 WHEEL_WHY = {"round": "the surface round that point is not round like a wheel", "cover": "too little of a round tread shows there",
              "low": "what is there is not round below its middle", "rough": "the round part there is too uneven to spin",
-             "width": "the round part there is too wide or too thin for a wheel", "off": "the round part there runs on into the body"}
+             "width": "the round part there is too wide or too thin for a wheel", "off": "the round part there runs on into the body",
+             "joined": "the wheel there is joined to fixed parts and cannot be cut off cleanly"}
 TWO_WHEELED = ("trolley", "dolly", "cart", "chariot", "rickshaw", "trailer", "carriage", "sulky", "segway", "hoverboard", "cannon")
 
 
@@ -192,7 +193,7 @@ def missing_wheels(rows: list[dict[str, Any]], spots: list[list[float]], size: f
     size = float(size or 1.0)
     other = {"left": "right", "right": "left"}
     out = [" ".join(other.get(w, w) for w in place.split()) for place in unmatched_wheels(rows, size)]
-    out += [wheel_place(p, wheels, size) for p in spots]
+    out += [wheel_place(p, wheels + [{"pivot": q} for q in spots], size) for p in spots]
     if len(wheels) == 2 and not out:
         (x1, _, z1), (x2, _, z2) = (w["pivot"] for w in wheels)
         if (x1 * x2 < 0 and abs(z1 - z2) <= WHEEL_FACING * size

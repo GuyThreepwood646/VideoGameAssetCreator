@@ -30,8 +30,19 @@ WALK_SHARE = 0.5  # a step belongs to the tyre while it has this share of the tu
 MAX_WIDTH = 1.3  # a wheel is at most this many radii wide (a barrel or a body is wider)
 MIN_WIDTH = 0.05
 RIM = 0.03  # the cut reaches this share of the radius past it
+MAX_JOIN = 1.8  # a wheel that runs on into the body for more turns of its rim than this is not cut
+MAX_JOIN_MID = 1.5  # ... and one between a fork for more than this
+MAX_LUMP, MAX_PEAK = 0.03, 3.0  # ... nor one between a fork with a lump this big between its hub and its tyre
+UNDER_GUARD = 0.7  # a tyre under a mudguard shows in at least this share of the upper turn
+UNDERSIDE = 0.5  # ... and the guard's underside, facing the axle, in this share
+NARROW = 0.5  # a wheel narrower than this many radii
+GUARD_RIM = 0.01  # ... and this under a mudguard
 HUB = 0.6  # a hub standing out of the outer face lies within this share of the radius of the axle
 SCRAP = 0.3  # a loose bit within this share of the radius of the wheel's ends is the wheel's
+PAD = 0.015  # past the surface read
+FACE = 0.3  # a wheel's inner face is as round as a wheel from this share of the radius out to HUB
+INNER = 0.35  # ... and stands out past the tread by at most this share
+TWIN_GAP = 0.6  # two tyres on one axle are at most this many radii apart
 SIDE = 0.06  # ... and this share past each side of the tread
 TILT_SNAP = 3.0  # degrees: an axle closer than this to straight across is straight across (the fit's own noise)
 TILT_MAX = 16.0
@@ -72,7 +83,7 @@ class _Near:
 
     def __init__(self, s, c, half):
         k = np.abs(s.p - c).max(axis=1) <= half
-        self.p, self.n, self.size = s.p[k], s.n[k], s.size
+        self.p, self.n, self.size, self.mid, self.lo, self.hi = s.p[k], s.n[k], s.size, s.mid, s.lo, s.hi
 
 
 def _polar(p, c, a):
@@ -221,12 +232,16 @@ def fit(s, ax, c, R):
     R = _lugs(s, a, c, R, lo, hi)
     out = {"axis": a, "centre": c, "radius": R, "lo": lo, "hi": hi, "width": (hi - lo) / R, "ax": ax}
     out.update(_measure(s, a, c, R, (lo, hi)))
+    c2, R2 = _unguarded(s, a, c, R, lo, hi) if _middle_one(s, ax, c, R) else (c, R)  # what it measures like stays: under a guard joined to it little tyre is left to see
+    out["guard"] = R2 < R
+    out["centre"], out["radius"] = c, R = c2, R2
     # the outermost tread (lugs stand past the middle of the tread)
     # taken slice by slice, so a bar that runs close over the tyre at one place does not count
     t, r, u, ang = _polar(s.p, c, a)
     tread = (t >= lo) & (t <= hi) & (np.abs(r - R) <= BAND * R) & (np.einsum("ij,ij->i", s.n, u) > 0.5)
     rs, sl = r[tread], ((ang[tread] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
-    out["outer"] = float(np.quantile([np.quantile(rs[sl == k], 0.97) for k in np.unique(sl)], 0.75)) if len(rs) else R
+    under = [np.quantile(rs[sl == k], 0.97) for k in np.unique(sl) if BELOW[k] or not out["guard"]]  # a mudguard lies over the top
+    out["outer"] = float(np.quantile(under, 0.75)) if len(under) else R
     out["step"] = float(out["cover"] + out["low"] - 4 * out["rough"] - out["off"])
     return out
 
@@ -304,6 +319,50 @@ def _lugs(s, a, c, R, lo, hi):
     if tip > 1.04 * R and (np.abs(far - tip) < 0.06 * R).mean() >= 0.9:
         return tip
     return R
+
+
+def _middle_one(s, ax, c, R):
+    """The wheel stands on the model's middle line (a bicycle's, a barrow's): a fork holds it, not an axle on one side."""
+    return abs(c[ax] - s.mid[ax]) <= max(0.5 * R, 0.1 * float(s.hi[ax] - s.lo[ax]))
+
+
+def _unguarded(s, a, c, R, lo, hi):
+    """A mudguard close over the tyre faces out like tread and pulls the circle up and out. The circle through the outermost
+    surface under the axle, where no guard is, when the one found does not lie on it. -> (centre, radius)."""
+    f1 = np.cross(a, (0.0, 0.0, 1.0))
+    f1 /= np.linalg.norm(f1)
+    f2 = np.cross(f1, a)
+    c2, R2, was = c, R, None
+    for _ in range(3):
+        t, r, u, ang = _polar(s.p, c2, a)
+        sel = (t >= lo) & (t <= hi) & (np.abs(r - R2) <= 1.5 * BAND * R) & (np.einsum("ij,ij->i", s.n, u) > 0.3)
+        sl = ((ang[sel] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+        rs = r[sel]
+        got = [(_MIDS[k], np.quantile(rs[sl == k], 0.95)) for k in np.unique(sl) if BELOW[k] and (sl == k).sum() >= 4]
+        if len(got) < 0.85 * BELOW.sum():
+            return c, R
+        th, far = np.array(got).T
+        if was is None:
+            was = float(np.median(np.abs(far - np.median(far))))
+        x, y = far * np.cos(th), far * np.sin(th)
+        w = np.ones(len(x))
+        for _ in range(6):
+            dx, dy, q = _circle(x, y, w)
+            res = np.abs(np.hypot(x - dx, y - dy) - q)
+            w = 1 / (1 + (res / max(2 * np.median(res), 0.004 * R)) ** 2)
+        c2, R2 = c2 + f1 * dx + f2 * dy, q
+    now = float(np.median(res))
+    if now < 0.006 * R and now < 0.5 * was and was > 0.004 * R and R2 < R and max(np.linalg.norm(c2 - c) / R, abs(R2 / R - 1)) < 0.2:
+        # the tyre goes on round under the guard, whose underside faces it. A wheel that is taller than it is wide (the 3D step
+        # draws some so) has neither.
+        t, r, u, ang = _polar(s.p, c2, a)
+        facing = np.einsum("ij,ij->i", s.n, u)
+        here = (t >= lo) & (t <= hi)
+        tyre = _slices(ang, here & (np.abs(r - R2) < 0.03 * R2) & (facing > OUT_DOT))[~BELOW].mean()
+        under = _slices(ang, here & (r > R2) & (r < 1.35 * R2) & (facing < -0.5))[~BELOW].mean()
+        if tyre >= UNDER_GUARD and under >= UNDERSIDE:
+            return c2, R2
+    return c, R
 
 
 def _spread(s, a, c, R, lo, hi):
@@ -440,7 +499,7 @@ def find(s, given=()):
             continue  # the clicked wheels roll the other way
         if sum(w["step"] * w["radius"] for w in found) > sum(w["step"] * w["radius"] for w in best[0]):
             best = (found, [])
-    found = best[0] + [w for w in given if not any(w is o for o in best[0])]
+    found = _twins(best[0] + [w for w in given if not any(w is o for o in best[0])])
     miss = []
     for w in found:
         ax = w["ax"]
@@ -483,17 +542,64 @@ def at(s, p):
     return max(fits, key=lambda w: w["radius"]), None
 
 
+def _twins(found):
+    """Two tyres side by side on one axle are one wheel: the same axle line, size and side, a small gap between. -> wheels"""
+    out = []
+    for w in found:
+        for k, o in enumerate(out):
+            ax, d = w["ax"], w["centre"] - o["centre"]
+            gap = abs(d[ax]) - (w["hi"] - w["lo"] + o["hi"] - o["lo"]) / 2
+            R = max(w["radius"], o["radius"])
+            if o["ax"] == ax and np.linalg.norm(np.delete(d, ax)) < 0.15 * R and abs(w["radius"] / o["radius"] - 1) < 0.1 and gap < TWIN_GAP * R:
+                ends = [q["centre"][ax] + np.sign(q["axis"][ax]) * q[e] for q in (w, o) for e in ("lo", "hi")]
+                c = (w["centre"] + o["centre"]) / 2
+                c[ax] = (min(ends) + max(ends)) / 2
+                half = (max(ends) - min(ends)) / 2
+                best = max(w, o, key=lambda q: q["step"])
+                out[k] = {**best, "centre": c, "lo": -half, "hi": half, "width": 2 * half / best["radius"], "twin": True}
+                break
+        else:
+            out.append(w)
+    return out
+
+
+def _side_end(s, w, out, r0, r1, reach, share):
+    """How far along the axle, towards out (+1 or -1), the surface between r0 and r1 from the axle goes under the axle: the
+    place that `share` of the slices there reach. A fork or a stay is in few of them. None: too little is there."""
+    edge = w["hi"] if out > 0 else -w["lo"]
+    t, r, _, ang = _polar(s.p, w["centre"], w["axis"])
+    t = t * out
+    sel = (r >= r0) & (r <= r1) & (t > edge - 0.3 * w["outer"]) & (t <= edge + reach)
+    sl = ((ang[sel] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+    far = [float(t[sel][sl == k].max()) if (sl == k).any() else -np.inf for k in np.where(BELOW)[0]]
+    end = float(np.quantile(far, 1 - share, method="lower"))
+    return end if np.isfinite(end) else None
+
+
 def region(s, w):
-    """Where wheel w ends: {lo, hi: the flat ends of the tyre along the axle, lo2, hi2: the same with the round hub that
-    stands out of its outer face and, on a side with none, without the axle stub, rim: the distance from the axle, hub: how far from the axle the hub may reach}."""
+    """Where wheel w ends: {lo, hi: the flat ends of the tyre along the axle, lo2, hi2: the same near the axle, with the round
+    hub that stands out of its outer face and its inner face, without the axle stub, rim: the distance from the axle, hub:
+    how far from the axle the hub may reach}. A narrow tyre between a fork has its ends read under the axle: the fork,
+    the stays and the mudguard come from above or from the side, so it is cut without them."""
     R = w["outer"]
-    lo, hi = w["lo"] - SIDE * R, w["hi"] + SIDE * R
+    ends, near = [], []
+    inner = not _middle_one(s, w["ax"], w["centre"], R)
+    for out, edge in ((-1, -w["lo"]), (1, w["hi"])):
+        e = _side_end(s, w, out, 0.7 * R, 1.02 * R, SIDE * R, 0.5) if not inner and w["width"] < NARROW else None
+        ends.append(edge + SIDE * R if e is None else min(e + PAD * R, edge + SIDE * R))
+        # a wheel near the middle line has the fork or the engine beside it, and keeps its own width
+        f = _side_end(s, w, out, FACE * R, HUB * R, INNER * R, 0.7) if inner else None
+        # a face that runs on to the end of the reach is the body beside the wheel
+        near.append(edge if f is None or f > edge + 0.9 * INNER * R else max(f + PAD * R, edge))
+        if e is not None:
+            near[-1] = min(edge, ends[-1])
+    lo, hi = -ends[0], ends[1]
     lo2, hi2 = _hub(s, w, lo, hi)
     if lo2 == lo:
-        lo2 = w["lo"]
+        lo2 = -near[0]
     if hi2 == hi:
-        hi2 = w["hi"]
-    return {"lo": lo, "hi": hi, "lo2": lo2, "hi2": hi2, "rim": R * (1 + RIM), "hub": HUB * R}
+        hi2 = near[1]
+    return {"lo": lo, "hi": hi, "lo2": lo2, "hi2": hi2, "rim": R * (1 + (GUARD_RIM if w.get("guard") else RIM)), "hub": HUB * R}
 
 
 def within(w, g, p, n):
@@ -546,6 +652,8 @@ def scraps(s, rest, wheels):
             far = (r > 1.05 * g["rim"]) | (t < g["lo2"] - SCRAP * w["outer"]) | (t > g["hi2"] + SCRAP * w["outer"])
             ok[inv[far]] = False
         ok &= size < 0.3 * area
+        if w.get("guard"):  # a shred of the guard is the body's
+            ok &= near < 0.85 * w["outer"]
         out[idx[ok[inv]]] = k
     return out
 
@@ -570,6 +678,38 @@ def faces(s, w, g=None):
     np.minimum.at(near, inv, r)
     got[idx[~((size >= 0.1 * size.max()) | (near < 0.85 * w["outer"]))[inv]]] = False
     return got
+
+
+def carries(s, mine, w):
+    """What the faces mine (mask) hold that is not the wheel. -> (lump: the surface between hub and tyre that stands far over
+    what the rest of the turn has, share of the tyre's; peak: its fullest slice, times the middle one; join: how long the wheel
+    runs on into the body out at the tyre, in turns of the rim)."""
+    f = s.wf[mine]
+    v = s.wco[f]
+    area = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+    _, r, _, ang = _polar(v.mean(axis=1), w["centre"], w["axis"])
+    R = w["outer"]
+    sl = ((ang + np.pi) / (2 * np.pi) * 24).astype(int) % 24
+    mid = (r > 0.2 * R) & (r < 0.8 * R)
+    c = np.bincount(sl[mid], weights=area[mid], minlength=24)
+    med = max(float(np.median(c)), 1e-12)
+    lump = float(np.clip(c - 2 * med, 0, None).sum() / max(area[r >= 0.8 * R].sum(), 1e-12))
+    e = np.sort(np.concatenate([s.wf[:, [0, 1]], s.wf[:, [1, 2]], s.wf[:, [2, 0]]]), axis=1)
+    _, first, inv = np.unique(e[:, 0] * len(s.wco) + e[:, 1], return_index=True, return_inverse=True)
+    n, k = np.bincount(inv), np.bincount(inv, weights=np.tile(mine, 3))
+    b = e[first[(k > 0) & (k < n)]]
+    p, q = s.wco[b[:, 0]], s.wco[b[:, 1]]
+    _, br, _, _ = _polar((p + q) / 2, w["centre"], w["axis"])
+    join = float(np.linalg.norm(p - q, axis=1)[br >= 0.65 * R].sum() / (2 * np.pi * R))
+    return lump, float(c.max() / med), join
+
+
+def clean(s, mine, w):
+    """The faces mine are the wheel and nothing else to speak of (carries)."""
+    lump, peak, join = carries(s, mine, w)
+    if not _middle_one(s, w["ax"], w["centre"], w["radius"]):
+        return join <= MAX_JOIN
+    return join <= MAX_JOIN_MID and not (lump > MAX_LUMP and peak > MAX_PEAK)
 
 
 def inside(s, w):

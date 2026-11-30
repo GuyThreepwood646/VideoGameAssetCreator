@@ -744,6 +744,17 @@ def main():  # pragma: no cover - runs inside Blender
             fo[(owner[tri] == i).sum(axis=1) >= 2] = i
     mine = [i for i, pc in enumerate(pieces) if "region" in (pc["info"] or {})]
     if mine:
+        for i in list(mine):  # a wheel that cannot be cut without taking something fixed is left on, and named
+            w = pieces[i]["info"]["wheel"]
+            if not wheelfit.clean(cut, fo == i, w):
+                fo[fo == i] = -1
+                mine.remove(i)
+                hit = [p for p in pieces[i]["part"].get("locations") or [] if wheelfit.holds(w, gltf_to_blender(p))]
+                report["not_cut"] = (report.get("not_cut") or []) + [{"point": p, "why": "joined", "name": pieces[i]["part"]["name"]} for p in hit]
+                report["missing"] = (report.get("missing") or []) + [blender_to_gltf(w["centre"])]
+        if not mine and all("region" in (pc["info"] or {}) for pc in pieces) and not hover_any:
+            report["reason"] = "no piece found at the points"
+            return _write(report, report_path)
         area = np.linalg.norm(np.cross(co[tri[:, 1]] - co[tri[:, 0]], co[tri[:, 2]] - co[tri[:, 0]]), axis=1)
         loose = wheelfit.scraps(cut, fo < 0, [(pieces[i]["info"]["wheel"], pieces[i]["info"]["region"], area[fo == i].sum()) for i in mine])
         fo[loose >= 0] = np.array(mine)[loose[loose >= 0]]
@@ -784,7 +795,7 @@ def main():  # pragma: no cover - runs inside Blender
     for pc in pieces:
         if "obj" in pc:
             pc["ring"] = _cap(pc["obj"])
-    if pieces:  # nothing was cut: leave the model as it came
+    if objs:  # nothing was cut: leave the model as it came
         _cap(body)
     body_pts = np.array([v.co[:] for v in body.data.vertices], dtype=float)
     centre_body = body_pts.mean(axis=0)
@@ -1054,9 +1065,34 @@ def _slice(ob, wheel, region):  # pragma: no cover
         bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-7, plane_co=Vector((c + a * t).tolist()), plane_no=Vector(a.tolist()))
         bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
         bm.verts.index_update()
+    if wheel.get("guard"):  # a mudguard joined to the tyre is parted from it along the tyre's round
+        _part_round(bm, c, a, region)
     bm.to_mesh(ob.data)
     bm.free()
     ob.data.update()
+
+
+def _part_round(bm, c, a, region, turns=64):  # pragma: no cover
+    """Cut the faces that cross the rim (the distance from the axle a wheel ends at), a chord of the round at a time."""
+    import bmesh
+    from mathutils import Vector
+    f1 = np.cross(a, (0.0, 0.0, 1.0))
+    f1 /= np.linalg.norm(f1)
+    f2 = np.cross(f1, a)
+    for k in range(turns):
+        th = 2 * np.pi * (k + 0.5) / turns
+        u = f1 * np.cos(th) + f2 * np.sin(th)
+        bm.verts.ensure_lookup_table()
+        bm.verts.index_update()
+        rel = np.array([v.co[:] for v in bm.verts], dtype=float) - c
+        t, d = rel @ a, rel @ u
+        off = np.abs(rel @ np.cross(a, u))
+        ok = (t >= region["lo"] - 1e-6) & (t <= region["hi"] + 1e-6) & (d > 0) & (off <= 1.05 * np.tan(np.pi / turns) * region["rim"])
+        fs = [f for f in bm.faces if any(ok[v.index] for v in f.verts) and min(d[v.index] for v in f.verts) < region["rim"] < max(d[v.index] for v in f.verts)]
+        if fs:
+            geom = list({v for f in fs for v in f.verts}) + list({e for f in fs for e in f.edges}) + fs
+            bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-7, plane_co=Vector((c + u * region["rim"]).tolist()), plane_no=Vector(u.tolist()))
+            bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
 
 
 def _boundary_loops(bm):  # pragma: no cover

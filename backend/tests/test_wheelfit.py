@@ -166,6 +166,83 @@ def test_a_loose_shred_beside_a_wheel_goes_with_it_and_the_body_does_not():
     assert mine[:n].all() and (out[n:n + k] == 0).all() and (out[n + k:] == -1).all() and not mine[n + k:].any()
 
 
+def bicycle(guard=True, lump=False):
+    """A frame on two narrow wheels, a fork on both sides of each and a mudguard close over the top. -> (points, faces, wheel
+    middles, how many faces come before the fork's and the guard's)."""
+    at = [(0.0, y, 0.8) for y in (-1.3, 1.3)]
+    parts, fixed = [], [trimesh.creation.box((0.1, 2.6, 0.3), trimesh.transformations.translation_matrix((0, 0, 2.0)))]
+    for x, y, z in at:
+        parts += [tube(0.8, 0.16, (x, y, z), inner=0.68, sections=96), tube(0.06, 0.16, (x, y, z))]
+        for k in range(12):
+            box = trimesh.creation.box((0.02, 0.02, 0.72), trimesh.transformations.translation_matrix((0, 0, 0.36)))
+            box.apply_transform(trimesh.transformations.rotation_matrix(np.pi * k / 6, (1, 0, 0)))
+            box.apply_translation((x, y, z))
+            parts.append(box)
+        for side in (-0.13, 0.13):
+            fixed.append(trimesh.creation.box((0.06, 0.1, 1.3), trimesh.transformations.translation_matrix((side, y, z + 0.6))))
+        if guard:
+            m = trimesh.creation.annulus(0.83, 0.86, 0.2, sections=96)
+            m.apply_transform(TURN)
+            m = m.submesh([m.triangles_center[:, 2] > 0], append=True)
+            m.apply_translation((x, y, z))
+            fixed.append(m)
+        if lump:  # a fixed box between the hub and the tyre
+            fixed.append(trimesh.creation.box((0.14, 0.4, 0.4), trimesh.transformations.translation_matrix((x, y + 0.35, z))))
+    m = trimesh.util.concatenate(parts + fixed)
+    return np.asarray(m.vertices), np.asarray(m.faces), [np.array(c) for c in at], sum(len(p.faces) for p in parts)
+
+
+@pytest.mark.parametrize("guard", [False, True])
+def test_a_bicycles_fork_and_mudguard_stay_on_the_bicycle(guard):
+    co, faces, at, n = bicycle(guard)
+    s = wf.Surface(*_welded(co, faces))
+    found, _ = wf.find(s)
+    assert len(found) == 2 and all(min(np.linalg.norm(w["centre"] - c) for c in at) < 0.04 for w in found)
+    for w in found:
+        g = wf.region(s, w)
+        assert abs(w["outer"] - 0.8) < 0.02 and w["centre"][0] + g["hi"] < 0.1 and w["centre"][0] + g["lo"] > -0.1
+        mine = wf.faces(s, w, g)
+        assert mine[:n].any() and not mine[n:].any() and wf.clean(s, mine, w)
+
+
+def test_a_wheel_with_a_fixed_lump_beside_its_hub_is_not_clean():
+    co, faces, at, n = bicycle(lump=True)
+    s = wf.Surface(*_welded(co, faces))
+    w = wf.find(s)[0][0]
+    assert not wf.clean(s, wf.faces(s, w), w)
+
+
+def test_a_wheel_that_runs_on_into_the_body_is_not_clean():
+    co, faces, _ = car(lambda c, r: tube(r, 0.5, c, sections=96))
+    s = wf.Surface(*_welded(co, faces))
+    w = wf.find(s)[0][0]
+    mine = wf.faces(s, w)
+    assert wf.clean(s, mine, w)
+    _, r, _, ang = wf._polar(s.wco[s.wf].mean(axis=1), w["centre"], w["axis"])
+    mine &= ~((r > 0.6 * w["outer"]) & (np.floor((ang + np.pi) / (2 * np.pi) * 24) % 2 == 0))  # as if every other patch were body
+    assert not wf.clean(s, mine, w)
+
+
+@pytest.mark.parametrize("gap, size, twins", [(0.1, 1.0, 2), (0.3, 1.0, 0), (0.1, 0.8, 0)])
+def test_two_tyres_of_a_size_side_by_side_on_one_axle_are_one_wheel(gap, size, twins):
+    co, faces, at = car(lambda c, r: tube(r, 0.2, c))
+    more = [tube(0.4 * size, 0.2, (np.sign(c[0]) * (abs(c[0]) - 0.2 - gap), c[1], 0.4 * size)) for c in at if c[1] > 0]
+    m = trimesh.util.concatenate([trimesh.Trimesh(co, faces, process=False)] + more)
+    info, _ = search(np.asarray(m.vertices), np.asarray(m.faces))
+    twin = [i for i in info if i["wheel"].get("twin")]
+    assert len(twin) == twins and len(info) >= 4
+    for i in twin:
+        assert abs(abs(i["centre"][0]) - 0.65) < 0.04 and i["wheel"]["hi"] - i["wheel"]["lo"] > 0.45
+
+
+def test_a_wheels_own_inner_face_goes_with_it_and_the_axle_stays():
+    co, faces, _ = car(lambda c, r: trimesh.util.concatenate([tube(r, 0.2, c), tube(0.5 * r, 0.06, (c[0] - np.sign(c[0]) * 0.12, c[1], c[2]))]), axle=True)
+    s = wf.Surface(*_welded(co, faces))
+    for w in wf.find(s)[0]:
+        g = wf.region(s, w)
+        assert 0.14 < (-g["lo2"] if w["centre"][0] > 0 else g["hi2"]) < 0.19
+
+
 def _row(x, z):
     return {"name": "wheels", "kind": "spin", "radius": 0.4, "pivot": [x, 0.4, z]}
 
@@ -177,6 +254,8 @@ def _row(x, z):
     ([(1, -1), (-1, -1)], [], "a wheelbarrow", ["front"]),  # the wheel in the middle at the other end
     ([(1, -1), (-1, -1)], [], "a hand trolley", []),
     ([(0, 1), (0, -1)], [], "a bicycle", []),
+    ([(0, 1)], [[0, 0.4, -1]], "a bicycle", ["back"]),
+    ([], [[0, 0.4, 1], [0, 0.4, -1]], "a bicycle", ["front", "back"]),
 ])
 def test_a_likely_missing_wheel_is_named_by_its_place(rows, spots, words, says):
     assert dp.missing_wheels([_row(*r) for r in rows], spots, 4.0, "Thing", words) == says
