@@ -726,6 +726,8 @@ def main():  # pragma: no cover - runs inside Blender
         return _write(report, report_path)
     rest_co = co.copy()
     rollers = [pc["info"] for pc in pieces if "region" in (pc["info"] or {})]
+    for inf in rollers:  # read before the cut, which changes the mesh
+        inf["wheel"]["profile"] = wheelfit.profile(wheelfit.Surface(co, tri, size), inf["wheel"])
     if rollers:  # the mesh is cut along each wheel's flat ends, so its face is flat and no piece of the axle goes with it
         for inf in rollers:
             _slice(body, inf["wheel"], inf["region"])
@@ -758,6 +760,11 @@ def main():  # pragma: no cover - runs inside Blender
         area = np.linalg.norm(np.cross(co[tri[:, 1]] - co[tri[:, 0]], co[tri[:, 2]] - co[tri[:, 0]]), axis=1)
         loose = wheelfit.scraps(cut, fo < 0, [(pieces[i]["info"]["wheel"], pieces[i]["info"]["region"], area[fo == i].sum()) for i in mine])
         fo[loose >= 0] = np.array(mine)[loose[loose >= 0]]
+        for i in mine:  # what the bits bring past the wheel's own shape goes back to the body
+            w = pieces[i]["info"]["wheel"]
+            keep = wheelfit.trim(cut, fo == i, w)
+            fo[(fo == i) & ~keep] = -1
+        fo = wheelfit.lone(cut, fo, mine)
     tag.data.foreach_set("value", fo.tolist())
     objs = []
     for i, pc in enumerate(pieces):

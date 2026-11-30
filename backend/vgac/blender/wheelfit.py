@@ -36,6 +36,11 @@ MAX_LUMP, MAX_PEAK = 0.03, 3.0  # ... nor one between a fork with a lump this bi
 UNDER_GUARD = 0.7  # a tyre under a mudguard shows in at least this share of the upper turn
 UNDERSIDE = 0.5  # ... and the guard's underside, facing the axle, in this share
 NARROW = 0.5  # a wheel narrower than this many radii
+TRIM = 0.02  # surface past the wheel's own profile by more than this is the body's
+WOBBLE = 4.0  # ... and by this many times the wobble of the part under the axle
+FRAY = 0.5  # trimming may lengthen the seam out at the tyre by this many turns
+SPECK = 0.002  # a patch smaller than this share of the wheel stays on it
+RINGS = np.arange(0.6, 0.95, 0.1)  # the rings of radius a side is read in
 GUARD_RIM = 0.01  # ... and this under a mudguard
 HUB = 0.6  # a hub standing out of the outer face lies within this share of the radius of the axle
 SCRAP = 0.3  # a loose bit within this share of the radius of the wheel's ends is the wheel's
@@ -611,6 +616,163 @@ def within(w, g, p, n):
     return got | ((r <= g["hub"]) & (t >= g["lo2"]) & (t <= g["hi2"]))
 
 
+def _dense(s, w, count=40000):
+    """Even samples of the surface near wheel w, many for a small wheel too. -> (points, normals)"""
+    v = s.wco[s.wf]
+    reach = 1.3 * w["outer"] + w["hi"] - w["lo"]
+    v = v[np.abs(v - w["centre"]).max(axis=2).min(axis=1) <= reach]
+    cr = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    area = np.linalg.norm(cr, axis=1)
+    rng = np.random.default_rng(3)
+    k = np.minimum(np.searchsorted(np.cumsum(area), (np.arange(count) + rng.random(count)) / count * area.sum()), len(area) - 1)
+    r1, r2 = np.sqrt(rng.random(count)), rng.random(count)
+    p = (1 - r1)[:, None] * v[k, 0] + (r1 * (1 - r2))[:, None] * v[k, 1] + (r1 * r2)[:, None] * v[k, 2]
+    return p, cr[k] / np.maximum(area[k], 1e-18)[:, None]
+
+
+def _terms(ang, oval):
+    x = [np.ones(len(ang)), np.cos(ang), np.sin(ang)]
+    return np.c_[tuple(x + ([np.cos(2 * ang), np.sin(2 * ang)] if oval else []))]
+
+
+def _curve(val, oval):
+    """val (one per slice of the turn) as a level, a lean and (oval) an oval. The slices under the axle count most: the body is
+    above. -> (coefficients of _terms, how far past the curve is still the wheel: more on a wheel that wobbles), or None when
+    too little of the turn shows."""
+    ok = np.isfinite(val)
+    if ok.sum() < 0.6 * SLICES or ok[BELOW].sum() < 0.7 * BELOW.sum():
+        return None
+    x, y, below = _terms(_MIDS[ok], oval), val[ok], BELOW[ok]
+    base = np.where(below, 1.0, 0.4)
+    w = base.copy()
+    for _ in range(12):
+        k = np.linalg.lstsq(x * w[:, None], y * w, rcond=None)[0]
+        res = np.abs(y - x @ k)
+        w = base / (1 + (res / max(1.5 * float(np.median(res[below])), 0.004)) ** 2)
+    return k, TRIM + WOBBLE * max(float(np.median(res[below])) - 0.003, 0.0)
+
+
+def profile(s, w):
+    """The shape of wheel w past 0.6 radii, in radii: where its two sides end in each ring of radius and how far its tread
+    reaches, as curves over the turn. -> {"side": {(out, ring): curve or None}, "rim": curve or None}"""
+    p, n = _dense(s, w)
+    R = w["outer"]
+    t, r, u, ang = _polar(p, w["centre"], w["axis"])
+    t, r = t / R, r / R
+    sl = ((ang + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+
+    def slices(sel, x, share):
+        val = np.full(SLICES, np.nan)
+        for k in np.unique(sl[sel]):
+            q = x[sel][sl[sel] == k]
+            if len(q) >= 3:
+                val[k] = np.quantile(q, share)
+        return val
+
+    out = {"side": {}, "rim": None}
+    for sign, edge in ((-1, -w["lo"] / R), (1, w["hi"] / R)):
+        for i, r0 in enumerate(RINGS):
+            sel = (r >= r0) & (r < r0 + 0.1) & (np.abs(t * sign - edge) < SIDE + 0.25) & ((n @ w["axis"]) * sign > -0.2)
+            out["side"][(sign, i)] = _curve(slices(sel, t * sign, 0.97), False)
+    sel = (t >= w["lo"] / R) & (t <= w["hi"] / R) & (np.abs(r - 1) < 1.5 * BAND) & (np.einsum("ij,ij->i", n, u) > 0.3)
+    out["rim"] = _curve(slices(sel, r, 0.95), True)
+    return out
+
+
+def stands_off(w, prof, p):
+    """Which points p lie off wheel w's profile: past a side's end or past the tread, outside 0.6 radii. -> mask"""
+    R = w["outer"]
+    t, r, _, ang = _polar(p, w["centre"], w["axis"])
+    t, r = t / R, r / R
+    off = np.zeros(len(r), dtype=bool)
+    ring = np.clip(((r - RINGS[0]) / 0.1).astype(int), 0, len(RINGS) - 1)
+    for (sign, i), k in prof["side"].items():
+        if k is not None:
+            off |= (ring == i) & (t * sign > _terms(ang, False) @ k[0] + k[1])
+    if prof["rim"] is not None:
+        off |= r > _terms(ang, True) @ prof["rim"][0] + prof["rim"][1]
+    return off & (r > RINGS[0])
+
+
+def _edge_ids(s, f):
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    return e[:, 0] * len(s.wco) + e[:, 1]
+
+
+def lone(s, owner, mine):
+    """owner (one per face: a piece's number, -1 the body) with each single triangle that is cut off from its own kind given to
+    what it touches: on its own it cannot be closed. Only between the pieces mine and the body. -> owner"""
+    owner = owner.copy()
+    e = _edge_ids(s, s.wf)
+    order = np.argsort(e, kind="stable")
+    face = np.tile(np.arange(len(s.wf)), 3)[order]
+    same_edge = np.where(e[order][1:] == e[order][:-1])[0]
+    a, b = face[same_edge], face[same_edge + 1]
+    a, b = np.r_[a, b], np.r_[b, a]
+    may = np.isin(owner, [-1, *mine])
+    for _ in range(2):
+        kin = np.zeros(len(owner), dtype=bool)
+        kin[a[owner[a] == owner[b]]] = True
+        k = np.where(~kin[a] & may[a] & may[b] & (owner[a] != owner[b]))[0]
+        if not len(k):
+            break
+        owner[a[k]] = owner[b[k]]
+    return owner
+
+
+def trimmed(s, idx, w):
+    """Of wheel w's faces idx, those that are the body's: off its profile, in a patch big enough to see (a speck stays, so the
+    seam is not frayed), and the loose shreds that leaves. A point where the seam would touch itself goes to the body too.
+    -> mask over idx"""
+    f = s.wf[idx]
+    v = s.wco[f]
+    area = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+    off = stands_off(w, w["profile"], v.mean(axis=1))
+    k = np.where(off)[0]
+    if len(k):
+        _, inv = np.unique(_joined(len(s.wco), f[k])[f[k][:, 0]], return_inverse=True)
+        off[k[(np.bincount(inv, weights=area[k]) < SPECK * area.sum())[inv]]] = False
+        body = np.ones(len(s.wf), dtype=bool)
+        body[idx] = False
+        k = np.where(off)[0]
+        if len(k):  # a patch that is joined to nothing of the body is the wheel's own
+            _, inv = np.unique(_joined(len(s.wco), f[k])[f[k][:, 0]], return_inverse=True)
+            held = np.zeros(inv.max() + 1, dtype=bool)
+            held[np.tile(inv, 3)[np.isin(_edge_ids(s, f[k]), _edge_ids(s, s.wf[body]))]] = True
+            off[k[~held[inv]]] = False
+    e0 = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    _, first, inv = np.unique(e0[:, 0] * len(s.wco) + e0[:, 1], return_index=True, return_inverse=True)
+    for _ in range(8 if off.any() else 0):
+        n, m = np.bincount(inv), np.bincount(inv, weights=np.tile(off, 3))
+        seam = e0[first[(m > 0) & (m < n)]]
+        pinch = np.bincount(seam.ravel(), minlength=len(s.wco)) > 2
+        more = pinch[f].any(axis=1) & ~off
+        if not more.any():
+            break
+        off |= more
+    keep = np.where(~off)[0]
+    off[keep[shreds(s, idx[keep], w)]] = True
+    return off
+
+
+def shreds(s, idx, w):
+    """Of wheel w's faces idx, those of a loose part that lies past 0.6 radii and does not go round the turn. -> mask over idx"""
+    if not len(idx):
+        return np.zeros(0, dtype=bool)
+    f = s.wf[idx]
+    v = s.wco[f]
+    area = np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1)
+    _, inv = np.unique(_joined(len(s.wco), f)[f[:, 0]], return_inverse=True)
+    size = np.bincount(inv, weights=area)
+    _, r, _, ang = _polar(v.mean(axis=1), w["centre"], w["axis"])
+    far = np.bincount(inv, weights=r * area) / np.maximum(size, 1e-18) > RINGS[0] * w["outer"]
+    turn = np.zeros((len(size), 24), dtype=bool)
+    turn[inv, ((ang + np.pi) / (2 * np.pi) * 24).astype(int) % 24] = True
+    bad = far & (turn.sum(axis=1) < 18)
+    bad[int(np.argmax(size))] = False
+    return bad[inv]
+
+
 def _joined(n, f):
     """One label per point for each part of the faces f that is joined up."""
     lab = np.arange(n)
@@ -678,6 +840,15 @@ def faces(s, w, g=None):
     np.minimum.at(near, inv, r)
     got[idx[~((size >= 0.1 * size.max()) | (near < 0.85 * w["outer"]))[inv]]] = False
     return got
+
+
+def trim(s, mine, w):
+    """The faces mine (mask) of wheel w without what stands off its profile (trimmed), unless that would fray the wheel: a rim
+    too uneven to read keeps its faces. -> mask"""
+    idx = np.where(mine)[0]
+    out = mine.copy()
+    out[idx[trimmed(s, idx, w)]] = False
+    return out if carries(s, out, w)[2] <= max(carries(s, mine, w)[2] + FRAY, 1.0) else mine
 
 
 def carries(s, mine, w):

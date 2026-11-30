@@ -243,6 +243,73 @@ def test_a_wheels_own_inner_face_goes_with_it_and_the_axle_stays():
         assert 0.14 < (-g["lo2"] if w["centre"][0] > 0 else g["hi2"]) < 0.19
 
 
+def _fine(m, edge=0.04):
+    v, f = trimesh.remesh.subdivide_to_size(m.vertices, m.faces, max_edge=edge)
+    return trimesh.Trimesh(v, f, process=False)
+
+
+def slabbed(slab, squash=1.0):
+    """A wheel in a car and a slab of the body over its inner side. -> (Surface, the wheel, which faces are the slab's, which are the
+    wheel's: masks)"""
+    at = [np.array((x, y, 0.4)) for x in (-0.8, 0.8) for y in (-1.4, 1.4)]
+    wheel = _fine(tube(0.4, 0.24, at[-1], sections=64))
+    wheel.apply_translation(-at[-1])
+    wheel.apply_scale([1, 1, squash])
+    wheel.apply_translation(at[-1] + [0, 0, 0.4 * (squash - 1)])
+    rest = [_fine(tube(0.4, 0.24, c, sections=64)) for c in at[:-1]]
+    box = trimesh.creation.box((1.2, 4.0, 0.7), trimesh.transformations.translation_matrix((0, 0, 1.3)))
+    parts = [wheel, *rest, _fine(box, 0.1)]
+    x = at[-1][0] - 0.12 - (0.02 if slab else 0)
+    if slab:
+        a = np.linspace(0.35 * np.pi, 0.75 * np.pi, 24)
+        ring = np.array([[x, at[-1][1] + r * np.cos(t), 0.4 + r * np.sin(t)] for t in a for r in (0.28, 0.34, 0.41)])
+        tri = [t for i in range(23) for j in range(2) for t in ([3 * i + j, 3 * i + j + 1, 3 * i + j + 3], [3 * i + j + 1, 3 * i + j + 4, 3 * i + j + 3])]
+        parts.append(trimesh.Trimesh(ring, tri, process=False))
+    m = trimesh.util.concatenate(parts)
+    s = wf.Surface(*_welded(np.asarray(m.vertices), np.asarray(m.faces)))
+    n = len(wheel.faces)
+    slabs = np.zeros(len(m.faces), dtype=bool)
+    if slab:
+        slabs[-len(parts[-1].faces):] = True
+    wheel_ = np.zeros(len(m.faces), dtype=bool)
+    wheel_[:n] = True
+    w = min(wf.find(s)[0], key=lambda w: np.linalg.norm(w["centre"] - at[-1]))
+    w["profile"] = wf.profile(s, w)
+    return s, w, slabs, wheel_
+
+
+def test_a_loose_slab_beside_the_tyre_stays_with_the_body():
+    s, w, slab, wheel = slabbed(True)
+    out = wf.trim(s, wheel | slab, w)
+    assert not out[slab].any() and out[wheel].all()
+
+
+@pytest.mark.parametrize("squash", [1.0, 1.06])
+def test_a_wheel_without_a_slab_keeps_every_face(squash):
+    s, w, _, wheel = slabbed(False, squash=squash)
+    mine = wf.faces(s, w)
+    out = wf.trim(s, mine, w)
+    assert out[wheel & mine].mean() > 0.99
+
+
+def test_a_shred_that_goes_round_is_not_a_shred():
+    s, w, slab, wheel = slabbed(True)
+    idx = np.where(wheel | slab)[0]
+    bad = wf.shreds(s, idx, w)
+    assert bad[slab[idx]].all() and not bad[wheel[idx]].any()
+
+
+def test_a_single_triangle_cut_off_from_its_kind_goes_to_what_it_touches():
+    m = trimesh.creation.icosphere(subdivisions=2)
+    s = wf.Surface(m.vertices, m.faces)
+    owner = np.zeros(len(m.faces), dtype=int)
+    owner[7] = -1
+    assert (wf.lone(s, owner, [0]) == 0).all()
+    owner[:] = 2
+    owner[7] = -1
+    assert (wf.lone(s, owner, [0]) == owner).all()  # a piece that is not a wheel is left as it is
+
+
 def _row(x, z):
     return {"name": "wheels", "kind": "spin", "radius": 0.4, "pivot": [x, 0.4, z]}
 
