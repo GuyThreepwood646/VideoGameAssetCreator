@@ -286,7 +286,8 @@ async def _pose_control(sc: StageContext, model: str, params: dict[str, Any], wi
 def clear_own_marks(sc: StageContext) -> None:
     """A picture painted from words is not the person's own, whatever it was made from: a Fine-tune child starts with its
     parent's settings, so the marks autopilot.redo_from reads are taken off."""
-    marked = {k: None for k in ("source", "upscaled_from") if sc.version.params.get(k) is not None}
+    own = getattr(getattr(sc, "version", None), "params", None) or {}
+    marked = {k: None for k in ("source", "upscaled_from") if own.get(k) is not None}
     if marked:
         sc.set_params(**marked)
 
