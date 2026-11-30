@@ -39,7 +39,7 @@ LEAN_LOSS = 1.15  # a lean may fit the tread's roundness this much worse, not mo
 # What measures like a wheel. cover: share of the turn with tread. low: the same for the part below the axle, which no arch
 # hides. rough: how far the tread's distance from the axle varies, share of the radius. off: share of the part below
 # the axle where other surface joins on beyond the tread (a bumper's end, a hull).
-BAR = {"width": 1.2, "cover": 0.8, "low": 0.85, "rough": 0.04, "off": 0.3}
+BAR = {"width": 1.3, "cover": 0.8, "low": 0.85, "rough": 0.04, "off": 0.3}
 PARTNER_BAR = {"cover": 0.55, "low": 0.7, "rough": 0.06, "off": 0.5}  # at a place another found wheel points to
 CLICK_BAR = {"cover": 0.4, "low": 0.5, "rough": 0.07, "off": 1.0}  # where a person clicked
 
