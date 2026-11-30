@@ -125,6 +125,8 @@ def _pivot_of(o):
 # it; the body alone is joined. pieces: [(mesh object, moving node)].
 pieces = [(o, o.parent) for o in meshes if _pivot_of(o) is not None]
 part_nodes = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and (o.name.endswith("_Pivot") or _pivot_of(o) is not None)]
+# The Hover node above the whole model carries a clip of its own, beside the parts' clips.
+clip_nodes = part_nodes + [o for o in bpy.context.scene.objects if pieces and o.type == "EMPTY" and o.name == "Hover"]
 meshes = [o for o in meshes if _pivot_of(o) is None] or meshes
 hair_src = None
 if hair_object:
@@ -802,7 +804,7 @@ if arm is not None and bpy.data.actions:
     report["default_pose"] = "rest"
 
 if pieces:
-    movers = [o for o in part_nodes if o.animation_data]
+    movers = [o for o in clip_nodes if o.animation_data]
     for o in movers:
         o.animation_data.action = None
         for t in o.animation_data.nla_tracks:
@@ -847,7 +849,7 @@ if "fbx" in formats:
         # One take holding every clip, laid out by lay_out_takes; the Unity importer cuts it into the clips by the frames
         # in report["fbx_clip_frames"] (the export step copies them into anim_clips.json).
         scene_ = bpy.context.scene
-        report["fbx_clip_frames"], takes_before = lay_out_takes([o for o in part_nodes if o.animation_data])
+        report["fbx_clip_frames"], takes_before = lay_out_takes([o for o in clip_nodes if o.animation_data])
         report["fbx_fps"] = scene_.render.fps / scene_.render.fps_base
         frame_range = (scene_.frame_start, scene_.frame_end)
         scene_.frame_start = 0
@@ -861,7 +863,7 @@ if "fbx" in formats:
         for st, start, end in takes_before:
             st.frame_start_ui = start
         bpy.context.scene.frame_start, bpy.context.scene.frame_end = frame_range
-        for o in [o for o in part_nodes if o.animation_data]:
+        for o in [o for o in clip_nodes if o.animation_data]:
             o.location = (0.0, 0.0, 0.0)
             o.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
             o.rotation_euler = (0.0, 0.0, 0.0)

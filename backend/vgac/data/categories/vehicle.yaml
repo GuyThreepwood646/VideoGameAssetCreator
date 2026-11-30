@@ -17,6 +17,31 @@ motion: none
 clips: []
 lod_ratios: [0.5, 0.25]
 views: [front, left, back, right, quarter]
+# "How does it move?" (declared_parts.MOVEMENTS): the sentence each answer adds to the step 1 prompt, and what it
+# keeps out for a picture model that takes a negative prompt. The sentences only say what to draw: a model without a
+# negative prompt would draw a thing it is told to leave out.
+movement:
+  wheels: {add: "Its wheels are clearly visible, round and separate from the body, resting on the ground."}
+  tracks: {add: "It runs on continuous caterpillar tracks, one along each side, clearly visible.", avoid: [tyres]}
+  hover: {add: "Glowing hover pads are clearly visible under the body, with a smooth underside.", avoid: [wheels, tracks, legs]}
+  jets: {add: "Its rocket or jet engines are clearly visible, with round exhaust nozzles glowing from inside."}
+  legs: {add: "It stands on jointed mechanical legs, each leg clearly separate, with its feet on the ground.", avoid: [wheels, tracks]}
+  rails: {add: "Flanged metal railway wheels are clearly visible under the body.", avoid: [tyres]}
+  water: {add: "It is a watercraft with the whole hull visible down to the keel, and any sails fully shown.", avoid: [wheels, tracks]}
+  wings: {add: "Its wings are spread and fully visible."}
+  rotors: {add: "Its propellers or rotors are clearly visible, with every blade standing still and fully shown."}
+movement_avoid_words:
+  wheels: "wheels, tyres"
+  tyres: "rubber tyres"
+  tracks: "caterpillar tracks"
+  legs: "mechanical legs"
+# The pose wording of a vehicle that hovers and stands on nothing.
+pose_block_floating: >-
+  The vehicle floats still a short way above a plain flat light grey surface against a plain flat light grey
+  background, with a clear gap between its underside and the surface, openings closed, seen from a three-quarter
+  front angle slightly above so the front, one side and the roof are visible, whole vehicle visible
+  with margin around it, centred in frame. Soft even studio lighting with no hard shadows. No text, no logos,
+  no people, no scenery, no motion blur, no cropping.
 pose_block: >-
   The vehicle sits at rest on a plain flat light grey surface against a plain flat light grey
   background, moving parts in their resting positions, openings closed, seen from a three-quarter

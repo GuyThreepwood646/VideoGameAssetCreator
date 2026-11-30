@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -45,7 +46,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import colliders, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
+from .. import colliders, declared_parts, guidance, hairmat, items, library, provenance, quality, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
@@ -1313,6 +1314,9 @@ def build_manifest(sc: StageContext, name: str, pack_report: dict[str, Any] | No
     moving = _moving_manifest(sc, pack_report)
     if moving:  # only an asset with moving parts gets the key: every other manifest stays as it was
         manifest["moving_parts"] = moving
+    moves = movement_manifest(sc.asset)
+    if moves:
+        manifest["movement"] = moves
     return manifest
 
 
@@ -1347,9 +1351,53 @@ def _moving_manifest(sc: StageContext, pack_report: dict[str, Any] | None) -> li
             continue
         out.append({"name": r.get("name"), "kind": r.get("kind"), "node": node, "pivot_node": f"{node}_Pivot",
                     "pivot": r.get("pivot"), "axis": r.get("axis"), "amount": r.get("amount"), "unit": r.get("unit"),
-                    "sign": r.get("sign"), "open_at_rest": r.get("open_at_rest"), "clips": r.get("clips"),
+                    "sign": r.get("sign"), **({"radius": r["radius"]} if r.get("radius") else {}), "open_at_rest": r.get("open_at_rest"), "clips": r.get("clips"),
                     "triangles_per_lod": packed[node].get("lods")})
+    # Which wheel is which, so a game can steer the front ones.
+    wheels = [p for p in out if p["kind"] == "spin" and p.get("pivot") and declared_parts.names_wheel(p["name"])]
+    span = max((abs(float(v)) for p in wheels for v in (p["pivot"][0], p["pivot"][2])), default=0.0) * 2
+    for p in wheels:
+        p["place"] = declared_parts.wheel_place(p["pivot"], wheels, span)
     return out or None
+
+
+def movement_manifest(asset: Any) -> list[str] | None:
+    """How a vehicle moves (its answer, else its description); None for other categories or when nothing says."""
+    return declared_parts.movement_in_force(asset.category, getattr(asset, "movement", None), getattr(asset, "name", None),
+                                            getattr(asset, "prompt", None)) or None
+
+
+def parts_howto(prefab: str, part_layers: list[str], moving: list[dict[str, Any]] | None, movement: list[str] | None) -> list[str]:
+    """The "Using it in Unity" lines of an object with moving parts, and of a vehicle that says how it moves: the
+    parameters its controller has (the importer's partLayers, "Wheels: Spin (WheelsSpeed)"), and how fast the wheels turn
+    for a road speed."""
+    if not part_layers and not movement:
+        return []
+    lines = [f"Drag the prefab from {prefab} into your scene. Its front faces along the blue arrow (Z)."]
+    radii = sorted(float(p["radius"]) for p in moving or [] if p.get("radius") and declared_parts.names_wheel(p.get("name")))
+    for layer in part_layers:
+        label, _, rest = str(layer).partition(":")
+        m = re.search(r"[(]([A-Za-z0-9_]+)", rest)
+        if not m:
+            continue
+        param = m.group(1)
+        if param == "HoverSpeed":
+            lines.append('It hovers by itself. To stop it, call animator.SetFloat("HoverSpeed", 0f);')
+        elif rest.strip().startswith("Spin") and radii and declared_parts.names_wheel(label):
+            turn = 2 * math.pi * radii[len(radii) // 2]
+            lines.append(f'Set the wheel speed every frame: animator.SetFloat("{param}", speed / {turn:.3g}f); speed is how fast it drives, '
+                         "in metres a second (negative turns them backwards).")
+            if radii[-1] > 1.15 * radii[0]:
+                lines.append("Its wheels have different sizes but turn together, so some of them will look like they slip.")
+        elif rest.strip().startswith("Spin"):
+            lines.append(f'{label} turns by itself: animator.SetFloat("{param}", 0f); stops it.')
+        else:
+            lines.append(f'{label}: animator.SetBool("{param}", true); opens it, false closes it.')
+    if radii and movement:
+        lines.append("Your own script moves the vehicle; the wheels only turn. manifest.json (moving_parts) has each wheel's place and radius.")
+    if declared_parts.floats_clear(movement or []):
+        lines.append("Its lowest point is at height 0: raise it in the scene by the gap you want under it.")
+    return lines
 
 
 # --- Unity checks (G01, G26, G32, G33) -------------------------------------------------------------------------------
@@ -1696,6 +1744,9 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     unity_report = await steptime.run(sc, "unity", _unity(sc, params, name))
     if unity_report and unity_report.get("ok"):
         howto = unity_howto(unity_report.get("prefab", ""), unity_report.get("controller"))
+        if not howto:
+            howto = parts_howto(unity_report.get("prefab", ""), unity_report.get("partLayers") or [],
+                                _moving_manifest(sc, pack_report), movement_manifest(sc.asset))
         line = socket_howto(unity_report.get("sockets") or [], unity_report.get("humanoidValid") is True)
         equipped = items.unity_line(unity_report, name)
         sc.set_metrics(unity_howto=howto + ([line] if line else []) + ([equipped] if equipped else []))
