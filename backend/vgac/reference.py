@@ -1045,19 +1045,41 @@ def size_spec(category_id: str) -> dict[str, Any]:
 _NUMBER_WORDS = {w: i for i, w in enumerate(("one two three four five six seven eight nine ten eleven twelve thirteen "
                                              "fourteen fifteen sixteen seventeen eighteen nineteen twenty").split(), start=1)}
 _UNITS = {"m": 1.0, "metre": 1.0, "metres": 1.0, "meter": 1.0, "meters": 1.0, "cm": 0.01, "ft": 0.3048, "foot": 0.3048, "feet": 0.3048}
+_INCH = 0.0254
 _AXIS_WORDS = {"tall": ("height", "tall"), "high": ("height", "tall"), "long": ("horizontal", "long"),
                "wide": ("horizontal", "across"), "across": ("horizontal", "across")}
 # Longer number words first so "seventeen" is not read as "seven".
+_NUM = r"(?:\d+(?:\.\d+)?|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + ")"
 _SIZE_RE = re.compile(
-    r"(?<![\w.])(?P<num>\d+(?:\.\d+)?|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")\s*-?\s*"
-    r"(?P<unit>metres|metre|meters|meter|feet|foot|cm|ft|m)\b(?:\s*-?\s*(?P<axis>tall|high|long|wide|across)\b)?",
+    r"(?<![\w.])(?:"
+    # 5 ft 8 in, five feet eight inches
+    rf"(?P<feet>{_NUM})\s*-?\s*(?:feet|foot|ft\.?)\s*-?\s*(?:and\s+)?(?P<inches>{_NUM})\s*-?\s*(?:inches\b|inch\b|in\b|[\"”″])"
+    # 5'8", 5' 8"
+    r"|(?P<qfeet>\d{1,2})\s*['’′]\s*(?P<qinches>1[01]|\d)(?![\d.])(?:\s*[\"”″])?"
+    rf"|(?P<num>{_NUM})\s*-?\s*(?P<unit>metres|metre|meters|meter|feet|foot|cm|ft|m)\b"
+    # inches alone only with an axis word, so "2 in a row" is not a size
+    rf"|(?P<only>{_NUM})\s*-?\s*(?:inches|inch|in)\b(?=\s*-?\s*(?:tall|high|long|wide|across)\b)"
+    r")(?:\s*-?\s*(?P<axis>tall|high|long|wide|across)\b)?",
     re.IGNORECASE)
+
+
+def _metres(m: re.Match) -> float:
+    def n(raw: str) -> float:
+        return float(_NUMBER_WORDS.get(raw.lower(), raw))
+
+    if m.group("feet") or m.group("qfeet"):
+        return n(m.group("feet") or m.group("qfeet")) * _UNITS["ft"] + n(m.group("inches") or m.group("qinches")) * _INCH
+    if m.group("only"):
+        return n(m.group("only")) * _INCH
+    return n(m.group("num")) * _UNITS[m.group("unit").lower()]
 
 
 # A description is read clause by clause. The first clause names the subject; its head phrase ends at the first word that
 # turns to something else (a part, a held item, a neighbour). frontend/src/help.ts has the same rules.
 _CLAUSE_END = r"\.(?!\d)|[,;()!?\n]|\s[-–—]\s"
 _CLAUSE_END_RE = re.compile(_CLAUSE_END)
+# The first of these may also be a colon, which ends the subject's name ("Reading lamp: base only 15 cm wide").
+_NAME_END_RE = re.compile(_CLAUSE_END + r"|:(?!\d)")
 _TURNS_AWAY = (r"\b(?:with|without|has|have|having|had|holding|holds|held|carrying|carries|wearing|wears|featuring|features|"
                r"including|includes|plus|on|upon|onto|atop|beside|besides|near|next|behind|around|under|beneath|above|below|"
                r"between|against|by|at|from|to|into|inside|outside|of|for|in|its|his|her|their|whose|where|guarding|guards|"
@@ -1081,13 +1103,19 @@ def _of_the_subject(text: str, m: re.Match) -> bool:
     """Whether this size is about the whole subject. In the first clause: nothing before it turns to something else.
     In a later clause: the clause says nothing but the size (and may name the subject again)."""
     ends = [e.end() for e in _CLAUSE_END_RE.finditer(text, 0, m.start())]
+    name_end = _NAME_END_RE.search(text, 0, m.start())
+    colon = name_end.end() if name_end and name_end.group(0) == ":" else None
+    if colon:
+        ends.insert(0, colon)
     start = ends[-1] if ends else 0
     opening = _WORD_RE.findall(text[:start])
     before = _ROUGHLY_RE.sub("", _MEASURING_RE.sub(" ", text[start:m.start()]))
     if _TURNS_AWAY_RE.search(before):
         return False
     # The first clause; a bare name before it ("Old Moss, a 6 ft tall sailor") does not count.
-    if not opening or (len(opening) <= 5 and all(w[0].isupper() for w in opening)):
+    # After a colon the name is only skipped when what follows starts the subject afresh ("Sir Aldo: a ... knight").
+    named = len(opening) <= 5 and all(w[0].isupper() for w in opening)
+    if not opening or (named and (start != colon or re.match(r"\s*an?\b", text[start:], re.IGNORECASE))):
         return True
     stop = _CLAUSE_END_RE.search(text, m.end())
     after = text[m.end():stop.start() if stop else len(text)]
@@ -1102,7 +1130,7 @@ def _of_the_subject(text: str, m: re.Match) -> bool:
 def _head_phrase(text: str) -> str:
     """The first clause, up to the first word that turns to something else."""
     text = text.lstrip(" \t\r\n.,;-")
-    end = _CLAUSE_END_RE.search(text)
+    end = _NAME_END_RE.search(text)
     clause = text[:end.start()] if end else text
     turn = _TURNS_AWAY_RE.search(clause)
     return clause[:turn.start()] if turn else clause
@@ -1110,7 +1138,8 @@ def _head_phrase(text: str) -> str:
 
 def parse_size(text: str | None, default_m: float | None = None) -> dict[str, Any] | None:
     """A size written in a description ("two metres wide", "6 ft tall", "4.5 m long"): {size_m, axis, word, text}, or
-    None. Digits or the words one to twenty; units m, metre(s), meter(s), cm, ft, foot, feet; axis words tall or high
+    None. Digits or the words one to twenty; units m, metre(s), meter(s), cm, ft, foot, feet, feet with inches
+    ("5 ft 8 in", 5'8"), and inches alone before an axis word; axis words tall or high
     (height), long, wide or across (horizontal), and nothing else. Only a size of the whole subject is read
     (_of_the_subject): not one of a part, a held item or another object. A size with an axis word wins over one without;
     axis and word are None when no axis word follows. Sizes outside 0.01 to 100 m are ignored. With default_m (the
@@ -1119,9 +1148,7 @@ def parse_size(text: str | None, default_m: float | None = None) -> dict[str, An
     for m in _SIZE_RE.finditer(text or ""):
         if not _of_the_subject(text, m):
             continue
-        raw = m.group("num").lower()
-        n = float(_NUMBER_WORDS[raw]) if raw in _NUMBER_WORDS else float(raw)
-        metres = round(n * _UNITS[m.group("unit").lower()], 3)
+        metres = round(_metres(m), 3)
         if not 0.01 <= metres <= 100:
             continue
         axis, word = _AXIS_WORDS.get((m.group("axis") or "").lower(), (None, None))
