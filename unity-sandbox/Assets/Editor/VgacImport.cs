@@ -127,8 +127,10 @@
 // it still compiles) over a copy of the model. The wheels' own collision shapes and every kinematic Rigidbody come off, the
 // body's shapes are made convex, and its controller has no wheel layers: the script turns the wheels. The normal prefab, its
 // controller and the preview scene are the same with or without it. A drive prefab from an earlier import is never removed;
-// when none can be built now, the report says that one is out of date. Since Version 31 the collision meshes of a model with
-// clips are hidden in every prefab: from Version 23 the clip import had switched them back on, drawing them over the model.
+// when none can be built now, the report says that one is out of date. Since Version 31 what the clip import reverts on the
+// instance is set again after it: the hidden collision meshes (drawn over the model from Version 23), the platform's LOD
+// switch heights, foliage cross-fade, scenery static flags and root motion off. A character's reset to its bind pose is also
+// reverted by that import and is not yet made again.
 //
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
@@ -645,13 +647,24 @@ public static class VgacImport
                 lodGroup.RecalculateBounds();
                 report.warnings.Add("LODGroup built by script, not by importer naming");
             }
-            else if (lodGroup != null && heightsOk)
+            // G20 part one: foliage fades between detail levels instead of popping. Not time-animated: each level
+            // fades over the last quarter of its screen-height range.
+            bool fades = CrossFadeCategories.Contains(category);
+            void SetLodLevels()
             {
-                var own = lodGroup.GetLODs();
-                for (int i = 0; i < own.Length; i++) own[i].screenRelativeTransitionHeight = a.lodHeights[i];
-                lodGroup.SetLODs(own);
-                lodGroup.RecalculateBounds();
+                var group = instance.GetComponentInChildren<LODGroup>();
+                if (group == null) return;
+                if (fades) { group.fadeMode = LODFadeMode.CrossFade; group.animateCrossFading = false; }
+                var own = group.GetLODs();
+                for (int i = 0; i < own.Length; i++)
+                {
+                    if (heightsOk) own[i].screenRelativeTransitionHeight = a.lodHeights[i];
+                    if (fades) own[i].fadeTransitionWidth = CrossFadeWidth;
+                }
+                group.SetLODs(own);
+                group.RecalculateBounds();
             }
+            SetLodLevels();
             if (lodGroup != null && movers.Count > 0)
             {
                 // Version 23: each moving piece's levels join the body's (by the _LOD<n> ending), so a piece draws one
@@ -683,25 +696,20 @@ public static class VgacImport
                 }
             }
             else report.warnings.Add("no LODGroup");
-            // G20 part one: foliage fades between detail levels instead of popping. Not time-animated: each level
-            // fades over the last quarter of its screen-height range.
-            if (lodGroup != null && CrossFadeCategories.Contains(category))
-            {
-                lodGroup.fadeMode = LODFadeMode.CrossFade;
-                lodGroup.animateCrossFading = false;
-                var fl = lodGroup.GetLODs();
-                for (int i = 0; i < fl.Length; i++) fl[i].fadeTransitionWidth = CrossFadeWidth;
-                lodGroup.SetLODs(fl);
-                report.lodFadeWidth = CrossFadeWidth;
-            }
+            if (lodGroup != null && fades) report.lodFadeWidth = CrossFadeWidth;
             if (lodGroup != null) report.lodFadeMode = lodGroup.fadeMode.ToString();
 
             // G17: environment pieces are static for baked light and batching.
-            if (category == "environment")
+            void SetSceneryStatic()
             {
+                if (category != "environment") return;
                 var flags = StaticEditorFlags.ContributeGI | StaticEditorFlags.BatchingStatic;
                 foreach (var t in instance.GetComponentsInChildren<Transform>(true))
                     if (!movers.Any(mv => t.IsChildOf(mv))) GameObjectUtility.SetStaticEditorFlags(t.gameObject, flags);  // Version 23: moving pieces stay dynamic
+            }
+            SetSceneryStatic();
+            if (category == "environment")
+            {
                 report.staticFlags.Add("ContributeGI");
                 report.staticFlags.Add("BatchingStatic");
             }
@@ -772,6 +780,11 @@ public static class VgacImport
                 if (avatar != null && avatar.isHuman && avatar.isValid) FaceForward(fbxPath, new[] { importer }, report);
                 clipSet = LoadClips(fbxPath);
             }
+            // Setting the clips imports the model again, which puts the model's own values back on the instance: the settings
+            // made above on its own objects are made again (the materials and the hidden collision meshes before the save).
+            SetLodLevels();
+            SetSceneryStatic();
+            animator.applyRootMotion = false;
             // Which measured moves the controller plays (by asset and name).
             foreach (var f in report.clipFacing)
             {
