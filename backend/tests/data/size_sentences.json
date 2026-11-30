@@ -12,7 +12,7 @@
     {"category": "humanoid", "text": "a guard. Height: 1.9 m.", "parse": [1.9, null, null], "size": [1.9, "description"]},
     {"category": "humanoid", "text": "Old Moss, a 6 ft tall sailor with a peg leg", "parse": [1.829, "height", "tall"], "size": [1.829, "description"]},
     {"category": "prop_rigid", "text": "a crate, a 3 m long plank across it", "parse": null, "size": [0.6, "category"]},
-    {"category": "prop_rigid", "text": "a blue clay flower pot", "parse": null, "size": [0.6, "category"]},
+    {"category": "prop_rigid", "text": "a blue clay flower pot", "parse": null, "size": [0.3, "object"]},
     {"category": "humanoid", "text": "a knight with a 2 metre long sword", "parse": null, "size": [1.8, "category"]},
     {"category": "humanoid", "text": "a warrior holding a 3 m long pike", "parse": null, "size": [1.8, "category"]},
     {"category": "humanoid", "text": "a wizard beside a 4 m tall crystal", "parse": null, "size": [1.8, "category"]},
