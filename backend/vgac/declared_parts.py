@@ -168,9 +168,42 @@ def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str
     return out
 
 
-def wheel_place(pivot: list[float], wheels: list[dict[str, Any]], size: float) -> str:
+# Why a point placed on a wheel cut nothing (blender/wheelfit.py good, at), in words.
+WHEEL_WHY = {"round": "the surface round that point is not round like a wheel", "cover": "too little of a round tread shows there",
+             "low": "what is there is not round below its middle", "rough": "the round part there is too uneven to spin",
+             "width": "the round part there is too wide or too thin for a wheel", "off": "the round part there runs on into the body"}
+TWO_WHEELED = ("trolley", "dolly", "cart", "chariot", "rickshaw", "trailer", "carriage", "sulky", "segway", "hoverboard", "cannon")
+
+
+def not_cut_words(rows: list[dict[str, Any]], size: float | None) -> list[str]:
+    """Each placed point that gave no wheel, in words: where it is and why. rows: the cut report's not_cut."""
+    out = []
+    for r in rows:
+        place = wheel_place(r["point"], rows, float(size or 1.0), "point")
+        out.append(f"{place}: {WHEEL_WHY.get(str(r.get('why')), WHEEL_WHY['round'])}")
+    return out
+
+
+def missing_wheels(rows: list[dict[str, Any]], spots: list[list[float]], size: float | None, name: Any, prompt: Any) -> list[str]:
+    """Where a wheel was probably missed, in words: wheels with none facing them (unmatched_wheels), places a found wheel
+    points to where none was found (spots, the cut report's missing), and the other end of a vehicle with a single pair of
+    wheels, unless it is one that has only a pair. "front left" names the place of the missing wheel."""
+    wheels = [r for r in rows if r.get("kind") == "spin" and names_wheel(r.get("name")) and r.get("pivot")]
+    size = float(size or 1.0)
+    other = {"left": "right", "right": "left"}
+    out = [" ".join(other.get(w, w) for w in place.split()) for place in unmatched_wheels(rows, size)]
+    out += [wheel_place(p, wheels, size) for p in spots]
+    if len(wheels) == 2 and not out:
+        (x1, _, z1), (x2, _, z2) = (w["pivot"] for w in wheels)
+        if (x1 * x2 < 0 and abs(z1 - z2) <= WHEEL_FACING * size
+                and not set(_words(name or "") + _words(prompt or "")).intersection(TWO_WHEELED)):
+            out.append("back" if z1 + z2 > 0 else "front")
+    return list(dict.fromkeys(out))
+
+
+def wheel_place(pivot: list[float], wheels: list[dict[str, Any]], size: float, key: str = "pivot") -> str:
     """Which wheel this is, in words: "front left", "back right", "middle left", "front"."""
-    zs = [w["pivot"][2] for w in wheels]
+    zs = [w[key][2] for w in wheels]
     mid, half = (max(zs) + min(zs)) / 2, (max(zs) - min(zs)) / 2
     end = "" if half < WHEEL_FACING * size else ("front" if pivot[2] > mid + half / 3 else "back" if pivot[2] < mid - half / 3 else "middle")
     side = "" if abs(pivot[0]) < WHEEL_MIDDLE * size else ("left" if pivot[0] > 0 else "right")
@@ -566,6 +599,16 @@ def for_shape(declared: list[dict[str, str]], placed_rows: list[dict[str, Any]],
             for p in declared
             if p["name"].lower() not in have
             and ((p.get("kind") == "spin" and not names_rotor(p["name"])) or (p.get("kind") == "hinge" and any(w in LID_WORDS for w in _words(p["name"]))))]
+
+
+def for_run(declared: list[dict[str, str]], points: list[dict[str, Any]], category: str | None) -> list[dict[str, Any]]:
+    """The rows the Blender pass gets: the placed parts (for_moving) and the ones it looks for itself (for_shape). A vehicle's
+    wheels with points carry `rolls` (a point says "a wheel is here"), and `search` when they are its only wheels: marking a
+    missed wheel does not lose the ones the search finds."""
+    wheels = [p["name"].lower() for p in declared if p.get("kind") == "spin" and names_wheel(p["name"])]
+    own = [r for r in points if category == MOVEMENT_CATEGORY and r["name"].lower() in wheels]
+    rows = [{**r, "rolls": True, **({"search": True} if len(wheels) == 1 else {})} if r in own else r for r in points]
+    return rows + for_shape(declared, points, category)
 
 
 def unplaced_moving(declared: list[dict[str, str]], placed_rows: list[dict[str, Any]]) -> list[str]:

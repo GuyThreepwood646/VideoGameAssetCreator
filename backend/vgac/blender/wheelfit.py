@@ -1,0 +1,601 @@
+"""Wheels on a welded mesh, found as cylinders (plain numpy; used by moving_parts.py inside Blender and by the tests).
+
+A tyre's tread faces out from its axle at one distance all the way round. The surface is sampled evenly by area, so a
+thinned mesh (few points on smooth rubber, many on spokes and bodywork) counts the same as a dense one. A wheel's axle is
+level and runs across the model, or along it when the model faces sideways, so a wheel is three numbers (where along,
+how high, how big) and a place on the axle. Each outward facing sample votes for the middles it could belong to (find);
+each place with votes is fitted and measured (fit); what measures like a wheel is kept. A concave arch faces the other
+way and does not vote.
+
+A person's click says "a wheel is here": the same fit, kept to wheels that hold the click (at).
+"""
+import numpy as np
+
+SAMPLES = 60000  # points spread over the surface
+CELL = 0.01  # the votes' grid, share of the asset's size
+SLAB = 0.02  # ... and its cells along the axle
+R_MIN, R_MAX = 0.03, 0.42  # a wheel's radius, shares of the asset's size
+OUT_DOT = 0.6  # a tread sample faces out from the axle within about 53 degrees (a lugged tyre's sides still count)
+FLAT = 0.6  # a voting sample's normal leans along the axle by less than this
+LOW, HIGH = -0.15, 0.5  # a wheel's lowest point lies within these shares of its radius of the ground
+BAND = 0.1  # tread lies within this share of the radius
+SLICES = 48
+VOTE_EACH = 3  # one sample in this many votes
+SMALLEST = 0.35  # the search takes no wheel smaller than this share of the biggest (a tyre's own tube is round too)
+PEAKS = 60  # places tried per axle direction
+REACH = 2.4  # a fit looks at the surface within this many radii of the guess
+STEP = 0.04  # the width is walked in steps of this share of the radius
+SHOULDER = 0.82  # a tyre's rounded shoulder reaches in to this share of the radius
+WALK_SHARE = 0.5  # a step belongs to the tyre while it has this share of the turn the tyre's best step has
+MAX_WIDTH = 1.3  # a wheel is at most this many radii wide (a barrel or a body is wider)
+MIN_WIDTH = 0.05
+RIM = 0.03  # the cut reaches this share of the radius past it
+HUB = 0.6  # a hub standing out of the outer face lies within this share of the radius of the axle
+SCRAP = 0.3  # a loose bit within this share of the radius of the wheel's ends is the wheel's
+SIDE = 0.06  # ... and this share past each side of the tread
+TILT_SNAP = 3.0  # degrees: an axle closer than this to straight across is straight across (the fit's own noise)
+TILT_MAX = 16.0
+LEAN_LOSS = 1.15  # a lean may fit the tread's roundness this much worse, not more
+# What measures like a wheel. cover: share of the turn with tread. low: the same for the part below the axle, which no arch
+# hides. rough: how far the tread's distance from the axle varies, share of the radius. off: share of the part below
+# the axle where other surface joins on beyond the tread (a bumper's end, a hull).
+BAR = {"width": 1.2, "cover": 0.8, "low": 0.85, "rough": 0.04, "off": 0.3}
+PARTNER_BAR = {"cover": 0.55, "low": 0.7, "rough": 0.06, "off": 0.5}  # at a place another found wheel points to
+CLICK_BAR = {"cover": 0.4, "low": 0.5, "rough": 0.07, "off": 1.0}  # where a person clicked
+
+
+class Surface:
+    """A welded mesh and even samples of it: p (points), n (face normals)."""
+
+    def __init__(self, wco, wf, size=None, count=SAMPLES, seed=7):
+        self.wco = np.asarray(wco, dtype=float)
+        self.wf = np.asarray(wf, dtype=int).reshape(-1, 3)
+        self.size = float(size or np.ptp(self.wco, axis=0).max())
+        a, b, c = (self.wco[self.wf[:, k]] for k in range(3))
+        cr = np.cross(b - a, c - a)
+        area = np.linalg.norm(cr, axis=1)
+        rng = np.random.default_rng(seed)
+        total = max(float(area.sum()), 1e-12)
+        # one sample per equal step of area, so every part of the surface has its share
+        at = (np.arange(count) + rng.random(count)) / count * total
+        fid = np.minimum(np.searchsorted(np.cumsum(area), at), len(area) - 1)
+        r1, r2 = np.sqrt(rng.random(count)), rng.random(count)
+        self.p = (1 - r1)[:, None] * a[fid] + (r1 * (1 - r2))[:, None] * b[fid] + (r1 * r2)[:, None] * c[fid]
+        self.n = cr[fid] / np.maximum(area[fid], 1e-12)[:, None]
+        self.lo, self.hi = self.wco.min(axis=0), self.wco.max(axis=0)
+        self.ground = float(self.lo[2])
+        self.mid = (self.lo + self.hi) / 2
+
+
+class _Near:
+    """The samples of a surface within a box round a point."""
+
+    def __init__(self, s, c, half):
+        k = np.abs(s.p - c).max(axis=1) <= half
+        self.p, self.n, self.size = s.p[k], s.n[k], s.size
+
+
+def _polar(p, c, a):
+    """-> (place along the axle, distance from it, unit direction out, angle round it; 0 level, -pi/2 straight down)."""
+    rel = p - c
+    t = rel @ a
+    rad = rel - np.outer(t, a)
+    r = np.linalg.norm(rad, axis=1)
+    u = rad / np.maximum(r, 1e-12)[:, None]
+    e1 = np.cross(a, (0.0, 0.0, 1.0))
+    e1 = e1 / max(np.linalg.norm(e1), 1e-12)
+    return t, r, u, np.arctan2(u[:, 2], u @ e1)
+
+
+def _slices(ang, keep):
+    s = np.zeros(SLICES, dtype=bool)
+    s[((ang[keep] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES] = True
+    return s
+
+
+_MIDS = (np.arange(SLICES) + 0.5) / SLICES * 2 * np.pi - np.pi
+BELOW = (_MIDS > np.radians(-165)) & (_MIDS < np.radians(-15))  # the slices under the axle
+
+
+def votes(s, ax, grounded=True, near=None):
+    """Places a wheel with its axle along axis ax may be, best first. -> [(point, radius)]. grounded: only wheels that
+    stand on the ground. near: only places whose wheel could hold this point."""
+    al = 1 - ax
+    keep = np.abs(s.n[:, ax]) < FLAT
+    if near is not None:
+        keep &= np.abs(s.p - near).max(axis=1) <= 2.2 * R_MAX * s.size
+    p, n = s.p[keep][::VOTE_EACH], s.n[keep][::VOTE_EACH]
+    if not len(p):
+        return []
+    ln = np.linalg.norm(n[:, [al, 2]], axis=1)
+    nu, nz = n[:, al] / ln, n[:, 2] / ln
+    cell, slab = CELL * s.size, SLAB * s.size
+    lo = np.array([s.lo[ax], s.lo[al] - cell, s.lo[2] - cell])
+    shape = np.ceil(np.array([(s.hi[ax] - lo[0]) / slab, (s.hi[al] - lo[1]) / cell, (s.hi[2] - lo[2]) / cell])).astype(int) + 2
+    out = []
+    grid = np.zeros(shape)
+    best_r = np.zeros(shape)
+    best_w = np.zeros(shape)
+    it = np.floor((p[:, ax] - lo[0]) / slab).astype(int)
+    for r in np.arange(R_MIN * s.size, R_MAX * s.size, cell):
+        cu, cz = p[:, al] - nu * r, p[:, 2] - nz * r
+        ok = (cu > lo[1]) & (cu < s.hi[al]) & (cz > s.lo[2]) & (cz < s.hi[2])
+        if grounded:
+            gap = cz - r - s.ground
+            ok &= (gap >= LOW * r) & (gap <= HIGH * r)
+        if near is not None:
+            ok &= np.hypot(cu - near[al], cz - near[2]) <= 1.15 * r
+            ok &= np.abs(p[:, ax] - near[ax]) <= 1.0 * r
+        if not ok.any():
+            continue
+        iu, iz = np.floor((cu[ok] - lo[1]) / cell).astype(int), np.floor((cz[ok] - lo[2]) / cell).astype(int)
+        g = np.bincount(np.ravel_multi_index((it[ok], iu, iz), shape), minlength=grid.size).reshape(shape) / r
+        # the neighbouring cells count too: a middle between two cells, a tyre across two slabs
+        g = g + np.roll(g, 1, 1) + np.roll(g, -1, 1)
+        g = g + np.roll(g, 1, 2) + np.roll(g, -1, 2)
+        g = g + np.roll(g, 1, 0) + np.roll(g, -1, 0)
+        better = g > best_w
+        best_w[better], best_r[better] = g[better], r
+    grid = best_w
+    top = float(grid.max())
+    for _ in range(PEAKS):
+        k = np.unravel_index(int(np.argmax(grid)), grid.shape)
+        if grid[k] <= 0.1 * top:
+            break
+        r = float(best_r[k])
+        c = np.zeros(3)
+        c[ax], c[al], c[2] = lo[0] + (k[0] + 0.5) * slab, lo[1] + (k[1] + 0.5) * cell, lo[2] + (k[2] + 0.5) * cell
+        out.append((c, r))
+        w = max(int(0.25 * r / cell), 1)
+        ws = max(int(0.3 * r / slab), 1)
+        grid[max(k[0] - ws, 0): k[0] + ws + 1, max(k[1] - w, 0): k[1] + w + 1, max(k[2] - w, 0): k[2] + w + 1] = 0
+    return out
+
+
+def _measure(s, a, c, R, span):
+    """How much like a wheel the surface at span along the axle (a, c) is. -> dict (see BAR)."""
+    box = np.abs(s.p - c).max(axis=1) <= 1.6 * R
+    p, n = s.p[box], s.n[box]
+    t, r, u, ang = _polar(p, c, a)
+    here = (t >= span[0]) & (t <= span[1])
+    facing = np.einsum("ij,ij->i", n, u)
+    tread = here & (np.abs(r - R) <= BAND * R) & (facing > OUT_DOT)
+    got = _slices(ang, tread)
+    off = _slices(ang, here & (r > (1 + 1.5 * BAND) * R) & (r < 1.4 * R))
+    rr = r[tread]
+    return {"cover": float(got.mean()), "low": float(got[BELOW].mean()), "off": float(off[BELOW].mean()),
+            "rough": float(np.median(np.abs(rr - np.median(rr)))) / R if len(rr) else 1.0, "tread": int(tread.sum())}
+
+
+def _circle(x, y, w):
+    """Weighted least squares circle. -> (x, y, r)."""
+    A = np.c_[2 * x, 2 * y, np.ones(len(x))] * w[:, None]
+    sol = np.linalg.lstsq(A, (x * x + y * y) * w, rcond=None)[0]
+    return sol[0], sol[1], float(np.sqrt(max(sol[2] + sol[0] ** 2 + sol[1] ** 2, 0.0)))
+
+
+def fit(s, ax, c, R):
+    """The wheel near the guess (c, R) with its axle along axis ax. -> a dict {axis, centre, radius, lo, hi (the tread's
+    ends along the axle from the centre), cover, low, rough, off, width} or None when nothing round is there."""
+    al = 1 - ax
+    c = np.asarray(c, dtype=float).copy()
+    s = _Near(s, c, REACH * R)
+    R0, c0 = R, c.copy()
+    span = max(0.12 * R, SLAB * s.size)
+    for k in range(8):
+        band = (0.25, 0.2, 0.15, 0.12, BAND, BAND, BAND, BAND)[k]
+        d = np.c_[s.p[:, al] - c[al], s.p[:, 2] - c[2]]
+        r = np.linalg.norm(d, axis=1)
+        facing = (s.n[:, al] * d[:, 0] + s.n[:, 2] * d[:, 1]) / np.maximum(r, 1e-12)
+        sel = (np.abs(s.p[:, ax] - c[ax]) <= span) & (np.abs(r - R) <= band * R) & (facing > OUT_DOT)
+        if sel.sum() < 12:
+            return None
+        ang = np.arctan2(d[sel, 1], d[sel, 0])
+        sl = ((ang + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+        cnt = np.bincount(sl, minlength=SLICES)
+        if (cnt > 0).mean() < 0.25:
+            return None
+        w = 1.0 / np.sqrt(cnt[sl])  # every part of the turn counts the same
+        w = w * np.clip(1 - (np.abs(r[sel] - R) / (band * R)) ** 2, 0.02, 1)
+        x, z, _ = _circle(s.p[sel, al], s.p[sel, 2], w)
+        rr = np.hypot(s.p[sel, al] - x, s.p[sel, 2] - z)
+        c[al], c[2] = x, z
+        R = float(np.median(rr))
+        if np.hypot(c[al] - c0[al], c[2] - c0[2]) > 0.4 * R0 or not 0.6 < R / R0 < 1.6:
+            return None
+    a = np.zeros(3)
+    a[ax] = 1.0
+    got = _width(s, a, c, R)
+    if got is None:
+        return None
+    c, a, R, lo, hi = got
+    for _ in range(2):  # the axle's own tilt, from the whole tread, and the width again along it
+        a2, c2, R2 = _tilt(s, a, c, R, lo, hi)
+        got = _width(s, a2, c2, R2)
+        if got is None:
+            break
+        c, a, R, lo, hi = got
+    if abs(a[ax]) < np.cos(np.radians(TILT_MAX)):
+        return None
+    c = _middle(s, a, c, R, lo, hi)
+    R = _lugs(s, a, c, R, lo, hi)
+    out = {"axis": a, "centre": c, "radius": R, "lo": lo, "hi": hi, "width": (hi - lo) / R, "ax": ax}
+    out.update(_measure(s, a, c, R, (lo, hi)))
+    # the outermost tread (lugs stand past the middle of the tread)
+    # taken slice by slice, so a bar that runs close over the tyre at one place does not count
+    t, r, u, ang = _polar(s.p, c, a)
+    tread = (t >= lo) & (t <= hi) & (np.abs(r - R) <= BAND * R) & (np.einsum("ij,ij->i", s.n, u) > 0.5)
+    rs, sl = r[tread], ((ang[tread] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+    out["outer"] = float(np.quantile([np.quantile(rs[sl == k], 0.97) for k in np.unique(sl)], 0.75)) if len(rs) else R
+    out["step"] = float(out["cover"] + out["low"] - 4 * out["rough"] - out["off"])
+    return out
+
+
+def _width(s, a, c, R):
+    """Walk along the axle from the tread and stop where the surface at the tread's distance is no longer round. The centre
+    moves to the middle. -> (centre, axis, R, lo, hi) or None."""
+    t, r, u, ang = _polar(s.p, c, a)
+    reach = MAX_WIDTH * R * 1.1
+    facing = np.einsum("ij,ij->i", s.n, u)
+    sel = (np.abs(t) <= reach) & (r <= (1 + BAND) * R) & (r >= SHOULDER * R) & (facing > 0.1)
+    sh = np.floor(t[sel] / (STEP * R)).astype(int)
+    if not len(sh):
+        return None
+    first, last = int(sh.min()), int(sh.max())
+    share = np.zeros(last - first + 1)
+    sl = ((ang[sel] + np.pi) / (2 * np.pi) * (SLICES // 2)).astype(int) % (SLICES // 2)
+    for k in range(first, last + 1):
+        share[k - first] = len(np.unique(sl[sh == k])) / (SLICES // 2)
+    # start at the roundest step near the guess
+    centre_k = -first
+    near = np.arange(max(centre_k - 4, 0), min(centre_k + 5, len(share)))
+    if not len(near):
+        return None
+    k0 = int(near[np.argmax(share[near] - 0.01 * np.abs(near - centre_k))])
+    best = float(np.sort(share[near])[-min(3, len(near))])
+    if best < 0.3:
+        return None
+    ok = share >= WALK_SHARE * best
+    i = j = k0
+    while i - 1 >= 0 and (ok[i - 1] or (i - 2 >= 0 and ok[i - 2])):
+        i -= 1
+    while j + 1 < len(ok) and (ok[j + 1] or (j + 2 < len(ok) and ok[j + 2])):
+        j += 1
+    lo, hi = (i + first) * STEP * R, (j + 1 + first) * STEP * R
+    m = (lo + hi) / 2
+    return c + a * m, a, R, lo - m, hi - m
+
+
+def _middle(s, a, c, R, lo, hi):
+    """The tread's outermost surface is as far from the axle on every side: where it is further on one side the middle moves
+    that way. Slanted lugs, whose near faces alone look like tread, pull a plain circle fit to one side. -> the middle."""
+    f1 = np.cross(a, (0.0, 0.0, 1.0))
+    f1 /= np.linalg.norm(f1)
+    f2 = np.cross(f1, a)
+    c0 = c
+    for _ in range(3):
+        t, r, u, ang = _polar(s.p, c, a)
+        sel = (t >= lo) & (t <= hi) & (np.abs(r - R) <= 1.5 * BAND * R) & (np.einsum("ij,ij->i", s.n, u) > 0.0)
+        sl = ((ang[sel] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+        rs = r[sel]
+        got = [(_MIDS[k], np.quantile(rs[sl == k], 0.9)) for k in np.unique(sl) if (sl == k).sum() >= 4]
+        if len(got) < SLICES // 2:
+            return c0
+        th, far = np.array(got).T
+        x = np.c_[np.cos(th), np.sin(th), np.ones(len(th))]
+        w = np.ones(len(th))
+        for _ in range(6):
+            k = np.linalg.lstsq(x * w[:, None], far * w, rcond=None)[0]
+            res = np.abs(far - x @ k)
+            w = 1 / (1 + (res / max(2 * np.median(res), 0.005 * R)) ** 2)
+        c = c + f1 * k[0] + f2 * k[1]
+    return c if np.linalg.norm(c - c0) < 0.15 * R else c0
+
+
+def _lugs(s, a, c, R, lo, hi):
+    """The radius of a tyre whose blocks stand past the round the fit took: the same distance further out all the way
+    under the axle."""
+    t, r, u, ang = _polar(s.p, c, a)
+    sel = (t >= lo) & (t <= hi) & (r > 0.9 * R) & (r < 1.55 * R) & (np.einsum("ij,ij->i", s.n, u) > -0.3)
+    far = np.zeros(SLICES)
+    np.maximum.at(far, ((ang[sel] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES, r[sel])
+    far = far[BELOW]
+    tip = float(np.median(far))
+    if tip > 1.04 * R and (np.abs(far - tip) < 0.06 * R).mean() >= 0.9:
+        return tip
+    return R
+
+
+def _spread(s, a, c, R, lo, hi):
+    """How far the tread's distance from the axle (a, c) varies."""
+    t, r, u, _ = _polar(s.p, c, a)
+    sel = (t >= lo) & (t <= hi) & (np.abs(r - R) <= 1.5 * BAND * R) & (np.einsum("ij,ij->i", s.n, u) > OUT_DOT)
+    return float(np.mean(np.abs(r[sel] - np.median(r[sel])))) if sel.any() else np.inf
+
+
+def _tilt(s, a, c, R, lo, hi):
+    """The axle's lean: a wheel that leans has its tread's middle further along the axle on one side of the turn and nearer
+    on the other. Slices that do not follow (something joined to the tyre there) count little. Then the axle's place
+    and the radius again, seen along the leaned axle. -> (axis, centre, radius)."""
+    ax = int(np.argmax(np.abs(a)))
+    straight = np.eye(3)[ax]
+    e1 = np.cross(straight, (0.0, 0.0, 1.0))
+    e2 = np.array((0.0, 0.0, 1.0))
+    t, r, u, ang = _polar(s.p, c, straight)
+    reach = np.tan(np.radians(TILT_MAX)) * R
+    sel = (t >= lo - reach) & (t <= hi + reach) & (np.abs(r - R) <= BAND * R) & (np.einsum("ij,ij->i", s.n, u) > OUT_DOT)
+    sl = ((ang[sel] + np.pi) / (2 * np.pi) * SLICES).astype(int) % SLICES
+    ts = t[sel]
+    mids, at_ = [], []
+    for k in np.unique(sl):
+        q = ts[sl == k]
+        if len(q) >= 4:
+            mids.append(float(np.quantile(q, 0.05) + np.quantile(q, 0.95)) / 2)
+            at_.append(_MIDS[k])
+    if len(mids) >= SLICES // 2:
+        y, x = np.array(mids), np.c_[np.cos(at_), np.sin(at_), np.ones(len(at_))]
+        w = np.ones(len(y))
+        for _ in range(8):
+            k = np.linalg.lstsq(x * w[:, None], y * w, rcond=None)[0]
+            res = np.abs(y - x @ k)
+            w = 1 / (1 + (res / max(1.5 * np.median(res), 0.01 * R)) ** 2)
+        lean = np.hypot(k[0], k[1]) / R
+        if np.tan(np.radians(TILT_SNAP)) < lean < np.tan(np.radians(TILT_MAX)) and np.median(res) < 0.3 * lean * R:
+            b = straight - (k[0] / R) * e1 - (k[1] / R) * e2
+            b /= np.linalg.norm(b)
+            c = c + straight * k[2]
+            f1 = np.cross(b, (0.0, 0.0, 1.0))
+            f1 /= np.linalg.norm(f1)
+            f2 = np.cross(f1, b)
+            t, r, u, ang = _polar(s.p, c, b)
+            sel = (np.abs(t) <= (hi - lo) / 2) & (np.abs(r - R) <= 1.5 * BAND * R) & (np.einsum("ij,ij->i", s.n, u) > OUT_DOT)
+            if sel.sum() > 12:
+                d = s.p[sel] - c
+                w = 1 / (1 + ((r[sel] - R) / (0.04 * R)) ** 2)
+                x, y, R2 = _circle(d @ f1, d @ f2, w)
+                if np.hypot(x, y) < 0.15 * R and abs(R2 / R - 1) < 0.1:
+                    c2 = c + f1 * x + f2 * y
+                    if _spread(s, b, c2, R2, lo, hi) <= LEAN_LOSS * _spread(s, straight, c, R, lo, hi):  # a lean that does not fit the tread is something joined to it
+                        return b, c2, R2
+    return straight, c, R
+
+
+def good(w, bar):
+    """None when the fit measures like a wheel, else the first reason it does not (a key of BAR, or "width")."""
+    if not MIN_WIDTH <= w["width"] <= bar.get("width", MAX_WIDTH):
+        return "width"
+    for k in ("cover", "low"):
+        if w[k] < bar[k]:
+            return k
+    for k in ("rough", "off"):
+        if w[k] > bar[k]:
+            return k
+    return None
+
+
+def same(a, b):
+    """Two fits of one wheel: their cylinders overlap."""
+    d = b["centre"] - a["centre"]
+    along = abs(float(d @ a["axis"]))
+    off = np.linalg.norm(d - a["axis"] * (d @ a["axis"]))
+    return (along < 0.5 * ((a["hi"] - a["lo"]) + (b["hi"] - b["lo"])) and off < 0.8 * max(a["radius"], b["radius"]))
+
+
+def holds(w, p):
+    """The point lies on wheel w (a little outside it counts: a click on a rounded shoulder, a hub)."""
+    d = np.asarray(p, dtype=float) - w["centre"]
+    t = float(d @ w["axis"])
+    off = np.linalg.norm(d - w["axis"] * t)
+    return bool(off <= 1.1 * w["outer"] and w["lo"] - 0.6 * w["radius"] <= t <= w["hi"] + 0.6 * w["radius"])
+
+
+def grounded(s, w):
+    gap = float(w["centre"][2]) - w["outer"] - s.ground
+    return LOW * w["radius"] <= gap <= HIGH * w["radius"]
+
+
+def _best(fits):
+    """One fit per wheel, the best measured first."""
+    out = []
+    for w in sorted(fits, key=lambda w: -w["step"]):
+        if not any(same(w, o) for o in out):
+            out.append(w)
+    return out
+
+
+def _partners(s, w, found, ax):
+    """Places found wheel w points to: its mirror image in the model's middle and the places of its size on each axle line."""
+    m = w["centre"].copy()
+    m[ax] = 2 * s.mid[ax] - m[ax]
+    out = [(m, w["radius"])]
+    for o in found:
+        q = o["centre"].copy()
+        q[ax] = w["centre"][ax]
+        out.append((q, o["radius"]))
+    return out
+
+
+def find(s, given=()):
+    """Every wheel a vehicle rolls on; given: the ones a person clicked, which stay. -> (wheels, missing): missing are the places another found
+    wheel points to where nothing measured like a wheel."""
+    best = ([], [])
+    for ax in (0, 1):
+        fits = []
+        for c, r in votes(s, ax):
+            w = fit(s, ax, c, r)
+            if w is not None and good(w, BAR) is None and grounded(s, w):
+                fits.append(w)
+        mine = [w for w in given if w["ax"] == ax]
+        big = max([w["radius"] for w in fits + mine], default=0.0)
+        found = mine + [w for w in _best([w for w in fits if w["radius"] >= SMALLEST * big]) if not any(same(w, g) for g in given)]
+        for w in list(found):
+            for c, r in _partners(s, w, found, ax):
+                q = fit(s, ax, c, r)
+                if (q is not None and good(q, PARTNER_BAR) is None and grounded(s, q) and not any(same(q, o) for o in found)
+                        and abs(q["radius"] / r - 1) < 0.15):
+                    found.append(q)
+        if ax == 1 and len(found) < 2:  # a model that faces sideways: its wheels agree with each other, two or more
+            found = mine
+        if len(given) and len(mine) * 2 < len(given):
+            continue  # the clicked wheels roll the other way
+        if sum(w["step"] * w["radius"] for w in found) > sum(w["step"] * w["radius"] for w in best[0]):
+            best = (found, [])
+    found = best[0] + [w for w in given if not any(w is o for o in best[0])]
+    miss = []
+    for w in found:
+        ax = w["ax"]
+        al = 1 - ax
+        halves = [(w2["centre"][ax] + o["centre"][ax]) / 2 for w2 in found for o in found
+                  if o["centre"][ax] - w2["centre"][ax] > w2["radius"] and abs(o["centre"][al] - w2["centre"][al]) < 0.5 * w2["radius"]]
+        middle = float(np.median(halves)) if halves else float(s.mid[ax])  # between the pairs, else the model's own
+        m = w["centre"].copy()
+        m[ax] = 2 * middle - m[ax]
+        if abs(m[ax] - w["centre"][ax]) > 0.1 * s.size and not any(abs(o["centre"] - m).max() < 0.6 * w["radius"] for o in found):
+            miss.append(m)
+    return found, miss
+
+
+def at(s, p):
+    """The wheel a person clicked at p. -> (wheel or None, reason): the reason when none is "round" (nothing round
+    round the point) or the measure that failed (see good)."""
+    p = np.asarray(p, dtype=float)
+    fits, why = [], "round"
+    for ax in (0, 1):
+        for c, r in votes(s, ax, grounded=False, near=p):
+            w = fit(s, ax, c, r)
+            if w is None:
+                continue
+            if not holds(w, p):
+                continue
+            bad = good(w, CLICK_BAR)
+            if bad is None:
+                fits.append(w)
+            elif why == "round":
+                why = bad
+    if not fits:
+        return None, why
+    # most wheels stand on the ground; a spare does not
+    worth = lambda w: w["step"] + (0.3 if grounded(s, w) else 0.0)  # noqa: E731
+    best = max(fits, key=worth)
+    # a hub cap or a rim is round too and lies inside the tyre: of the circles nearly as good as the best, the largest
+    fits = [w for w in fits if worth(w) >= worth(best) - 0.25 and w["cover"] >= best["cover"] - 0.08 and w["ax"] == best["ax"]
+            and np.linalg.norm(np.delete(w["centre"] - best["centre"], w["ax"])) < 0.3 * max(w["radius"], best["radius"])]
+    return max(fits, key=lambda w: w["radius"]), None
+
+
+def region(s, w):
+    """Where wheel w ends: {lo, hi: the flat ends of the tyre along the axle, lo2, hi2: the same with the round hub that
+    stands out of its outer face and, on a side with none, without the axle stub, rim: the distance from the axle, hub: how far from the axle the hub may reach}."""
+    R = w["outer"]
+    lo, hi = w["lo"] - SIDE * R, w["hi"] + SIDE * R
+    lo2, hi2 = _hub(s, w, lo, hi)
+    if lo2 == lo:
+        lo2 = w["lo"]
+    if hi2 == hi:
+        hi2 = w["hi"]
+    return {"lo": lo, "hi": hi, "lo2": lo2, "hi2": hi2, "rim": R * (1 + RIM), "hub": HUB * R}
+
+
+def within(w, g, p, n):
+    """The points p (normals n) inside wheel w's region g that are not the arch over it."""
+    t, r, u, _ = _polar(p, w["centre"], w["axis"])
+    got = (r <= g["rim"]) & (r > g["hub"]) & (t >= g["lo"]) & (t <= g["hi"])
+    facing = np.einsum("ij,ij->i", n, u)
+    got &= ~((facing < -0.5) & (r > 0.9 * w["outer"])) & ~((facing < 0.1) & (r > 0.97 * w["outer"]))
+    return got | ((r <= g["hub"]) & (t >= g["lo2"]) & (t <= g["hi2"]))
+
+
+def _joined(n, f):
+    """One label per point for each part of the faces f that is joined up."""
+    lab = np.arange(n)
+    while True:
+        m = lab[f].min(axis=1)
+        new = lab.copy()
+        for k in range(3):
+            np.minimum.at(new, f[:, k], m)
+        new = new[new]
+        if np.array_equal(new, lab):
+            return lab
+        lab = new
+
+
+def scraps(s, rest, wheels):
+    """Bits the cut left on their own beside a wheel (a rim that wobbles past the flat cut, a shred of the tread): parts of
+    the faces `rest` (mask) joined to nothing else that lie wholly beside one wheel and are small beside it. wheels:
+    [(wheel, region, its faces' area)]. -> the wheel each face goes to, -1 for none."""
+    out = np.full(len(s.wf), -1)
+    idx = np.where(rest)[0]
+    if not len(idx):
+        return out
+    f = s.wf[idx]
+    lab = _joined(len(s.wco), f)[f[:, 0]]
+    _, inv = np.unique(lab, return_inverse=True)
+    v = s.wco[f]
+    size = np.bincount(inv, weights=np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1))
+    for k, (w, g, area) in enumerate(wheels):
+        ok = np.ones(len(size), dtype=bool)
+        # a bar of the frame over the tyre, cut off at both of the wheel's ends, is the body's
+        t, r, _, _ = _polar(v.mean(axis=1), w["centre"], w["axis"])
+        lo, hi, near = np.full(len(size), np.inf), np.full(len(size), -np.inf), np.full(len(size), np.inf)
+        np.minimum.at(lo, inv, t)
+        np.maximum.at(hi, inv, t)
+        np.minimum.at(near, inv, r)
+        ok &= ~((near > 0.85 * w["outer"]) & (hi - lo > 0.6 * (g["hi"] - g["lo"])))
+        for c in range(3):
+            t, r, _, _ = _polar(v[:, c], w["centre"], w["axis"])
+            far = (r > 1.05 * g["rim"]) | (t < g["lo2"] - SCRAP * w["outer"]) | (t > g["hi2"] + SCRAP * w["outer"])
+            ok[inv[far]] = False
+        ok &= size < 0.3 * area
+        out[idx[ok[inv]]] = k
+    return out
+
+
+def faces(s, w, g=None):
+    """The faces that belong to wheel w: those within its region, joined to it or not, without a lip of the arch that dips
+    into it (a small patch far from the axle). -> mask over s.wf."""
+    v = s.wco[s.wf]
+    cr = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    area = np.linalg.norm(cr, axis=1)
+    mid = v.mean(axis=1)
+    got = within(w, g or region(s, w), mid, cr / np.maximum(area, 1e-18)[:, None])
+    idx = np.where(got)[0]
+    if not len(idx):
+        return got
+    lab = _joined(len(s.wco), s.wf[idx])
+    f = s.wf[idx]
+    _, inv = np.unique(lab[f[:, 0]], return_inverse=True)
+    size = np.bincount(inv, weights=area[idx])
+    near = np.full(len(size), np.inf)
+    _, r, _, _ = _polar(mid[idx], w["centre"], w["axis"])
+    np.minimum.at(near, inv, r)
+    got[idx[~((size >= 0.1 * size.max()) | (near < 0.85 * w["outer"]))[inv]]] = False
+    return got
+
+
+def inside(s, w):
+    """The welded points of wheel w's faces. -> mask"""
+    out = np.zeros(len(s.wco), dtype=bool)
+    out[np.unique(s.wf[faces(s, w)])] = True
+    return out
+
+
+def _hub(s, w, lo, hi):
+    """How far out a round hub stands past the outer face: steps while what is there is round. A wheel near the middle line
+    has a fork on each side and keeps its own width."""
+    ax, R = w["ax"], w["outer"]
+    side = w["centre"][ax] - s.mid[ax]
+    half = float(s.hi[ax] - s.lo[ax]) / 2
+    if abs(side) < max(0.5 * w["radius"], 0.2 * half):
+        return lo, hi
+    out = 1.0 if side * w["axis"][ax] > 0 else -1.0
+    t, r, u, ang = _polar(s.p, w["centre"], w["axis"])
+    edge = hi if out > 0 else -lo
+    at_ = t * out
+    end = edge
+    while end - edge < 0.6 * R:
+        sel = (at_ >= end) & (at_ < end + STEP * R) & (r <= HUB * R)
+        beyond = (at_ >= end) & (at_ < end + STEP * R) & (r > HUB * R) & (r < R)
+        if sel.sum() < 4 or _slices(ang, sel)[::1].mean() < 0.4 or beyond.sum() > sel.sum():
+            break
+        end += STEP * R
+    return (lo, end) if out > 0 else (-end, hi)

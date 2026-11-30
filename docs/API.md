@@ -163,6 +163,8 @@ Behaviour notes (2026-11-04 audit)
   (`data/categories/vehicle.yaml` `movement`), gives the starting parts and hover, and on update changes the wheels part and
   the hover with it. `none` also turns `make_it_move` off unless the call sets it. The export's `manifest.json` has `movement`,
   and each wheel in `moving_parts` has its `radius` (metres) and `place` (`front left`).
+  Points placed on a vehicle's wheels add to the wheels the search finds; `moving_parts.json` lists points that cut nothing
+  (`not_cut`: point and why) and places where a wheel was expected and not found (`missing`).
 - Hover: asset create and update take `hover` ({bob_x, bob_y, bob_z, tilt, circle}): `bob_x` side to side, `bob_y` up and
   down, `bob_z` forward and back (Unity's axes, Y up) and `tilt`, each 0 to 1, and `circle` true or false (`bob_x` and
   `bob_z` take turns, so the object goes round; needs both above 0). All sliders 0 or null is off. Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,

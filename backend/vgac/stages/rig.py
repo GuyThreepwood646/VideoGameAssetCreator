@@ -251,13 +251,15 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     # UNTESTED (the real pack stage and a full export with a shape-found part were not run): wheels and lids with no
     # points are found by shape on props and vehicles (declared_parts.for_shape); every other part waits for points.
     by_shape = declared_parts.for_shape(declared, points, sc.asset.category)
-    run = points + by_shape
+    run = declared_parts.for_run(declared, points, sc.asset.category)
     sc.set_params(**{MOVING_PARAM: run or None, HOVER_PARAM: hover if on else None})
     unplaced = declared_parts.unplaced_moving(declared, points)
     searched: list[str] = []  # parts the app looked for by shape and did not find: left out, with a note
     done: list[str] = []
     rep_rows: list[dict[str, Any]] = []  # the pieces the pass cut
     size_m: float | None = None
+    not_cut: list[str] = []  # points on a wheel that cut nothing, and why
+    spots: list[list[float]] = []  # places a found wheel points to where no wheel was found
     pass_failed: str | None = None  # why the Blender pass could not run (moving_cut), when it could not
     if (run or on) and src is not None:
         sc.progress(0.3, "cutting the moving parts free")
@@ -290,6 +292,8 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
         cut["clips"] = [c.get("name") for c in rep.get("clips", [])]
         sc.set_metrics(moving_cut=cut)
         rep_rows, size_m = rep.get("parts") or [], rep.get("size_m")
+        not_cut = declared_parts.not_cut_words(rep.get("not_cut") or [], size_m)
+        spots = rep.get("missing") or []
         if rep.get("ok"):
             done = sorted({r["name"] for r in rep.get("parts", [])})
             unplaced = [n for n in unplaced if n not in done]  # a part the shape search found needs no click
@@ -306,18 +310,20 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
     missing = [] if pass_failed else [p["name"] for p in points if p["name"] not in done]
     checks: list[dict[str, Any]] = []
     if unplaced or (run and not pass_failed):  # a hover-only object has no part to check
-        checks.append(quality.check("moving_parts", not unplaced and not missing, len(done), len(declared) or len(points),
-                                    vars={"moved": done, "unplaced": unplaced, "not_found": missing, "searched": searched}))
+        checks.append(quality.check("moving_parts", not unplaced and not missing and not not_cut, len(done), len(declared) or len(points),
+                                    vars={"moved": done, "unplaced": unplaced, "not_found": missing, "searched": searched, "not_cut": not_cut}))
     else:
         checks += note
-    # wheels_found: a vehicle that runs on wheels has some, and each side wheel has one facing it.
+    # wheels_found: a vehicle that runs on wheels has some, each side wheel has one facing it, and there is no place where
+    # the found wheels say another should be.
     force = declared_parts.movement_in_force(sc.asset.category, answer, getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None))
     wheel_parts = [p for p in declared if p.get("kind") == "spin" and declared_parts.names_wheel(p["name"])]
     if wheel_parts and set(force).intersection(declared_parts.WHEELED) and not pass_failed:
         n = sum(1 for r in rep_rows if r.get("kind") == "spin" and declared_parts.names_wheel(r.get("name")))
-        alone = declared_parts.unmatched_wheels(rep_rows, size_m)
+        name, prompt = getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None)
+        alone = declared_parts.missing_wheels(rep_rows, spots, size_m, name, prompt)
         # One wheel is right for a wheelbarrow; on anything else it is a round piece of the body or the others were missed.
-        single = n == 1 and not declared_parts.one_wheeled(getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None))
+        single = n == 1 and not declared_parts.one_wheeled(name, prompt)
         checks.append(quality.check("wheels_found", n > 0 and not alone and not single, n, 1, vars={"alone": alone, "single": single}))
     if pass_failed:
         checks.append(quality.check("moving_cut", False, 0, len(run), vars={"reason": pass_failed}))

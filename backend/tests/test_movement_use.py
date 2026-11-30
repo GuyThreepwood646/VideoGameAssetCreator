@@ -42,7 +42,7 @@ def test_only_round_pieces_that_can_roll_the_vehicle_are_its_wheels(deg, lift):
     co, faces = _cart(deg, lift)
     assert len(mp.find_pieces(co, faces, [], kind="spin")[1]) == 3  # round, so a prop's search takes it
     _, pieces, info = mp.find_pieces(co, faces, [], kind="spin", info=True, rolls=True)
-    assert len(pieces) == 2 and all(mp.rolling(i, 0.0) for i in info)
+    assert len(pieces) == 2 and all(abs(i["axis"][0]) > 0.99 and i["centre"][2] < 0.5 for i in info)
 
 
 def test_a_vehicle_that_does_not_face_the_front_keeps_wheels_that_agree():
@@ -112,7 +112,7 @@ def test_a_wheel_with_none_facing_it_is_named():
 
 @pytest.mark.parametrize("rows, name, prompt, ok, says", [
     (FOUR, "Van", "a van", True, "4 wheels"),
-    (FOUR[:3], "Van", "a van", False, "back left"),
+    (FOUR[:3], "Van", "a van", False, "back right"),
     ([], "Van", "a van", False, "none were found"),
     (SINGLE, "Van", "a van", False, "Only one wheel"),
     (SINGLE, "Barrow", "a wheelbarrow", True, "One wheel"),
