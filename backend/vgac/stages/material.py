@@ -19,6 +19,7 @@ from ..graphs.material import (TRIAL_DRAW, UPSCALE_OUT, crop_margin, derive_maps
                                upscale_graph, upscale_plan, wrap_pad)
 from ..imaging import image_size
 from .base import StageContext, random_seed, slug
+from .concept import clear_own_marks
 
 MAP_KEYS = ("base_color", "normal", "roughness", "height", "metallic", "tile_preview")
 
@@ -40,6 +41,7 @@ async def concept_run(sc: StageContext, params: dict[str, Any]) -> None:
     size = int(params.get("width") or await concept_draw_size(sc.client(), sc.asset.prompt, sc.asset.style_preset,
                                                               int(sc.budget["texture"] or 1024)))
     prompt = _prompt(sc, params)
+    clear_own_marks(sc)
     sc.set_params(model="zturbo", seed=seed, width=size, height=size, drawn_size=size, prompt=prompt)
     sc.use_model("zturbo")
     entry = await sc.comfy(t2i_graph(prompt, seed, size, sc.prefix("raw")), message="material surface", base=0.05, span=0.9)

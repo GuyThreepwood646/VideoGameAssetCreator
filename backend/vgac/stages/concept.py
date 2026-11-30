@@ -274,6 +274,14 @@ async def _pose_control(sc: StageContext, model: str, params: dict[str, Any], wi
     return {"image": name, **spec}
 
 
+def clear_own_marks(sc: StageContext) -> None:
+    """A picture painted from words is not the person's own, whatever it was made from: a Fine-tune child starts with its
+    parent's settings, so the marks autopilot.redo_from reads are taken off."""
+    marked = {k: None for k in ("source", "upscaled_from") if sc.version.params.get(k) is not None}
+    if marked:
+        sc.set_params(**marked)
+
+
 async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
     rec = stage_recipe(sc)
     model = resolve_model(sc, params)
@@ -297,6 +305,7 @@ async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
         negative = ", ".join(x for x in (negative, hair_neg) if x)
     if aside.get("set_aside"):
         sc.set_metrics(items_set_aside=aside["set_aside"])
+    clear_own_marks(sc)
     sc.set_params(model=model, seed=seed, width=width, height=height, steps=steps, prompt=prompt, negative=negative or "",
                   picture_view=view, addons_applied={a["id"]: a["strength"] if a["strength"] != "custom" else a["value"] for a in applied})
     sc.set_metrics(recipe=reference.recipe_record(rec, "concept", "addons"), addons=applied, addons_ignored=adds["ignored"],
