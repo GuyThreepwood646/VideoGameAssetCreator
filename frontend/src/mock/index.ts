@@ -574,6 +574,8 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
     prompt: String(body.prompt ?? ''),
     parts: (body.parts as { name: string; kind: string }[]) ?? [],
     hover: (body.hover as Asset['hover']) ?? null,
+    movement: (body.movement as string[]) ?? [],
+    movement_set: Array.isArray(body.movement),
     created_at: nowIso(),
     concept_model: typeof body.concept_model === 'string' && body.concept_model ? body.concept_model : null,
     ...(body.hair === 'library' ? { hair: { source: 'library' as const, pick: null, changed_by: 'form' } } : {}),
@@ -634,6 +636,10 @@ on('PUT', '/api/assets/:id', (m, body) => {
   const a = findAsset(m.groups!.id)
   for (const k of ['name', 'prompt', 'category', 'platform_target'] as const) if (typeof body[k] === 'string') (a as Record<string, unknown>)[k] = body[k]
   if (Array.isArray(body.parts)) a.parts = body.parts as { name: string; kind: string }[]
+  if (Array.isArray(body.movement)) {
+    a.movement = body.movement as string[]
+    a.movement_set = a.movement.length > 0
+  }
   if (typeof body.show_on_project === 'boolean') a.show_on_project = body.show_on_project
   if ('folder_id' in body) {
     // As the backend: the folder moves with the asset's variants; null takes the asset out of its folder.

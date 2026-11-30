@@ -50,6 +50,8 @@ CIRCLE_OUTER = 0.2  # a tyre rounder at its middle than at its sides reaches out
 CIRCLE_INNER = 0.5  # a tyre's rounded flank reaches in to this share of its radius
 CIRCLE_BINS = 24  # the circle is round when this many slices of the turn ...
 CIRCLE_COVER = 0.75  # ... have this share of them holding a point
+ROLL_DOT = 0.96  # a rolling wheel: its axle is within about 16 degrees of across the vehicle ...
+ROLL_GROUND = 0.5  # ... and its lowest point is within this share of its radius of the ground
 WHEEL_SHARE = 0.5  # a wheel is less than this share of the surface (a round body is not a wheel)
 SEAM_BIN = 0.01  # lid seam: the height the weld ring sits at is found in bins of this share of the asset's size
 SEAM_SHARE = 0.3  # a seam is a ring with at least this share of its points at one height
@@ -125,10 +127,12 @@ def spread(adj, sources, toll=None):
     return dist
 
 
-def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far_share=FAR_SHARE, info=False):
+def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far_share=FAR_SHARE, info=False, rolls=False):
     """The part the seeds sit on, as a bool mask over the given vertices, and a list of pieces (bool masks), one per
     separate region. co: (V, 3); faces: (F, 3); seeds: points in the same frame (nearest surface point each). A spin
     part takes each seed as its own turning piece (spin_piece); hinge and slide parts take all seeds together.
+    rolls: the part is what a vehicle rolls on, so with no points placed a round piece only counts when its axle is across
+    the vehicle and it stands on the ground (rolling): a mudguard, a lamp or a barrel end is round too, but is not a wheel.
     info: also return, per piece, {axis, centre, radius} for a turning piece (None for the others)."""
     co = np.asarray(co, dtype=float).reshape(-1, 3)
     inv, wco = weld(co)
@@ -145,8 +149,10 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
     if not src:  # nothing to start from (a part of a kind that is only found from placed points)
         return (np.zeros(len(co), dtype=bool), [], []) if info else (np.zeros(len(co), dtype=bool), [])
     if kind == "spin":
+        ground = float(wco[:, 2].min())
         for s in src:
-            if any(f[0][s] for f in found):
+            # a piece that will be dropped does not hide a wheel it overlaps
+            if any(f[0][s] for f in found if not (auto and rolls) or rolling(f[1], ground)):
                 continue
             piece, a, c, R = spin_piece(wco, wf, edges, s, size, toll, far_share)
             found.append((piece, None if a is None else {"axis": a, "centre": c, "radius": R}))
@@ -155,6 +161,14 @@ def find_pieces(co, faces, seeds, kind="hinge", size=None, toll=CREASE_TOLL, far
         if kind == "hinge":
             found = [(seam_cut(wco, edges, p, src, size), None) for p, _ in found]
     found = [f for f in found if f[0].sum() >= MIN_PIECE]
+    if auto and rolls and kind == "spin":
+        across = [f for f in found if rolling(f[1], ground)]
+        # a model that does not face the front rolls the other way: its wheels agree with each other, two or more of them
+        along = []
+        for f in found:  # one wheel cut from two of its points counts once
+            if rolling(f[1], ground, (0.0, 1.0, 0.0)) and not any(np.linalg.norm(f[1]["centre"] - g[1]["centre"]) < f[1]["radius"] for g in along):
+                along.append(f)
+        found = across or (along if len(along) > 1 else [])
     if auto:  # a found part must look like one: a wheel is round on a level axle and not the whole body; a lid is a piece of it
         keep = []
         for p, i in found:
@@ -202,6 +216,14 @@ def seam_cut(wco, edges, piece, seeds, size, up=2):
     above = (wco[:, up] > h + SEAM_TOL * size) | piece
     out = _split(above, edges, [int(s) for s in seeds if above[int(s)]])
     return out[0] if out else piece
+
+
+def rolling(info, ground, axle=(1.0, 0.0, 0.0)):
+    """True when a turning piece can roll the vehicle along: its axle lies across it and it reaches the ground."""
+    if info is None:
+        return False
+    return (abs(float(np.dot(info["axis"], axle))) >= ROLL_DOT
+            and float(info["centre"][2]) - info["radius"] - ground <= ROLL_GROUND * info["radius"])
 
 
 def _surface_seed(wco, p):
@@ -661,7 +683,7 @@ def main():  # pragma: no cover - runs inside Blender
     pieces = []  # {part, n, mask, info}
     for part in parts:
         seeds = [gltf_to_blender(p) for p in part.get("locations") or []]  # none placed: find_pieces looks for it by shape
-        _, masks, infos = find_pieces(co, tri, seeds, kind=part["kind"], size=size, info=True)
+        _, masks, infos = find_pieces(co, tri, seeds, kind=part["kind"], size=size, info=True, rolls=bool(part.get("rolls")))
         for n, (m, inf) in enumerate(zip(masks, infos), start=1):
             m = m & (owner < 0)
             if m.sum() < MIN_PIECE:

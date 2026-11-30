@@ -132,6 +132,7 @@ Inside the project, fill in the **New asset** box on the right:
 
 - **Prompt.** One sentence: what it is, two or three things you can see, the colours. For example: *"A stylized fantasy viking warrior, a broad man with a thick blond beard and long blond hair, fur-trimmed leather armour."*
 - **What is it.** Humanoid, quadruped, rigid prop, material and so on. This decides whether it gets a skeleton.
+- **How does it move?** Shown for a vehicle: wheels, tracks, hover, rockets or jets, legs, rails, sails or water, wings, or does not move; tick all that fit. The first picture is asked to show it, wheels spin, and hover and water craft bob. Tracks, legs and wings stay stiff. With nothing ticked the app goes by your description. You can change it later on the asset page.
 - **Make it move.** Shown for a solid object or a building, and off by default, so it gets no skeleton and step 5 is skipped. It ticks itself when you name a moving part such as a lid, a door or a wheel. You can turn it on later from the asset card's **...** menu.
 - **Folder (optional).** Shown when the project has folders.
 - **Build it automatically after creating.** Leave this ticked to run every step by itself.
