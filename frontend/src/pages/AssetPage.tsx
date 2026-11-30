@@ -1,3 +1,4 @@
+import { SizeSetting } from '../components/SizeField'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, ApiError, STAGES, stageState, stepsFor, stoppedVersions, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Job, type JobStatus, type StageId, type Suggestion } from '../api'
@@ -423,6 +424,7 @@ export default function AssetPage() {
               </dd>
             </div>
           </dl>
+          <SizeSetting key={asset.id} asset={asset} onSaved={reload} onError={setError} />
           {asset.held_item?.character_id && (
             <div className="muted small">
               item for <Link to={`/assets/${asset.held_item.character_id}`}>{asset.held_item.character_name ?? 'its character'}</Link>

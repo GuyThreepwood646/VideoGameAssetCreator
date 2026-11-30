@@ -128,6 +128,8 @@ class Asset(Base):
     # Hover: the settings from the setup form (declared_parts.HOVER_OFF), NULL = off. The rig step's own settings (the
     # version's parts file) win over these.
     hover_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "How big is it?" (asset_size.py): the person's answer; NULL = not answered, step 4 reads the description.
+    size_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # "How does it move?" for a vehicle (declared_parts.MOVEMENTS), NULL = not answered.
     movement_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the character is made of, the person's own answer from the two tick boxes on step 1 (never a rewrite of the
@@ -188,6 +190,14 @@ class Asset(Base):
     @hover.setter
     def hover(self, value: dict[str, float | bool] | None) -> None:
         self.hover_json = _dumps(value) if value is not None else None
+
+    @property
+    def size(self) -> dict[str, Any] | None:
+        return _loads(self.size_json, None) if self.size_json else None
+
+    @size.setter
+    def size(self, value: dict[str, Any] | None) -> None:
+        self.size_json = _dumps(value) if value else None
 
     @property
     def movement(self) -> list[str] | None:
@@ -364,7 +374,7 @@ def unkeep_stopped_and_failed(engine) -> int:
 
 _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json": "TEXT"}, "asset": {"base_asset_id": "VARCHAR(36)", "variant_change": "TEXT", "concept_model": "VARCHAR(50)", "autopilot_json": "TEXT",
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
-                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT",
+                                                                                          "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT", "size_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
                                                                                           "folder_id": "VARCHAR(36)"},
                   "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
@@ -547,6 +557,7 @@ def asset_to_dict(a: Asset, with_stages: bool = True) -> dict[str, Any]:
         "face_matters": a.face_matters is not False,
         "make_it_move": bool(a.make_it_move),
         "hover": a.hover,
+        "size": a.size,
         # The answer, else what the name and description say; movement_set says which.
         "movement": declared_parts.movement_in_force(a.category, a.movement, a.name, a.prompt),
         "movement_set": a.movement is not None,

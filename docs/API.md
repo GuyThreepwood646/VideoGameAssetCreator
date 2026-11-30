@@ -141,6 +141,9 @@ Housekeeping (2026-11-04, UX review items L and M)
 
 Behaviour notes (2026-11-04 audit)
 - Version.job_id is set for every run, refine and adjust (it was always null before).
+- Assets carry `size` (null until the person answers "How big is it?"): `{size_m, axis}`, or for a building `{grid_footprint, grid_height}`. POST /api/projects/{pid}/assets and PUT /api/assets/{aid} take `size` ({} takes the answer back; 400 out of range). A size set at step 4 (run, adjust, Fix or autopilot `stage_params`) is stored there too. Variants copy it.
+- GET /api/size-reading?category=&prompt= -> `{size_m, axis, word, source: "description|object|category", because}`: what step 4 reads with no answer.
+- `metrics.size_source` can be `asset` (the answer).
 - Version `params` holds only what the person set (and records of the request such as `source`, `instruction`); `resolved` holds what the step worked out or used (null on a version made before the two were kept apart). What a version ran with is `{...params, ...resolved}`.
 - POST /api/assets/{aid}/stages/{stage}/run also takes `again_of` (a version id of the same step of the asset, 400 otherwise): Try again. The run starts from what the person set on that version, under `params`; seeds are drawn anew and everything else is worked out again.
 - Version `metrics.size_change` `{was, now, source}` on a clean-up that reads a size (none was set) differing from the one before it; the `size_m` check sentence says so.

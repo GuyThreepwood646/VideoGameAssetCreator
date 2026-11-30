@@ -100,11 +100,12 @@ PADDING_PASS_FRACTION = 0.75
 DELIGHT_MODES = ("auto", "remove", "keep")
 
 
-def resolve_size(category_id: str, params: dict[str, Any], description: str | None) -> dict[str, Any]:
+def resolve_size(category_id: str, params: dict[str, Any], description: str | None,
+                 answer: dict[str, Any] | None = None) -> dict[str, Any]:
     """{size_m, size_axis, size_word, size_source}: the version's size_m (or the old height_m, which means the
-    height), else a size from the description, else a common object named in the description (object_sizes.yaml,
-    object categories only), else the category size. An explicit size_axis in params wins (a Fix or an earlier
-    description size carries one)."""
+    height), else the person's answer on the asset (asset_size.py), else a size from the description, else a common
+    thing named in the description (object_sizes.yaml, the categories it lists), else the category size. An explicit
+    size_axis in params wins (a Fix or an earlier description size carries one)."""
     spec = reference.size_spec(category_id)
     axis = params.get("size_axis") if params.get("size_axis") in reference.SIZE_AXES else None
     word = params.get("size_word") or None
@@ -113,6 +114,9 @@ def resolve_size(category_id: str, params: dict[str, Any], description: str | No
     elif params.get("height_m"):
         size, source = float(params["height_m"]), "chosen"
         axis = axis or "height"
+    elif (answer or {}).get("size_m"):
+        size, source = float(answer["size_m"]), "asset"
+        axis, word = answer.get("axis") or axis, None
     else:
         found = reference.parse_size(description, spec["default"])
         obj = None if found else reference.object_size(category_id, description)
@@ -134,7 +138,7 @@ def resolve_size(category_id: str, params: dict[str, Any], description: str | No
 def note_size_change(sc: StageContext, size: dict[str, Any]) -> None:
     """metrics.size_change {was, now, source} when this clean-up reads a size (nobody set one) that differs from the
     clean-up it repeats: the version it is made from, else the kept one."""
-    if size["size_source"] == "chosen" or sc.asset.category in reference.GRID_CATEGORIES:
+    if size["size_source"] in ("chosen", "asset") or sc.asset.category in reference.GRID_CATEGORIES:
         return
     before = sc.parent if sc.parent is not None and sc.parent.stage == "prep" else sc.selected_version("prep")
     if before is None or before.id == sc.version.id:
@@ -144,15 +148,16 @@ def note_size_change(sc: StageContext, size: dict[str, Any]) -> None:
         sc.set_metrics(size_change={"was": float(was), "now": size["size_m"], "source": size["size_source"]})
 
 
-def resolve_grid(category: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
+def resolve_grid(category: dict[str, Any], params: dict[str, Any], answer: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """{grid_m, grid_footprint, grid_height} for a grid category (G15), else None. grid_m: the version's choice, else
-    the category's grid_m, else 1 m. Footprint and height are "auto" unless the version chose one."""
+    the category's grid_m, else 1 m. Footprint and height are the version's choice, else the person's answer on the
+    asset (asset_size.py), else "auto"."""
     if category.get("id") not in reference.GRID_CATEGORIES:
         return None
     grid = params.get("grid_m") if params.get("grid_m") not in (None, "") else category.get("grid_m")
-    fp = params.get("grid_footprint")
+    fp = params.get("grid_footprint") or (answer or {}).get("grid_footprint")
     fp = fp if fp in gridfit.FOOTPRINTS else "auto"
-    h = gridfit.height_choice(params.get("grid_height"))
+    h = gridfit.height_choice(params.get("grid_height") or (answer or {}).get("grid_height"))
     return {"grid_m": _num(gridfit.grid_value(grid)), "grid_footprint": fp, "grid_height": "auto" if h is None else _num(h)}
 
 
@@ -322,7 +327,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     mesh_v, src = own_mesh_glb(sc)
     if src is None:
         raise FileNotFoundError("This model has no 3D mesh file to clean up. Build the 3D model again, then clean up.")
-    size = resolve_size(sc.asset.category, params, sc.asset.prompt)
+    answer = getattr(sc.asset, "size", None)
+    size = resolve_size(sc.asset.category, params, sc.asset.prompt, answer)
     note_size_change(sc, size)
     toes = await asyncio.to_thread(facing.toes_of_file, src, sc.asset.category)
     facing_ = await asyncio.to_thread(resolve_facing, sc.category, params.get("face_yaw", "auto"), mesh_v.metrics if mesh_v else None,
@@ -330,7 +336,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     # G05 (b): mirroring halves the texture space the model uses and changes the surface the maps were painted for,
     # so it runs only when the version asks (the Fine-tune switch, or a Fix).
     symmetric = bool(params.get("symmetric") or False)
-    grid = resolve_grid(sc.category, params)
+    grid = resolve_grid(sc.category, params, answer)
     pivot = "corner" if grid else (params.get("pivot") or sc.category.get("pivot") or "base")
     smooth = float(params.get("smooth_angle") or 60.0)
     face_yaw = params.get("face_yaw")

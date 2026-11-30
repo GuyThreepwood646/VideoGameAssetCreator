@@ -267,7 +267,12 @@ export type Version = {
   stopped?: boolean
 }
 
+// "How big is it?": the person's own answer (backend vgac/asset_size.py); a building answers on the grid.
+export type AssetSize = { size_m?: number; axis?: string; grid_footprint?: string; grid_height?: number }
+// What the app takes the size to be from the description alone, and why (GET /api/size-reading).
+export type SizeReading = { size_m: number; axis: string; word: string; source: 'description' | 'object' | 'category'; because: string }
 export type Asset = {
+  size?: AssetSize | null
   id: string
   project_id: string
   name: string
@@ -1053,6 +1058,7 @@ export const api = {
   credits: () => get<CreditsAnswer>('/api/credits'),
   suggest: (params: { category?: string; style?: string; platform?: string; project_id?: string }) => get<Suggestion>('/api/suggest' + q(params)),
   recipe: (params: { style: string; category: string; platform: string }) => get<Recipe>('/api/recipe' + q(params)),
+  sizeReading: (category: string, prompt: string) => get<SizeReading>('/api/size-reading' + q({ category, prompt })),
   stylePresets: () => get<LookPreset[]>('/api/style-presets'),
 
   // Projects
@@ -1076,7 +1082,7 @@ export const api = {
     pid: string,
     // image: start from a picture (a data: URL); the prompt may then be empty. features: feature photos; step 1 is
     // then one picture combined from them (compose), and a human's face photo is kept as the face close-up.
-    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null },
+    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize },
   ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean }>(`/api/projects/${pid}/assets`, body),
 
   // The people in a feature photo, for the suggested box (backend vgac/people.py). Never blocks the form: a failure is a status.
@@ -1114,7 +1120,7 @@ export const api = {
   styleFromImage: (pid: string, image: string) => post<StyleFromImage>(`/api/projects/${pid}/style-from-image`, { image }),
   getAsset: (id: string) => get<Asset>(`/api/assets/${id}`),
   createVariant: (aid: string, body: { change: string; name?: string }) => post<VariantResult>(`/api/assets/${aid}/variants`, body),
-  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>>) =>
+  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>> & { size?: AssetSize }) =>
     put<Asset>(`/api/assets/${id}`, body),
   deleteAsset: (id: string) => del<DeleteResult>(`/api/assets/${id}`),
 

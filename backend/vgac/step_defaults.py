@@ -20,6 +20,8 @@ from .config import Settings
 
 # Settings that make no sense as a standing default: a seed would repeat the same result every build.
 NOT_SAVED = {"seed"}
+# A size belongs to one asset (asset_size.py): sent with a save it is left out, and one saved earlier is not applied.
+OF_THE_ASSET = {"size_m", "grid_footprint", "grid_height"}
 _lock = threading.RLock()  # one save at a time: a save reads the stored sets, changes one, writes all
 
 
@@ -43,6 +45,7 @@ def clean_stage(stage: str, params: Any, allow_remove: bool = False) -> dict[str
     if not isinstance(params, dict):
         raise ValueError(f"the settings for {stage} must be a set of name and value pairs")
     known = {p["name"]: p for p in reference._schema(stage)}
+    params = {k: v for k, v in params.items() if k not in OF_THE_ASSET}
     for name, value in params.items():
         p = known.get(name)
         if p is None or p["type"] == "addons" or name in NOT_SAVED:
@@ -77,7 +80,8 @@ def get(platform: str, look: str, category: str | None = None, settings: Setting
     """{platform, look, saved, applied, notes}: `saved` as stored, `applied` the same clamped to this look and
     platform's limits (for the category given), `notes` the plain sentences for every value that was brought down."""
     _check_ids(platform, look)
-    saved = prefs.load(settings)["step_defaults"].get(key(platform, look), {})
+    stored = prefs.load(settings)["step_defaults"].get(key(platform, look), {})
+    saved = {s: {k: v for k, v in p.items() if k not in OF_THE_ASSET} for s, p in stored.items()}
     limits = _limits(platform, look, category)
     applied: dict[str, dict[str, Any]] = {}
     notes: list[str] = []

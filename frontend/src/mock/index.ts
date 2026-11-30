@@ -8,6 +8,7 @@ import type { AddonEntry, AddonPrefill, LoraFolderState, LoraFolders, MadeFor, S
 import { mockAddItem, mockApplied, mockDetect, mockFit, mockItemsOnCreate, mockNudge, mockPanel, mockRemove, mockUpdate, PLACES } from './items'
 import { addMyHair, changeMyHair, hairCatalogue, hairPanel, myHairListing, OwnHairError, removeMyHair } from './hair'
 import { mockCredits } from './credits'
+import { SIZE_INFO, sizeFromDescription } from '../help'
 import { extraDownloads } from './extras'
 import { addedOf, changeMoves, characterMoves, moveLibrary, mockReadMoveFile, myMoveFiles, removedOf } from './moves'
 
@@ -453,6 +454,18 @@ on('GET', '/api/models', () => [
 ])
 on('GET', '/api/style-presets', () => lookPresets)
 on('GET', '/api/credits', () => mockCredits)
+on('GET', '/api/size-reading', (_m, _b, query) => {
+  const category = query.get('category') ?? 'humanoid'
+  const info = SIZE_INFO[category]
+  const found = sizeFromDescription(query.get('prompt') ?? '', info?.size_m)
+  return {
+    size_m: found?.value ?? info?.size_m ?? 1,
+    axis: found?.axis ?? info?.axis ?? 'height',
+    word: found?.word ?? info?.word ?? 'tall',
+    source: found ? 'description' : 'category',
+    because: found ? 'read from your description' : 'the usual size for this kind of asset',
+  }
+})
 on('GET', '/api/suggest', (_m, _b, query) => {
   const category = query.get('category') ?? 'humanoid'
   const style = query.get('style') ?? styles[0].id
@@ -565,6 +578,7 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
     throw new HttpError(400, `This project's look is ${want}, but this asset was sent with the look ${String(body.style_preset)}. Use ${want} for the asset, or choose "Use a different look for this asset" to make it on purpose.`)
   }
   const a: Asset = {
+    size: (body.size as Asset['size']) ?? null,
     id: uid('a'),
     project_id: p.id,
     name,
@@ -635,6 +649,7 @@ on('POST', '/api/assets/:id/variants', (m, body) => {
 on('PUT', '/api/assets/:id', (m, body) => {
   const a = findAsset(m.groups!.id)
   for (const k of ['name', 'prompt', 'category', 'platform_target'] as const) if (typeof body[k] === 'string') (a as Record<string, unknown>)[k] = body[k]
+  if (body.size) a.size = Object.keys(body.size as object).length ? (body.size as Asset['size']) : null
   if (Array.isArray(body.parts)) a.parts = body.parts as { name: string; kind: string }[]
   if (Array.isArray(body.movement)) {
     a.movement = body.movement as string[]

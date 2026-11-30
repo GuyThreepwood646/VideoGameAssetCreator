@@ -1173,23 +1173,27 @@ def _object_sizes() -> dict[str, Any]:
     """data/object_sizes.yaml: {categories: set of ids, objects: [{label, pattern, size_m, axis}]}, one pattern per entry
     built from its words (whole words, any case, longest word first)."""
     raw = _load_yaml(DATA_DIR / "object_sizes.yaml")
+    shared = set(raw.get("categories") or [])
     objects = []
     for label, row in (raw.get("objects") or {}).items():
         words = sorted((w.lower() for w in row["words"]), key=len, reverse=True)
         pattern = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(w) for w in words) + r")\s*$", re.IGNORECASE)
-        objects.append({"label": label, "pattern": pattern, "size_m": float(row["size_m"]), "axis": row["axis"]})
-    return {"categories": set(raw.get("categories") or []), "objects": objects}
+        objects.append({"label": label, "pattern": pattern, "size_m": float(row["size_m"]), "axis": row["axis"],
+                        "categories": set(row.get("categories") or shared), "own": bool(row.get("categories"))})
+    return {"categories": shared.union(*(o["categories"] for o in objects)), "objects": objects}
 
 
 # Words that may follow the subject's noun in its phrase ("a barrel prop", "an old gate hanging open").
 _AFTER_NOUN = frozenset("full open closed empty prop model asset piece object item game".split())
+# A thing named as bigger or smaller than usual has no usual size: the animals' and buildings' entries stand back.
+_NOT_USUAL = frozenset("giant huge colossal enormous massive tiny miniature mini baby toy model".split())
 # Where the subject's phrase stops besides _TURNS_AWAY: what follows describes it.
 _DESCRIBING_RE = re.compile(r"\b(?:that|which|who|is|are|made|full|and)\b", re.IGNORECASE)
 
 
 def object_size(category_id: str, description: str | None) -> dict[str, Any] | None:
-    """A common object the description is about, for an object category (data/object_sizes.yaml): {size_m, axis,
-    label, text}, or None. Only the categories listed in the table use it; creatures, people and buildings never do.
+    """A common thing the description is about (data/object_sizes.yaml): {size_m, axis, label, text}, or None. Only the
+    categories an entry applies to use it (object categories, four-legged and winged animals, snakes, buildings).
     The object must be the head noun of the first clause ("a wheelbarrow full of apples"), not a part of it, something
     it carries or stands by, or a word that only describes another noun ("a box truck")."""
     table = _object_sizes()
@@ -1198,9 +1202,11 @@ def object_size(category_id: str, description: str | None) -> dict[str, Any] | N
     phrase = _SIZE_RE.sub(" ", _head_phrase(description))
     cut = _DESCRIBING_RE.search(phrase)
     words = (phrase[:cut.start()] if cut else phrase).split()
+    unusual = any(w.strip("'\"").lower() in _NOT_USUAL for w in words)
+    objects = [o for o in table["objects"] if category_id in o["categories"] and not (o["own"] and unusual)]
     while words:
         tail = " ".join(words)
-        named = [(m, obj) for obj in table["objects"] if (m := obj["pattern"].search(tail))]
+        named = [(m, obj) for obj in objects if (m := obj["pattern"].search(tail))]
         if named:
             m, obj = max(named, key=lambda x: len(x[0].group(0)))  # the longer name wins
             return {"size_m": obj["size_m"], "axis": obj["axis"], "label": obj["label"], "text": m.group(0).strip()}

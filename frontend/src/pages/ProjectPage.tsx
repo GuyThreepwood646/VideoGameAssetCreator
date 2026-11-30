@@ -8,11 +8,13 @@ import { FeaturePhotos } from '../components/FeaturePhotos'
 import { UnityProjectPanel } from '../components/UnityProject'
 import { featureCrop, foundPeople, usedFeatures, type FeatureSlot, type StartFrom } from '../featurePhotos'
 import { SIZE_ADVICE, sizeNote } from '../pictureSize'
+import { SizeField } from '../components/SizeField'
+import type { AssetSize } from '../api'
 import { Info } from '../components/Info'
 import { ChipInput, Disclosure, ErrorText, Field, SubmitTextarea, useAsync } from '../components/ui'
 import { useEvents } from '../events'
 import { autopilotDefault, rememberAutopilotDefault, rememberConceptModel } from '../guide'
-import { axisWord, CATEGORY_HELP, exampleName, examplePrompts, fmtDuration, joinAnd, plainJargon, metres, modelLabel, PICTURE_POSITION_GUIDE, platformConsequence, platformPlain, PROMPT_TEMPLATE, sizeAxisOf, sizeDefault, sizeFromDescription, stagePlain, stagePlainFor, suggestFallback, totalEstimate } from '../help'
+import { CATEGORY_HELP, exampleName, examplePrompts, fmtDuration, joinAnd, plainJargon, modelLabel, PICTURE_POSITION_GUIDE, platformConsequence, platformPlain, PROMPT_TEMPLATE, stagePlainFor, suggestFallback, totalEstimate } from '../help'
 import { hairNotes } from '../hairNotes'
 import { editLoras } from '../editLoras'
 import { EditLoras } from '../pipeline/EditLoras'
@@ -685,6 +687,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
 
   const changeCategory = (id: string) => {
     setCategory(id)
+    setSize(null)
     setParts([])
     setPartsTyped(false)
   }
@@ -692,9 +695,8 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const cat = ref?.categories.find((c) => c.id === category)
   const budget = cat?.budgets?.[platform] ?? suggestion?.budgets
   const examples = examplePrompts(category)
-  // Light G13: a size written in the description becomes the prep default (the backend reads the same words).
-  const described = category && category !== 'material' ? sizeFromDescription(prompt, sizeDefault(category)) : null
-  const describedWord = described ? (described.word ?? axisWord(sizeAxisOf(cat ?? category), category)) : ''
+  // "How big is it?": only the person's own answer is sent; the field shows the app's reading otherwise.
+  const [size, setSize] = useState<AssetSize | null>(null)
   const chosenModel = model || suggestion?.model || ''
   const overridden = !!model && !!suggestion && model !== suggestion.model
   // The six painters, plus the suggested one if the backend names a model this list does not know.
@@ -748,6 +750,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         ...(found?.items.length ? { items: itemChoice } : {}),
         ...(hairRow && hairState.usable && hairChoice === 'library' ? { hair: 'library' as const } : {}),
         ...(category === 'humanoid' && !faceMatters ? { face_matters: false } : {}),
+        ...(size ? { size } : {}),
         ...(cat?.moves_by_default === false && moveOn ? { make_it_move: true } : {}),
         // Hover: sent whenever the category can float, so a tick off is an explicit none.
         ...(hoverCategory(category) && !asksMovement ? { hover: hoverShown ? hoverValues : HOVER_OFF } : {}),
@@ -908,11 +911,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           </select>
         </Field>
       )}
-      {described && (
-        <div className="muted small described-size">
-          Size: {metres(described.value)} m {describedWord}, from your description. You can change it later in {stagePlain('prep')}.
-        </div>
-      )}
+      <SizeField category={category} prompt={prompt} value={size} onChange={setSize} />
       {hairNotes(prompt, style, category).map((n) => (
         <div className="muted small hair-note" key={n.id} data-note={n.id}>
           Good to know: {n.text}

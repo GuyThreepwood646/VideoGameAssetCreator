@@ -129,7 +129,7 @@ def test_a_size_the_person_set_stays_through_a_redo(settings, engines, jobs):
     first = f.run("prep", {"size_m": 2.0})
     f.set_asset(prompt="a knight, 2.4 m tall")
     for redo in (f.tune(first), f.again(first)):
-        assert used(redo)["size_m"] == 2.0 and redo.metrics["size_source"] == "chosen"
+        assert used(redo)["size_m"] == 2.0 and redo.metrics["size_source"] == "asset"  # set at step 4: now the asset's answer
 
 
 def test_the_face_tick_still_decides_after_the_first_clean_up(settings, engines, jobs):

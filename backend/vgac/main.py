@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
 from . import report as bug_report_mod
-from . import __version__, autopilot, cardmem, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, autopilot, cardmem, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -280,6 +280,8 @@ class AssetIn(BaseModel):
     # What the character is made of (db.Asset.wears_armour / body_is_metal): the person's own answer; None = not stated.
     wears_armour: bool | None = None
     body_is_metal: bool | None = None
+    # "How big is it?" (asset_size.py): only the person's own answer; None = the description decides.
+    size: dict[str, Any] | None = None
     # The project folder the asset goes in (PL-195); None = no folder. The asset's variants follow it.
     folder_id: str | None = None
     # The person chose a look other than the project's on purpose ("Use a different look for this asset"). Without it
@@ -294,6 +296,8 @@ class AssetIn(BaseModel):
 
 
 class AssetPatch(BaseModel):
+    # "How big is it?" (asset_size.py). Sent as {} to take the answer back; left out, it does not change.
+    size: dict[str, Any] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     prompt: str | None = None
     category: str | None = None
@@ -412,6 +416,30 @@ class FeedbackIn(BaseModel):
 _queue = pipeline.queue
 _params = pipeline.validate_params
 _version = pipeline.get_version
+
+
+def _size(category: str, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    try:
+        return asset_size.clean(category, value)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+def _remember_size(db: Session, a: Asset, stage: str, request: dict[str, Any] | None) -> None:
+    """A size set at step 4 (its knob or a Fix) is the person's answer about the asset."""
+    if stage != "prep":
+        return
+    answer = asset_size.from_request(a.category, request, a.size)
+    if answer is not None:
+        a.size = answer
+        db.commit()
+
+
+@app.get("/api/size-reading")
+def size_reading(category: str, prompt: str = "") -> dict[str, Any]:
+    """What the app takes the size to be from a description, and why: shown in the "How big is it?" field."""
+    _validate_category(category)
+    return asset_size.reading(category, prompt)
 
 
 def _check_concept_model(field: str, mid: str | None) -> None:
@@ -901,8 +929,10 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     features = compose.check(body.category, body.features or [])
     movement = _movement(body.movement, body.category)
     edit_addons = _edit_choices(body.edit_addons)  # checked before anything is saved
+    size = _size(body.category, body.size)
     a = Asset(project_id=pid, name=body.name, category=body.category, style_preset=body.style_preset, platform_target=platform, prompt=body.prompt)
     a.concept_model = body.concept_model
+    a.size = size
     a.folder_id = _folder_of(db, pid, body.folder_id)
     if body.face_matters is False:
         a.face_matters = False
@@ -971,6 +1001,7 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     settings = get_settings()
     a.parts = list(base.parts)
     a.movement = base.movement
+    a.size = base.size
     a.hover = base.hover
     a.base_asset_id = base.id
     a.variant_change = change
@@ -1023,7 +1054,11 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         a.prompt = body.prompt
     if body.category is not None:
         _validate_category(body.category)
+        if asset_size.on_grid(body.category) != asset_size.on_grid(a.category) or not asset_size.sized(body.category):
+            a.size = None  # an answer in metres means nothing on the grid, and the other way round
         a.category = body.category
+    if body.size is not None:
+        a.size = _size(a.category, body.size)
     if body.parts is not None:
         a.parts = _declared(body.parts, a.category)
     if body.platform_target is not None:
@@ -1081,6 +1116,7 @@ def delete_asset(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]
 def run_stage(aid: str, stage: str, body: RunIn, db: Session = Depends(get_session)) -> Any:
     a = _asset(db, aid)
     params = dict(body.params)
+    _remember_size(db, a, stage, _params(stage, body.params, a.category) if stage == "prep" else None)
     if body.again_of:
         old = _version(db, body.again_of)
         if old.asset_id != a.id or old.stage != stage:
@@ -1108,6 +1144,7 @@ async def start_autopilot(aid: str, body: AutopilotIn | None = None, db: Session
     body = body or AutopilotIn()
     if body.fix and body.fix.get("stage") in STAGES:
         body.fix = {**body.fix, "params": _params(body.fix["stage"], body.fix.get("params"), a.category)}
+        _remember_size(db, a, body.fix["stage"], body.fix["params"])
     # Left out (None): the settings stored by an earlier start stay. Sent (even {}): they are replaced.
     stage_params = None
     if body.stage_params is not None:
@@ -1115,6 +1152,7 @@ async def start_autopilot(aid: str, body: AutopilotIn | None = None, db: Session
         if unknown:
             raise HTTPException(400, f"unknown stage {unknown[0]!r} in stage_params")
         stage_params = {k: _params(k, v, a.category) for k, v in body.stage_params.items() if v}
+        _remember_size(db, a, "prep", stage_params.get("prep"))
     try:
         return autopilot.start(a.id, until_stage=body.until_stage, stop_on=body.stop_on, fix=body.fix, from_stage=body.from_stage,
                                stage_params=stage_params)
@@ -1302,6 +1340,7 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
+    _remember_size(db, a, parent.stage, aparams)
     v = pipeline.new_version(db, a, parent.stage, parent, {**redo.carried(db, parent, "tune")[0], **redo.mark_own(parent.stage, aparams)})
     job = pipeline.submit(db, a, v, "adjust", {"params": aparams})
     return {"job": job_to_dict(job), "version": version_to_dict(v)}

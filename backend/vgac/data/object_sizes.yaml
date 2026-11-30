@@ -1,6 +1,6 @@
 # Common stand-alone objects and their usual real size, by name (F18: a described wheelbarrow came out 4.5 m long).
 # Used only when a description names one of these objects and gives no size of its own, and only for the object
-# categories listed below. Creatures, people and buildings never use this table.
+# categories listed below, or the ones the entry names itself (animals and buildings). People never use it.
 #
 # Per entry:
 #   words     the names that match the object in a description (whole words, any case). Plurals are listed when
@@ -152,3 +152,193 @@ objects:
     words: [signpost, signposts]
     size_m: 2.0
     axis: height
+  dog:
+    words: [dog, dogs, hound, puppy dog]
+    size_m: 0.9
+    axis: horizontal
+    categories: [quadruped]
+  cat:
+    words: [cat, cats]
+    size_m: 0.5
+    axis: horizontal
+    categories: [quadruped]
+  horse:
+    words: [horse, horses, stallion, mare]
+    size_m: 2.4
+    axis: horizontal
+    categories: [quadruped]
+  pony:
+    words: [pony, ponies]
+    size_m: 1.6
+    axis: horizontal
+    categories: [quadruped]
+  cow:
+    words: [cow, cows, bull, ox]
+    size_m: 2.4
+    axis: horizontal
+    categories: [quadruped]
+  sheep:
+    words: [sheep, ram, ewe]
+    size_m: 1.3
+    axis: horizontal
+    categories: [quadruped]
+  pig:
+    words: [pig, pigs, boar]
+    size_m: 1.4
+    axis: horizontal
+    categories: [quadruped]
+  goat:
+    words: [goat, goats]
+    size_m: 1.2
+    axis: horizontal
+    categories: [quadruped]
+  wolf:
+    words: [wolf, wolves]
+    size_m: 1.5
+    axis: horizontal
+    categories: [quadruped]
+  fox:
+    words: [fox, foxes]
+    size_m: 0.8
+    axis: horizontal
+    categories: [quadruped]
+  rabbit:
+    words: [rabbit, rabbits, hare]
+    size_m: 0.4
+    axis: horizontal
+    categories: [quadruped]
+  mouse:
+    words: [mouse, mice]
+    size_m: 0.1
+    axis: horizontal
+    categories: [quadruped]
+  rat:
+    words: [rat, rats]
+    size_m: 0.25
+    axis: horizontal
+    categories: [quadruped]
+  bear:
+    words: [bear, bears]
+    size_m: 2.0
+    axis: horizontal
+    categories: [quadruped]
+  deer:
+    words: [deer, stag, doe]
+    size_m: 1.8
+    axis: horizontal
+    categories: [quadruped]
+  lion:
+    words: [lion, lions, lioness]
+    size_m: 2.2
+    axis: horizontal
+    categories: [quadruped]
+  tiger:
+    words: [tiger, tigers]
+    size_m: 2.4
+    axis: horizontal
+    categories: [quadruped]
+  elephant:
+    words: [elephant, elephants]
+    size_m: 5.0
+    axis: horizontal
+    categories: [quadruped]
+  land_dragon:
+    words: [dragon, dragons, drake]
+    size_m: 6.0
+    axis: horizontal
+    categories: [quadruped]
+  sparrow:
+    words: [sparrow, sparrows, finch, robin]
+    size_m: 0.22
+    axis: horizontal
+    categories: [winged]
+  pigeon:
+    words: [pigeon, pigeons, dove]
+    size_m: 0.65
+    axis: horizontal
+    categories: [winged]
+  crow:
+    words: [crow, crows, raven]
+    size_m: 0.9
+    axis: horizontal
+    categories: [winged]
+  owl:
+    words: [owl, owls]
+    size_m: 1.0
+    axis: horizontal
+    categories: [winged]
+  eagle:
+    words: [eagle, eagles, hawk, falcon]
+    size_m: 2.0
+    axis: horizontal
+    categories: [winged]
+  bat:
+    words: [bat, bats]
+    size_m: 0.3
+    axis: horizontal
+    categories: [winged]
+  butterfly:
+    words: [butterfly, butterflies, moth]
+    size_m: 0.1
+    axis: horizontal
+    categories: [winged]
+  winged_dragon:
+    words: [dragon, dragons, wyvern]
+    size_m: 8.0
+    axis: horizontal
+    categories: [winged]
+  snake:
+    words: [snake, snakes]
+    size_m: 1.5
+    axis: longest
+    categories: [serpent]
+  shed:
+    words: [shed, sheds]
+    size_m: 3.0
+    axis: longest
+    categories: [environment]
+  hut:
+    words: [hut, huts]
+    size_m: 4.0
+    axis: longest
+    categories: [environment]
+  cabin:
+    words: [cabin, cabins]
+    size_m: 6.0
+    axis: longest
+    categories: [environment]
+  cottage:
+    words: [cottage, cottages]
+    size_m: 8.0
+    axis: longest
+    categories: [environment]
+  house:
+    words: [house, houses, townhouse, farmhouse]
+    size_m: 10.0
+    axis: longest
+    categories: [environment]
+  shop:
+    words: [shop, shops, store, bakery, tavern, inn, pub]
+    size_m: 10.0
+    axis: longest
+    categories: [environment]
+  barn:
+    words: [barn, barns]
+    size_m: 12.0
+    axis: longest
+    categories: [environment]
+  church:
+    words: [church, churches, chapel]
+    size_m: 20.0
+    axis: longest
+    categories: [environment]
+  castle:
+    words: [castle, castles, fortress]
+    size_m: 40.0
+    axis: longest
+    categories: [environment]
+  tower:
+    words: [tower, towers, watchtower, lighthouse, windmill]
+    size_m: 12.0
+    axis: height
+    categories: [environment]

@@ -20,7 +20,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import reference
+from . import asset_size, reference
 
 LORA_TYPES = ("addons", "edit_addons")
 
@@ -122,6 +122,11 @@ def carried(db: Any, v: Any, mode: str) -> tuple[dict[str, Any], dict[str, Any] 
         return params, None if resolved is None else dict(resolved)
     own = chosen(db, v)
     names = worked_names(v.stage)
+    if v.stage == "prep" and db is not None and _answered(db, v):
+        # The person's answer on the asset is the newest word on the size: no earlier version's own size outlives it.
+        replaced = (*asset_size.SIZE_KEYS, *asset_size.GRID_KEYS)
+        own = {k: val for k, val in own.items() if k not in replaced}
+        params = {k: val for k, val in params.items() if k not in replaced}
     if mode == "again":
         offered = {p["name"] for p in schema(v.stage) if p["type"] not in LORA_TYPES}
         out = {k: val for k, val in own.items() if k in offered and not is_seed(k) and val is not None and _valid(v.stage, k, val)}
@@ -145,6 +150,13 @@ def carried(db: Any, v: Any, mode: str) -> tuple[dict[str, Any], dict[str, Any] 
         drop.update(IMPORT_PARAMS)
     records = {k: val for k, val in params.items() if k not in names and k not in drop}
     return {**records, **{k: val for k, val in own.items() if k not in drop}}, {}
+
+
+def _answered(db: Any, v: Any) -> bool:
+    from .db import Asset
+
+    asset = db.get(Asset, v.asset_id)
+    return asset is not None and bool(getattr(asset, "size", None))
 
 
 def for_run(sc: Any, params: dict[str, Any]) -> dict[str, Any]:
