@@ -125,9 +125,10 @@
 // drive.py says which wheels steer and push, or why there is none) a second prefab "<Name> (drive).prefab" is built: a new
 // root with a Rigidbody, a WheelCollider per wheel and Assets/VgacScripts/VgacDrive.cs (found by name, so a project without
 // it still compiles) over a copy of the model. The wheels' own collision shapes and every kinematic Rigidbody come off, the
-// body's shapes are made convex, the collision meshes are hidden, and its controller has no wheel layers: the script turns the
-// wheels. The normal prefab, its controller and the preview scene are the same with or without it. A drive prefab from an
-// earlier import is never removed; when none can be built now, the report says that one is out of date.
+// body's shapes are made convex, and its controller has no wheel layers: the script turns the wheels. The normal prefab, its
+// controller and the preview scene are the same with or without it. A drive prefab from an earlier import is never removed;
+// when none can be built now, the report says that one is out of date. Since Version 31 the collision meshes of a model with
+// clips are hidden in every prefab: from Version 23 the clip import had switched them back on, drawing them over the model.
 //
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
@@ -802,6 +803,7 @@ public static class VgacImport
             // An FBX with material slots (the hair's own material) is imported again by the clip settings above, which
             // puts the import's default materials back on the instance: the materials are assigned once more here.
             AssignMaterials(false);
+            HideColliderMeshes(instance);  // the same import switches the hidden collision meshes back on
             PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
             UnityEngine.Object.DestroyImmediate(instance);
             built = null;
@@ -1261,11 +1263,6 @@ public static class VgacImport
                 radii.Add(r);
             }
 
-            // The collision meshes are never drawn here. Cutting the clips of moving parts imports the model again, which switches
-            // them back on in an instance that had hidden them.
-            foreach (var r in model.GetComponentsInChildren<MeshRenderer>(true))
-                if (IsColliderName(r.name)) r.gameObject.SetActive(false);
-
             // The wheels' own shapes and the kinematic bodies would push the moving vehicle and prop it up.
             foreach (var m in wheelMovers)
                 foreach (var c in m.GetComponentsInChildren<Collider>(true)) UnityEngine.Object.DestroyImmediate(c);
@@ -1326,6 +1323,14 @@ public static class VgacImport
         {
             if (root != null) UnityEngine.Object.DestroyImmediate(root);
         }
+    }
+
+    // The collision meshes' drawings, switched off: the shapes themselves are the colliders under Colliders. A moving piece's
+    // hull carries its collider on its own node, which stays on.
+    static void HideColliderMeshes(GameObject root)
+    {
+        foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
+            if (IsColliderName(mf.name) && mf.GetComponent<Collider>() == null) mf.gameObject.SetActive(false);
     }
 
     static float[] ParseFloats(string s)
