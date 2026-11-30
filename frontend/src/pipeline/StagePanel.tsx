@@ -1240,7 +1240,7 @@ function ChangePanel({
           <Info term="term.instruction" />
         </div>
         <div className="refine-row">
-          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category)} aria-label="Describe the change" />
+          <SubmitTextarea ref={describeRef} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder={stagePlaceholder(stage, asset.category, reads)} aria-label="Describe the change" />
           {stage === 'turnaround' && (
             <select value={view} onChange={(e) => { setView(e.target.value); setMarking(false); setMask(null) }} aria-label="Which view to change">
               <option value="">all views</option>

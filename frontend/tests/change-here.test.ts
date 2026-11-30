@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { stagePlaceholder } from '../src/help'
+import { stagePlaceholder, WORDS_NOT_READ } from '../src/help'
 import { waysHere, wordsReadHere } from '../src/pipeline/changeHere'
 import type { AdjustParam, Version } from '../src/api'
 
@@ -25,7 +25,10 @@ test('the ways offered are settings the asset has and tools its page shows', () 
   assert.deepEqual(rigid, ['Moves'])
 })
 
-test('no example asks for what the app cannot do at that step', () => {
-  for (const c of ['humanoid', 'prop_rigid', 'quadruped', 'vehicle', 'environment'])
-    for (const s of ['prep', 'rig'] as const) assert.ok(!/elbow|bending|wear|scuff|dirt|weathering/.test(stagePlaceholder(s, c)), `${s} ${c}`)
+test('no box asks for a typed change the step does not use', () => {
+  for (const c of ['humanoid', 'prop_rigid', 'quadruped', 'vehicle', 'environment', 'material']) {
+    for (const s of ['prep', 'rig', 'export'] as const) assert.equal(stagePlaceholder(s, c), WORDS_NOT_READ, `${s} ${c}`)
+    assert.equal(stagePlaceholder('mesh', c, false), WORDS_NOT_READ)
+    for (const s of ['concept', 'turnaround', 'mesh'] as const) assert.match(stagePlaceholder(s, c), /^e\.g\. /, `${s} ${c}`)
+  }
 })
