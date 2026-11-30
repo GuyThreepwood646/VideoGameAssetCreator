@@ -254,6 +254,8 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                categories=["prop_rigid", "prop_articulated", "vehicle", "environment"],
                description="Automatic when empty: 8 for props, 16 for scenery, 6 for vehicles, half on Phone"),
         _param("movement_shape", "select", "auto", options=["auto", "upright", "along", "box", "none"], categories=["humanoid", "quadruped", "multileg", "winged", "serpent"]),
+        _param("drive_prefab", "boolean", False, label="Make it drivable in Unity", categories=["vehicle"],
+               description="Also build a second prefab that drives when you press Play. Needs at least 3 wheels that turn."),
         _param("formats", "multiselect", ["fbx", "glb"], options=["fbx", "glb"]),
         _param("unity", "boolean", True, description="Import into the Unity sandbox and build the prefab"),
         _param("clips_library", "select", "ual1", options=["ual1", "ual2", "none"], categories=["humanoid"]),  # a Humanoid retarget

@@ -296,4 +296,4 @@ Found a bug? [Open a bug report](https://github.com/GuyThreepwood646/VideoGameAs
 
 Copyright (C) 2026 Runtime Forge LLC. Free software under the GNU General Public License, version 3 or (at your option) any later version; see [LICENSE](LICENSE).
 
-The few files the app copies into your Unity project (the importer, the spring-bone script and the hair shaders) are MIT instead, so they never put your game under the GPL. AI models are never bundled: each is downloaded from its original source under its own licence. Credits for the projects this builds on are in [CREDITS.md](CREDITS.md) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The few files the app copies into your Unity project (the importer, the spring-bone and drive scripts and the hair shaders) are MIT instead, so they never put your game under the GPL. AI models are never bundled: each is downloaded from its original source under its own licence. Credits for the projects this builds on are in [CREDITS.md](CREDITS.md) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

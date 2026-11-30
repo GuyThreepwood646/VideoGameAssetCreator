@@ -535,7 +535,7 @@ export const ADVANCED_GROUPS: Array<{ name: string; knobs: string[] }> = [
   { name: 'Face', knobs: ['face_detail', 'face_strength', 'face_density', 'face_closeup', 'face_closeup_guided', 'face_addons', 'quarter_pictures', 'face_sides'] },
   { name: 'Hair', knobs: ['hair_detail', 'hair_strength', 'hair_material'] },
   { name: 'Skeleton and moves', knobs: ['template', 'group_per_vertex', 'bottom_center_origin', 'bend_test', 'motion', 'moves', 'clips_source', 'move_size', 'move_speed', 'hitboxes', 'hitbox_fit', 'hitbox_regions', 'part_legs', 'springs', 'head_sway', 'arm_pose', 'hand_pose', 'finger_curl', 'neutral_pose'] },
-  { name: 'Files for the game', knobs: ['lods', 'collider', 'collider_max_parts', 'movement_shape', 'formats', 'unity', 'clips_library', 'sprites', 'sprite_directions', 'sprite_frames', 'sprite_size'] },
+  { name: 'Files for the game', knobs: ['lods', 'collider', 'collider_max_parts', 'movement_shape', 'formats', 'unity', 'drive_prefab', 'clips_library', 'sprites', 'sprite_directions', 'sprite_frames', 'sprite_size'] },
 ]
 
 export function groupAdvanced<T extends { name: string }>(params: T[]): Array<{ name: string; items: T[] }> {

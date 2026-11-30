@@ -564,6 +564,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   avatar: H('Skeleton in Unity', 'Whether Unity reads the skeleton as a person (Humanoid) or as its own shape (Generic).', 'Humanoid skeletons can play every shared human animation; Generic ones play only their own.', 'Unity Avatar: Humanoid (HumanDescription) or Generic'),
   what_you_get: H('What you get', 'A short list of what the finished asset does in a game: its size, its surface, how it moves and what it bumps into.', 'Each line is checked; a line with a yellow dot has a problem, and the button next to it fixes it.', 'metrics.finish_lines (export stage)'),
   unity_howto: H('Using it in Unity', 'The few things to do in Unity to put this asset in your game.', 'The prefab is already set up; these lines say how to drive it from your own scripts.', 'metrics.unity_howto (export stage)'),
+  drive_prefab: H('Make it drivable in Unity', 'Also builds a second prefab, "(drive)", for a vehicle on wheels: put it above ground in Unity, press Play and drive with the arrow keys or W A S D, Space to brake. Off unless you tick it, and the normal prefab is not changed.', 'It needs at least 3 wheels that turn, front and back and left and right, each facing another across the vehicle. Hover, tracks, legs, boats and aircraft get none. When none can be built the "Using it in Unity" lines say why. Weight, springs and speed are worked out from the size of the model and can be changed in Unity.', 'drive_prefab; drive.json; -vgacDrive; WheelCollider, VgacDrive.cs'),
   formats: H('File formats', 'Which file types to write: FBX for most engines, GLB for the web.', 'Pick what your engine imports.', 'formats (fbx | glb)'),
   unity: H('Unity check', 'Import the asset into Unity and build a ready-to-use prefab.', 'Proves the asset works in a real engine.', 'unity'),
   unity_import: H('Unity imported it', 'Whether Unity loaded the files without errors.', 'If this fails the asset needs fixing before use.', 'unity_import'),
@@ -1356,7 +1357,7 @@ export const SIMPLE_PARAMS: Record<StageId, string[]> = {
   mesh: ['engine', 'builder', 'target_faces', 'head_build'],
   prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'delight', 'face_detail', 'hair_detail'],
   rig: ['template', 'motion', 'moves', 'clips_source', 'hitboxes', 'hitbox_fit'],
-  export: ['lods', 'collider', 'formats', 'sprites'],
+  export: ['lods', 'collider', 'formats', 'drive_prefab', 'sprites'],
 }
 
 // ---------------------------------------------------------------------------
