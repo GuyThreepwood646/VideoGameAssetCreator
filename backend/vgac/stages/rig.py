@@ -244,10 +244,15 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
                  and not (wheeled and p["name"].lower() in ("wheel", declared_parts.WHEEL_PART))]
     declared = [p for p in declared if p["name"] not in none_said]
     note = [quality.check("moving_parts", True, 0, 0, vars={"moved": [], "none_said": none_said})] if none_said else []
+    if declared_parts.lacks_wheels(sc.asset.parts or [], getattr(sc.asset, "category", None), answer,
+                                   getattr(sc.asset, "name", None), getattr(sc.asset, "prompt", None)):
+        no_part = [quality.check("wheel_part", False, 0, 1, vars={"answered": bool(answer)})]
+    else:
+        no_part = []
     hover = hover_for(sc)
     on = declared_parts.hover_on(hover)
     if not declared and not points and not on:
-        return note or None
+        return (note + no_part) or None
     # UNTESTED (the real pack stage and a full export with a shape-found part were not run): wheels and lids with no
     # points are found by shape on props and vehicles (declared_parts.for_shape); every other part waits for points.
     by_shape = declared_parts.for_shape(declared, points, sc.asset.category)
@@ -327,7 +332,7 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
         checks.append(quality.check("wheels_found", n > 0 and not alone and not single, n, 1, vars={"alone": alone, "single": single}))
     if pass_failed:
         checks.append(quality.check("moving_cut", False, 0, len(run), vars={"reason": pass_failed}))
-    return checks
+    return checks + no_part
 
 
 def guard_budget(sc: StageContext, src: Path) -> None:

@@ -727,6 +727,14 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                            f"A wheel may have been missed here: {_names(c, 'alone')}. If there is a wheel there, click once on it in step 5, "
                            "then press Make it move again. The wheels already found are kept."),
     },
+    "wheel_part": {
+        "severity": "warn",
+        "ok": "Its wheels are among its moving parts.",
+        "fail": lambda c: ("This vehicle moves on wheels, but no wheel is among its moving parts, so none was looked for and none will spin. "
+                           'To add them, press Change beside "How it moves", '
+                           + ("untick everything and save, then press Change again, " if _var(c, "answered") else "")
+                           + "tick Wheels (or Rails) and save, then press Make it move again. If the wheels should stay still, leave it as it is."),
+    },
     "moving_cut": {
         "severity": "warn",
         "ok": "The moving parts are cut free.",

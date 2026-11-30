@@ -176,6 +176,16 @@ def _alone(wheels: list[dict[str, Any]], size: float) -> list[dict[str, Any]]:
     return out
 
 
+def lacks_wheels(parts: list[dict[str, Any]], category: str | None, movement: list[str] | None, name: Any, prompt: Any) -> bool:
+    """A vehicle that moves on wheels but has no turning part they could be, so nothing looks for them. A description that says
+    it has none is believed unless the person answered otherwise."""
+    if not set(movement_in_force(category, movement, name, prompt)).intersection(WHEELED):
+        return False
+    if not movement and said_none(WHEEL_PART, prompt):
+        return False
+    return not any(p.get("kind") == "spin" and not names_rotor(p.get("name")) for p in parts)
+
+
 def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str]:
     """Where a vehicle's wheel has no wheel facing it on the other side ("front left"): a sign that the search missed one.
     rows: the cut pieces (moving_parts.json), pivots in the glTF frame: x to the vehicle's left, z forward. A wheel on the
