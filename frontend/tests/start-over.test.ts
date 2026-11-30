@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { AdjustParam } from '../src/api'
-import { freshParams, isSeedName, startOverBlocked, startOverState } from '../src/pipeline/startOver'
+import type { AdjustParam, Asset, StageId } from '../src/api'
+import { freshParams, isSeedName, redoNote, redoStart, startOverBlocked, startOverState } from '../src/pipeline/startOver'
 
 const knob = (name: string): AdjustParam => ({ name, type: 'integer', default: 1 }) as AdjustParam
 const SCHEMA: AdjustParam[] = [knob('width'), knob('seed'), knob('face_seed'), knob('target_faces'), knob('model')]
@@ -55,4 +55,30 @@ test('an earlier step with no kept result links there instead of running', () =>
   const s = startOverState({ guide: 'blocked', autopilotRunning: false, canRun: false, prevName: 'Concept' })
   assert.equal(s.kind, 'link')
   assert.match((s as { reason: string }).reason, /Concept/)
+})
+
+// An asset with one kept finished version per step, each with the given settings.
+const made = (category: string, stages: Record<string, Record<string, unknown>>) =>
+  ({ category, stages: Object.fromEntries(Object.entries(stages).map(([stage, params]) => [stage, [{ id: stage, status: 'done', selected: true, params }]])) }) as unknown as Asset
+
+test('a redo from step 1 keeps the picture the person added, in any of the ways it is marked', () => {
+  for (const source of ['upload', 'upload_edit', 'compose', 'compose_edit']) {
+    assert.deepEqual(redoStart(made('humanoid', { concept: { source } }), 'concept'), { stage: 'turnaround', kept: 'picture' }, source)
+  }
+  assert.deepEqual(redoStart(made('material', { concept: { source: 'upload' } }), 'concept'), { stage: 'mesh', kept: 'picture' })
+  assert.deepEqual(redoStart(made('humanoid', { concept: {} }), 'concept'), { stage: 'concept', kept: null })
+  assert.deepEqual(redoStart(made('humanoid', { concept: { source: 'upload' } }), 'mesh'), { stage: 'mesh', kept: null })
+})
+
+test('a redo up to step 3 keeps a 3D model the person brought, and says where it starts', () => {
+  const asset = made('prop_rigid', { concept: { source: 'from_model' }, turnaround: { source: 'from_model' }, mesh: { source: 'upload' } })
+  for (const from of ['concept', 'turnaround', 'mesh'] as StageId[]) assert.deepEqual(redoStart(asset, from), { stage: 'prep', kept: 'model' }, from)
+  assert.equal(redoStart(asset, 'prep').kept, null)
+  assert.equal(redoNote(asset, 'mesh', () => 'Clean up'), 'Your own 3D model is kept, so this starts at step 4, Clean up.')
+  assert.equal(redoNote(made('prop_rigid', { concept: {} }), 'concept', () => 'Views'), null)
+})
+
+test('a painted picture that was made bigger is painted again', () => {
+  const asset = { category: 'humanoid', stages: { concept: [{ id: 'a', status: 'done', selected: false, params: {} }, { id: 'b', status: 'done', selected: true, params: { source: 'upload_edit', upscaled_from: 'a' } }] } } as unknown as Asset
+  assert.equal(redoStart(asset, 'concept').kept, null)
 })

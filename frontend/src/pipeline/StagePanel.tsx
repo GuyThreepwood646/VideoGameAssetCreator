@@ -32,7 +32,7 @@ import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
-import { freshParams, startOverBlocked, startOverState } from './startOver'
+import { freshParams, redoNote, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
 import { HairRailLine, HairSettingPanel, useHairPanel } from './HairSetting'
 import { useConfirm } from '../components/Confirm'
@@ -199,10 +199,11 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), params: { ...(runParams(stage) ?? {}), ...(formSettings(changes) ?? {}) } }))
     })
   // "This step and every step after it": the whole chain from this step, set aside results stay in the history.
+  const keptNote = redoNote(asset, stage, (s) => stagePlain(s, ref?.stages.find((x) => x.id === s) ?? null))
   const startWholeChain = async (changes: Record<string, unknown>) => {
     const ok = await confirm.ask({
       title: 'Start this step and every step after it over?',
-      body: 'The current results of this step and of every step after it are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.',
+      body: `${keptNote ? `${keptNote} The current results from that step on` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.`,
       confirmLabel: 'Start over from this step',
       danger: true,
     })
@@ -576,7 +577,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 </p>
                 {nextStage(stage) && (
                   <p className="muted small">
-                    <strong>This step and every step after it</strong> makes this step and each later step again, one after another, from what is kept before each. The current results are set aside in the history.
+                    <strong>This step and every step after it</strong> makes this step and each later step again, one after another, from what is kept before each. The current results are set aside in the history.{keptNote ? ` ${keptNote}` : ''}
                   </p>
                 )}
                 <div className="row-gap">

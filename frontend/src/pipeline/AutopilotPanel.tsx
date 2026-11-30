@@ -14,6 +14,7 @@ import { versionLook } from '../recipe'
 import { useConfirm } from '../components/Confirm'
 import { attentionItems, finishLineFix, finishLines, notMeasuredNotes, unityHowto, verdictLine } from './finish'
 import { TieredChecks } from './TieredChecks'
+import { redoNote } from './startOver'
 import { StepSettingsChoice } from './StepSettingsChoice'
 import { type StepParams } from './stepSettings'
 import { UnityHandoff, unityImportOf } from './UnityHandoff'
@@ -147,9 +148,9 @@ export function ResumeFrom({ asset, upTo, stages, busy, onResumeFrom }: { asset:
             </option>
           ))}
         </select>
-        <ResumeButton small label="Resume from there" disabled={busy} onClick={() => onResumeFrom(chosen)} title={`Makes "${name(chosen)}" again and rebuilds every step after it. The results you have now stay in the history.`} />
+        <ResumeButton small label="Resume from there" disabled={busy} onClick={() => onResumeFrom(chosen)} title={`${redoNote(asset, chosen, name) ?? `Makes "${name(chosen)}" again and rebuilds every step after it.`} The results you have now stay in the history.`} />
       </div>
-      <div className="small muted">That step is made again and every step after it is rebuilt.</div>
+      <div className="small muted">{redoNote(asset, chosen, name) ?? 'That step is made again and every step after it is rebuilt.'}</div>
     </Disclosure>
   )
 }

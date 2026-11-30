@@ -1,5 +1,5 @@
 // "Start this step over": the plain rules behind its button and form. No React here, so the rules can be tested alone.
-import type { AdjustParam, AutopilotState } from '../api'
+import { STAGES, type AdjustParam, type Asset, type AutopilotState, type StageId, type Version } from '../api'
 import type { GuideState } from './GuidePanel'
 
 // The button's shape in each state. `reason` is shown next to a button that cannot be used, in plain words.
@@ -37,4 +37,42 @@ export function freshParams(params: Record<string, unknown> | null | undefined, 
     out[p.name] = params[p.name]
   }
   return out
+}
+
+// Step 1 pictures that came from the person, not from the description (autopilot.OWN_PICTURES).
+const OWN_PICTURES = ['upload', 'upload_edit', 'compose', 'compose_edit']
+
+// The kept finished version of a step, else the newest finished one.
+function current(asset: Asset, stage: StageId): Version | undefined {
+  const done = (asset.stages?.[stage] ?? []).filter((v) => v.status === 'done')
+  return done.find((v) => v.selected) ?? done[done.length - 1]
+}
+
+// "Upscale it" marks a painted picture as an edited upload too, so what it was made bigger from decides.
+function ownPicture(asset: Asset, picture: Version): boolean {
+  const byId = new Map((asset.stages?.concept ?? []).map((v) => [v.id, v]))
+  const seen = new Set<string>()
+  let v = picture
+  for (;;) {
+    const origin = byId.get(v.params?.upscaled_from as string)
+    if (!origin || seen.has(origin.id)) return OWN_PICTURES.includes(v.params?.source as string)
+    seen.add(origin.id)
+    v = origin
+  }
+}
+
+// Where "this step and every step after it" really starts: the person's own picture is not painted over, and a 3D model
+// they brought is not built again (autopilot.redo_from, which does the work).
+export function redoStart(asset: Asset, from: StageId): { stage: StageId; kept: 'picture' | 'model' | null } {
+  if (current(asset, 'mesh')?.params?.source === 'upload' && STAGES.indexOf(from) <= STAGES.indexOf('mesh')) return { stage: 'prep', kept: 'model' }
+  const picture = current(asset, 'concept')
+  if (from === 'concept' && picture && ownPicture(asset, picture)) return { stage: asset.category === 'material' ? 'mesh' : 'turnaround', kept: 'picture' }
+  return { stage: from, kept: null }
+}
+
+// The sentence that says so, with the step it starts at by number and name; null when nothing of theirs is in the way.
+export function redoNote(asset: Asset, from: StageId, name: (s: StageId) => string): string | null {
+  const { stage, kept } = redoStart(asset, from)
+  if (!kept) return null
+  return `Your own ${kept === 'model' ? '3D model' : 'picture'} is kept, so this starts at step ${STAGES.indexOf(stage) + 1}, ${name(stage)}.`
 }

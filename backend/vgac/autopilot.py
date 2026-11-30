@@ -213,7 +213,8 @@ def start(aid: str, until_stage: str = "export", stop_on: str = "block", fix: di
     """fix = {"stage", "params"}: before continuing, run that stage once more (as an adjust of its kept version when
     there is one) with those params; later stages are unkept so they are rebuilt from the fixed result.
     from_stage: go back to that step. It is made again, built on what is kept in the step before it, and every step
-    after it is rebuilt; the results they had are set aside (still in the history).
+    after it is rebuilt; the results they had are set aside (still in the history). The person's own picture or 3D
+    model is kept and the run starts after it (redo_from).
     stage_params = {stage: params}: the settings the person chose for a step's first build; used whenever this run
     starts that step afresh (never for a fix or a resume). None (not given) keeps the settings stored by an earlier
     start, so Resume and going back to an earlier step keep them; a given dict replaces them ({} clears them)."""
@@ -336,6 +337,40 @@ def _settle_fix(aid: str, vid: str, fallback: str | None, stop_on: str) -> bool:
         return True
 
 
+# Step 1 pictures that came from the person, not from the description (stages/concept.py, compose.py).
+OWN_PICTURES = ("upload", "upload_edit", "compose", "compose_edit")
+
+
+def _current(a: Asset, stage: str) -> Version | None:
+    """The kept finished version of a stage, else the newest finished one."""
+    done = [v for v in a.versions if v.stage == stage and v.status == "done"]
+    return next((v for v in done if v.selected), done[-1] if done else None)
+
+
+def _own_picture(a: Asset, v: Version) -> bool:
+    """"Upscale it" marks a painted picture as an edited upload too, so what it was made bigger from decides."""
+    by_id = {x.id: x for x in a.versions}
+    seen: set[str] = set()
+    while (origin := by_id.get((v.params or {}).get("upscaled_from"))) is not None and origin.id not in seen:
+        seen.add(origin.id)
+        v = origin
+    return (v.params or {}).get("source") in OWN_PICTURES
+
+
+def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
+    """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
+    a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
+    over from the description. frontend/src/pipeline/startOver.ts redoStart says the same on the page."""
+    order = [s for s in STAGE_ORDER if s not in pipeline.skipped_stages(a.category)]
+    model = _current(a, "mesh")
+    if model is not None and (model.params or {}).get("source") == "upload" and STAGE_ORDER.index(stage) <= STAGE_ORDER.index("mesh"):
+        return order[order.index("mesh") + 1], model
+    picture = _current(a, "concept")
+    if stage == "concept" and picture is not None and _own_picture(a, picture):
+        return order[1], picture
+    return stage, None
+
+
 async def _run(aid: str) -> None:
     try:
         while True:
@@ -348,6 +383,9 @@ async def _run(aid: str) -> None:
                 # loop below makes them again from what is kept before that step.
                 frm = state.get("pending_from")
                 if frm:
+                    frm, own = redo_from(a, frm)
+                    if own is not None and not own.selected:
+                        pipeline.select(db, own)
                     redo = STAGE_ORDER[STAGE_ORDER.index(frm):]
                     changed: list[Version] = []
                     for v in a.versions:
