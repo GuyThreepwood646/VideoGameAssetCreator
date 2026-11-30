@@ -27,12 +27,12 @@ import { firstStaleStage, isRemovable, isSetAside, isStopped, removeVersionQuest
 import { ResumeButton } from '../components/ui'
 import { ChecksList, Disclosure, isCheckList, MetricChips, PlainChecks, StatusBadge, SubmitTextarea, duration, madeAt, timeAgo, type FixRequest } from '../components/ui'
 import { conceptCountDefault, conceptCountLabel, preferredConceptModel, rememberConceptCount } from '../guide'
-import { FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
+import { COMBINE_AGAIN, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
-import { redoNote, startOverBlocked, startOverState } from './startOver'
+import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
 import { HairRailLine, HairSettingPanel, useHairPanel } from './HairSetting'
 import { useConfirm } from '../components/Confirm'
@@ -112,8 +112,9 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const builtFrom = builtFromNumber(asset, prev ?? null, builtVersion)
   const canRun = !prev || !!prevSelected
   const [count, setCount] = useState(conceptCountDefault)
-  // The Try again label names what it will make; none for a picture the person brought and no description (UX-11).
-  const tryLabel = tryAgainLabel(stage, { count, fromPicture: active?.params?.source === 'upload', hasDescription: !!asset.prompt?.trim() })
+  // The Try again label names what it will make; none for a picture the person brought (UX-11).
+  const picture = stage === 'concept' ? pictureKind(asset, active) : null
+  const tryLabel = tryAgainLabel(stage, { count, picture })
   const [busy, setBusy] = useState(false)
   const [changeOpen, setChangeOpen] = useState(false)
   // Settings chosen for the first build of this step (shown while it has no versions); the build buttons send them.
@@ -202,9 +203,10 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   // "This step and every step after it": the whole chain from this step, set aside results stay in the history.
   const keptNote = redoNote(asset, stage, (s) => stagePlain(s, ref?.stages.find((x) => x.id === s) ?? null))
   const startWholeChain = async (changes: Record<string, unknown>) => {
+    const lost = lostByRebuild(asset, redoStart(asset, stage).stage)
     const ok = await confirm.ask({
       title: 'Start this step and every step after it over?',
-      body: `${keptNote ? `${keptNote} The current results of the steps made again` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.`,
+      body: `${keptNote ? `${keptNote} The current results of the steps made again` : 'The current results of this step and of every step after it'} are set aside. They stay in the history. The steps are made again one after another, each from what is kept before it, and each new result that passes its checks is kept as Make it keeps them.${lost ? ` ${lost}` : ''}`,
       confirmLabel: keptNote ? 'Start over' : 'Start over from this step',
       danger: true,
     })
@@ -965,7 +967,7 @@ function HappyBlock({
               {tryLabel}
             </button>
           )}
-          {stage === 'concept' && tryLabel && (
+          {stage === 'concept' && tryLabel && tryLabel !== COMBINE_AGAIN && (
             <select value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="How many new pictures" disabled={busy}>
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>

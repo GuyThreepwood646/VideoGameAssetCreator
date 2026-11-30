@@ -23,6 +23,7 @@ prompt says so and the version records it (metrics.compose).
 
 from __future__ import annotations
 
+import shutil
 from typing import Any
 
 from fastapi import HTTPException
@@ -250,6 +251,42 @@ def _register(db: Session, v: Version, key: str, path) -> None:
     library.register_file(v, key, path, get_settings())
     db.add(v)
     db.commit()
+
+
+YOUR_OWN = ("This is your own picture, so there is nothing to draw again from it. Add another picture, change this one under "
+            "\"Describe the change\", or use \"Draw a new step 1 picture\" to paint one from the description.")
+
+
+def repeat(db: Session, a: Asset, v: Any) -> list[dict[str, Any]] | None:
+    """Try again on a step 1 picture made of the person's own pictures: a combined one is combined again from the same
+    pictures; their own picture is refused. None for a picture the app painted (also one made bigger), which Try again
+    paints again."""
+    from .db import Version
+    from .stages.base import random_seed
+
+    seen: set[str] = set()
+    while (origin := (v.params or {}).get("upscaled_from")) and origin not in seen and db.get(Version, origin) is not None:
+        seen.add(origin)
+        v = db.get(Version, origin)
+    source = (v.params or {}).get("source")
+    if source in ("upload", "upload_edit", "from_model"):
+        raise pipeline.Conflict(YOUR_OWN)
+    if source not in ("compose", "compose_edit"):
+        return None
+    while v is not None and (v.params or {}).get("source") != "compose":
+        v = db.get(Version, v.parent_version_id) if v.parent_version_id else None
+    paths = [library.version_file(v, f"compose_{i}") for i in range(1, len((v.params or {}).get("compose_roles") or []) + 1)] if v else []
+    if not paths or any(p is None for p in paths):
+        raise pipeline.Conflict("The pictures this one was combined from are no longer in the library, so it cannot be combined again.")
+    again = {k: v.params[k] for k in ("source", "compose_roles", "words", "model", "readiness_block", "edit_addons",
+                                      "edit_addons_by_default") if k in v.params}
+    new = pipeline.new_version(db, a, "concept", None, {**again, "seed": random_seed()})
+    folder = library.version_dir(a, new, get_settings())
+    for i, path in enumerate(paths, start=1):
+        _register(db, new, f"compose_{i}", shutil.copy2(path, folder / f"compose_{i}.png"))
+    job = pipeline.submit(db, a, new, "compose", {"params": {}})
+    db.refresh(new)
+    return [{"job": job_to_dict(job), "version": version_to_dict(new)}]
 
 
 def start(db: Session, a: Asset, features: Checked, picture: Image.Image | None, seed: int | None = None,

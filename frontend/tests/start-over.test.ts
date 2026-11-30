@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { Asset, StageId } from '../src/api'
-import { redoNote, redoStart, startOverBlocked, startOverState } from '../src/pipeline/startOver'
+import type { Asset, StageId, Version } from '../src/api'
+import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from '../src/pipeline/startOver'
 
 test('the button opens in the usual state, stops a run, and says why when it cannot be used', () => {
   const base = { autopilotRunning: false, canRun: true, prevName: 'Concept' }
@@ -64,4 +64,24 @@ test('a redo up to step 3 keeps a 3D model the person brought, and says where it
 test('a painted picture that was made bigger is painted again', () => {
   const asset = { category: 'humanoid', stages: { concept: [{ id: 'a', status: 'done', selected: false, params: {} }, { id: 'b', status: 'done', selected: true, params: { source: 'upload_edit', upscaled_from: 'a' } }] } } as unknown as Asset
   assert.equal(redoStart(asset, 'concept').kept, null)
+})
+
+const row = (stage: StageId, id: string, params: Record<string, unknown> = {}, metrics: Record<string, unknown> = {}) =>
+  ({ id, stage, status: 'done', selected: true, params, metrics, files: {} })
+
+test('a rebuild names the hand work on the clean-up that it cannot carry', () => {
+  const asset = { category: 'humanoid', stages: { prep: [row('prep', 'p', {}, { painted: true, reshaped: true })] } } as unknown as Asset
+  assert.match(lostByRebuild(asset, 'turnaround')!, /Touch up paint \(glow paint included\) and your shape brush edits/)
+  assert.equal(lostByRebuild(asset, 'rig'), null)
+  const plain = { category: 'humanoid', stages: { prep: [row('prep', 'p')] } } as unknown as Asset
+  assert.equal(lostByRebuild(plain, 'concept'), null)
+})
+
+test('Try again knows the person\'s own pictures from painted ones', () => {
+  const painted = row('concept', 'a')
+  const bigger = row('concept', 'b', { source: 'upload_edit', upscaled_from: 'a' })
+  const asset = { category: 'humanoid', stages: { concept: [painted, bigger] } } as unknown as Asset
+  assert.equal(pictureKind(asset, bigger as unknown as Version), null)
+  assert.equal(pictureKind(asset, row('concept', 'c', { source: 'upload' }) as unknown as Version), 'own')
+  assert.equal(pictureKind(asset, row('concept', 'd', { source: 'compose_edit' }) as unknown as Version), 'combined')
 })

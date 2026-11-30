@@ -167,11 +167,15 @@ export const RESTART_TEXT = {
 export const PICTURE_POSITION_GUIDE =
   'Best: the whole item in the picture, centred and not cropped, on a simple background that is neither cluttered nor plain white. For a person, a front view, standing, with the arms away from the sides. One item per picture.'
 
-// What the Try again button will do, said on the button (UX-11). Null where it could do nothing useful: a step 1 made
-// from a picture the person brought has no description to paint new pictures from.
-export function tryAgainLabel(stage: StageId, opts: { count?: number; fromPicture?: boolean; hasDescription?: boolean } = {}): string | null {
+// What the Try again button will do, said on the button (UX-11). Null where it could do nothing useful: a step 1 picture
+// the person brought cannot be made again.
+// One picture comes of it, so the count of pictures is not asked.
+export const COMBINE_AGAIN = 'Combine your pictures again'
+export function tryAgainLabel(stage: StageId, opts: { count?: number; picture?: 'own' | 'combined' | null } = {}): string | null {
   if (stage === 'concept') {
-    if (opts.fromPicture && !opts.hasDescription) return null
+    // Never a new picture from the description in place of the person's own.
+    if (opts.picture === 'own') return null
+    if (opts.picture === 'combined') return COMBINE_AGAIN
     const n = opts.count ?? 1
     return `Draw ${n} new picture${n > 1 ? 's' : ''} from the description`
   }
@@ -442,7 +446,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   // Prep
   height_m: H('Size', 'How big the asset is in the game, in metres, measured the way that makes sense for it: height for people, length for cars and snakes.', 'Keeps everything in proportion, so a car is car-sized next to your character.', 'height_m (older name of size_m)'),
   size_m: H('Size', 'How big the asset is in the game, in metres, measured the way that makes sense for it: height for people, length for cars and snakes.', 'Keeps everything in proportion, so a car is car-sized next to your character.', 'Uniform scale so the extent on size_axis equals size_m'),
-  face_yaw: H('Forward direction (front)', 'Which side of the model the game treats as its front.', 'Characters walk and cars drive toward their front; if it is wrong, they move sideways.', 'Yaw about Y so the concept front faces +Z'),
+  face_yaw: H('Forward direction (front)', 'Which side of the model the game treats as its front.', 'Characters walk and cars drive toward their front; if it is wrong, they move sideways. A side you choose stays when the clean-up is made again from the same 3D model.', 'Yaw about Y so the concept front faces +Z'),
   symmetric: H('Mirror the halves (symmetrize)', 'Mirror one half of the model onto the other.', 'Fixes mismatched arms or legs, but the two halves then share one painted side, so it is off unless you turn it on.', 'Symmetrize across X, then re-bake the maps onto the mirrored mesh'),
   // Textures and light (3.9)
   padding: H('Seam space (UV padding)', 'Extra painted space around each piece of the texture.', 'Stops thin dark lines appearing at seams when the model is far away.', 'UV island padding and edge dilation, in texels'),
@@ -672,7 +676,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   different_face: H('Try a different face', 'Runs the clean-up again on the version shown with the same settings, but the face is drawn anew.', 'Running the clean-up again with nothing changed draws nearly the same face, because it reuses the seeds of the face pass. This gives the face pass new ones, so you see another attempt; your close-up, if you added one, is still used. Each run makes a new version, so you can keep the best.', 'adjust with face_fresh: the face_seed, face_closeup_seed and face_detail_seed of the version are dropped'),
   own_model: H('Use my own 3D model', 'Start step 3 from a 3D model you already have (GLB, glTF, FBX or OBJ) instead of building one.', 'Blender joins its parts, puts its colours in one set of texture maps and takes pictures of it for steps 1 and 2; then clean-up, rigging and the hand-off work on it as on a built model.', 'POST /api/assets/{id}/stages/mesh/upload, blender/modelimport.py'),
   model_front: H('Which side is the front', 'Files from other programs face different ways; the app treats the side in the step 1 picture as the front.', 'Clean-up turns the model to face that way, and the rig and the game rely on it. Choosing another side makes a new version from the same file, turned.', 'POST /api/versions/{id}/turn-model, params.turn'),
-  own_views: H('Your own side or back views', 'Pictures you already have of the other sides of the same subject.', 'The app uses yours as they are and draws only the sides you leave out. A picture that does not match the front gets a warning but is kept.', 'turnaround provided_views, POST /api/versions/{id}/views/{view}/upload'),
+  own_views: H('Your own side or back views', 'Pictures you already have of the other sides of the same subject.', 'The app uses yours as they are and draws only the sides you leave out. A picture that does not match the front gets a warning but is kept. They stay when this step is made again from the same step 1 picture; for another step 1 picture the new version says they were not used. To have the app draw one of those sides again, tick it on this step and redraw it, then keep that version.', 'turnaround provided_views, POST /api/versions/{id}/views/{view}/upload'),
   body_marks: H('Mark the body', 'Where the chin, shoulders, elbows, wrists, groin, knees and ankles are on each picture of this step, placed by the app and movable by you. Left and right are the character\'s own, so on the back their left is on your left.', 'The app finds them on its own after the views are drawn and says which ones it is not sure about, such as knees hidden under a robe. Drag a mark to move it, or place one the app could not see; your moves are kept apart from the ones the app placed, which are always kept, so you can put them back, one at a time (Remove, or Delete on the mark) or all together. Nothing uses the marks yet: they are kept with this version for the steps that will.', 'marks.json on the step 2 version; GET/PUT /api/versions/{id}/marks'),
   supplied_view: H('Your view', 'A side you supplied yourself, not drawn by the app.', 'It is cut out and checked against the front like a drawn one, but never redrawn on its own.', 'metrics.views.<view>.supplied'),
   match_picture: H('Match a picture', 'Take the colours or the look of a picture you like and use them for this project.', 'Nothing changes until you press Apply, and you can edit the result first.', 'POST /api/palette-from-image, POST /api/projects/{id}/style-from-image'),

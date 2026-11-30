@@ -237,12 +237,43 @@ def start(aid: str, until_stage: str = "export", stop_on: str = "block", fix: di
     t = _tasks.get(aid)
     if t is not None and not t.done():
         return _set(aid)
-    # Not given: the stored settings stay (Resume, going back to a step). Given: they are replaced.
-    chosen = {} if stage_params is None else {"stage_params": stage_params or None}
+    # Not given: the stored settings stay (Resume, going back to a step). Given with a step to go back to: they replace
+    # that step's, and the other steps keep theirs. Given for a new run: they replace all of them.
+    chosen: dict[str, Any] = {}
+    if stage_params is not None:
+        with session_factory()() as db:
+            stored = get_state(db.get(Asset, aid)).get("stage_params")
+        chosen = {"stage_params": merged_stage_params(stored, stage_params, from_stage)}
     state = _set(aid, status="running", reason=None, stop_on=stop_on, until_stage=until_stage, started_at=_iso(utcnow()),
                  pending_fix=fix or None, pending_from=from_stage, stopped_by_user=False, note=None, **chosen)
     _tasks[aid] = asyncio.get_running_loop().create_task(_run(aid))
     return state
+
+
+def merged_stage_params(stored: dict | None, given: dict | None, from_stage: str | None) -> dict | None:
+    if not from_stage:
+        return given or None
+    # The step gone back to takes exactly what was sent, so sending none for it means the usual settings.
+    return {**{k: v for k, v in (stored or {}).items() if k != from_stage}, **(given or {})} or None
+
+
+# The steps a newer clean-up leaves behind: they were made from an earlier one.
+AFTER_CLEAN_UP = ("rig", "export")
+
+
+def stale(db: Any, v: Version) -> bool:
+    """A kept skeleton or export made before the kept clean-up and from another one (painted or reshaped since)."""
+    if v.stage not in AFTER_CLEAN_UP:
+        return False
+    kept = pipeline.selected(db, v.asset_id, "prep")
+    if kept is None or kept.created_at <= v.created_at:
+        return False
+    seen: set[str] = set()
+    p: Version | None = v
+    while p is not None and p.stage != "prep" and p.id not in seen:
+        seen.add(p.id)
+        p = db.get(Version, p.parent_version_id) if p.parent_version_id else None
+    return p is not None and p.id != kept.id
 
 
 def resume_all() -> int:
@@ -475,6 +506,15 @@ async def _run(aid: str) -> None:
                             break
                         continue
                     sel = pipeline.selected(db, aid, s)
+                    if sel is not None and sel.status == "done" and stale(db, sel):
+                        # Made from a clean-up since replaced: made again from the kept one. It stays kept until the new
+                        # one is, so a failure, a stop or a restart loses nothing.
+                        told = (f"{reference.STAGE_NAMES[s]['plain']}: made again because the clean-up changed after it. The earlier "
+                                "version stays in the history.")
+                        note = get_state(db.get(Asset, aid)).get("note")
+                        if told not in (note or ""):
+                            _set(aid, note=f"{note} {told}" if note else told)
+                        sel = None
                     if sel is not None and sel.status == "done":
                         # A kept picture (the person's own, or one made by hand) is asked about once too.
                         ask = attention_reason(sel, stop_on) if s in ASK_ON_EXISTING and sel.id not in (state.get("asked") or []) else None
@@ -509,7 +549,7 @@ async def _run(aid: str) -> None:
                         return
                     continue
                 # Existing finished versions in this stage (after a pause) are judged instead of re-run.
-                finished = [v for v in a.versions if v.stage == target and v.status == "done"]
+                finished = [v for v in a.versions if v.stage == target and v.status == "done" and not stale(db, v)]
                 if finished:
                     best = sorted(finished, key=_rank, reverse=True)[0]
                     ok, reason = _passes(best, stop_on)

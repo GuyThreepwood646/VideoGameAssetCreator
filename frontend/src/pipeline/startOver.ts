@@ -66,3 +66,36 @@ export function redoNote(asset: Asset, from: StageId, name: (s: StageId) => stri
       : ['picture', 'step 1 is', 'To paint a new picture from the description instead, use "Just this step" at step 1 and keep the result.']
   return `Your own ${what} is kept: ${notRun} not run again. Made again: ${again}. ${instead}`
 }
+
+// What kind of step 1 picture this is, for Try again (backend compose.repeat): the person's own, one combined from their
+// pictures, or null for a picture the app painted (also one made bigger, which "Upscale it" marks as an upload).
+export function pictureKind(asset: Asset, picture: Version | null | undefined): 'own' | 'combined' | null {
+  if (!picture) return null
+  const byId = new Map((asset.stages?.concept ?? []).map((v) => [v.id, v]))
+  const seen = new Set<string>()
+  let v = picture
+  for (;;) {
+    const origin = byId.get(v.params?.upscaled_from as string)
+    if (!origin || seen.has(origin.id)) break
+    seen.add(origin.id)
+    v = origin
+  }
+  const source = v.params?.source
+  if (source === 'compose' || source === 'compose_edit') return 'combined'
+  return source === 'upload' || source === 'upload_edit' || source === 'from_model' ? 'own' : null
+}
+
+// Hand work on the kept clean-up that a rebuild from this step cannot carry over, named so the person can decide first.
+export function lostByRebuild(asset: Asset, from: StageId): string | null {
+  if (STAGES.indexOf(from) > STAGES.indexOf('prep')) return null
+  const m = current(asset, 'prep')?.metrics ?? {}
+  const lost = [
+    m.painted === true ? 'your Touch up paint (glow paint included)' : null,
+    m.described ? 'your described change to the model' : null,
+    m.reshaped === true ? 'your shape brush edits' : null,
+    m.shaped === true ? 'the arm you separated' : null,
+  ].filter((x): x is string => x !== null)
+  if (!lost.length) return null
+  const list = lost.length > 1 ? `${lost.slice(0, -1).join(', ')} and ${lost[lost.length - 1]}` : lost[0]
+  return `The clean-up made again will not have ${list}. The current one stays in the history, where you can keep it again.`
+}

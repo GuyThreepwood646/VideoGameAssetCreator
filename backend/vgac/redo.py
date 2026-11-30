@@ -38,7 +38,7 @@ COMPANIONS: dict[str, tuple[str, ...]] = {
     "export": ("export_name", "input", "collider_shape"),
 }
 # The words of one change belong to the version they made.
-CHANGE_RECORDS = ("instruction", "refine_of", "refined_view", "refined_views", "fix_for")
+CHANGE_RECORDS = ("instruction", "refine_of", "refined_view", "refined_views", "fix_for", "own_views_left_out", "again_of")
 # The person's described changes to a step 1 picture; carried by every redo.
 DESCRIBED = "described"
 

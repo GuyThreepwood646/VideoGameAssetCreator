@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import bodymarks, buildpose, hair_sides, hairlib, library, quality, redo, reference, side_agree, steptime
+from .. import bodymarks, buildpose, hair_sides, hairlib, handwork, library, quality, redo, reference, side_agree, steptime
 from ..db import Version
 from ..graphs.qwen_edit import (BACK_HAIR_SENTENCE, BACK_SIDES_SENTENCE, CAMERA_TURNS, CUT_NODE, SHEET_INPUT, SHEET_ORDER, angle_cutout_graph, angle_graph, camera_graph,
                                 edit_graph, sheet_graph, view_prompt)
@@ -1356,6 +1356,10 @@ async def run(sc: StageContext, params: dict[str, Any]) -> None:
     views = with_second_quarter(list(params.get("views") or sc.category.get("views") or DEFAULT_VIEWS), _category(sc), params)
     supplied = supplied_files(sc)
     views += [v for v in supplied if v not in views]
+    if params.get(handwork.VIEWS_LEFT_OUT):
+        names = " and ".join(params[handwork.VIEWS_LEFT_OUT])
+        sc.set_metrics(own_views_note=f"Your own {names} picture was not used: it was added for another step 1 picture. "
+                                      "Add it again on this version if it still matches.")
     bald = _bald_on(sc, params)
     if bald:
         _start_bald(sc, params)

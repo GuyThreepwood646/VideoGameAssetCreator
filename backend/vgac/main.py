@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
 from . import report as bug_report_mod
-from . import __version__, asset_size, autopilot, cardmem, change_words, compose, describe, estimates, fixes, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, autopilot, cardmem, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -1117,14 +1117,17 @@ def run_stage(aid: str, stage: str, body: RunIn, db: Session = Depends(get_sessi
     a = _asset(db, aid)
     params = dict(body.params)
     _remember_size(db, a, stage, _params(stage, body.params, a.category) if stage == "prep" else None)
+    repeats = None
     if body.again_of:
         old = _version(db, body.again_of)
         if old.asset_id != a.id or old.stage != stage:
             raise HTTPException(400, "Try again repeats a version of this step of this asset")
-        params = {**redo.carried(db, old, "again")[0], **params}
+        if stage == "concept" and (own := compose.repeat(db, a, old)) is not None:
+            return own[0]
+        repeats, params = old, {**redo.carried(db, old, "again")[0], **params}
     # Your own side and back views (turnaround params provided_views {view: picture}): checked here, written before the job.
     prepare = own_images.provided_views_prepare(db, a, params) if stage == "turnaround" else None
-    pairs = pipeline.run_stage(db, a, stage, count=body.count, params=params, parent_version_id=body.parent_version_id, prepare=prepare)
+    pairs = pipeline.run_stage(db, a, stage, count=body.count, params=params, parent_version_id=body.parent_version_id, prepare=prepare, repeats=repeats)
     return pairs if len(pairs) > 1 else pairs[0]
 
 
@@ -1519,6 +1522,7 @@ def reject_version(vid: str, db: Session = Depends(get_session)) -> dict[str, An
         queue.cancel(v.job_id)
     v.status = "rejected"
     v.selected = False
+    v.metrics = {**v.metrics, handwork.REJECTED_BY: {"who": "you"}}  # its hand work is not carried on
     db.commit()
     db.refresh(v)
     return version_to_dict(v)
@@ -1545,6 +1549,7 @@ def restore_version(vid: str, db: Session = Depends(get_session)) -> dict[str, A
     v.status = "done"
     v.error = None
     v.selected = False
+    v.metrics = {k: val for k, val in v.metrics.items() if k != handwork.REJECTED_BY}
     db.commit()
     db.refresh(v)
     return version_to_dict(v)

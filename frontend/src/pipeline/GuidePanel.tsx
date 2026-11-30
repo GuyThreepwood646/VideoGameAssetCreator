@@ -13,6 +13,7 @@ import { failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, 
 import { mergeStepParams } from './stepSettings'
 import { AutopilotCard, FinishCard, isAutopilotActive, isFinished, MakeItAction, type AutopilotActions } from './AutopilotPanel'
 import { MOVEMENT_CATEGORY, movementLabels, movementNotes } from './movement'
+import { pictureKind } from './startOver'
 
 
 export type GuideState = 'blocked' | 'empty' | 'running' | 'stopped' | 'error' | 'review' | 'selected' | 'finished'
@@ -288,14 +289,17 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
     }
     case 'error': {
       const failed = versions[versions.length - 1]
-      happened = humanError(failed.error)
-      now = 'Try again, or change the description.'
-      action = (
+      const picture = stage === 'concept' ? pictureKind(asset, failed) : null
+      const retry = tryAgainLabel(stage, { count: 1, picture })
+      happened = retry ? humanError(failed.error) : humanError(failed.error).replace(/ Try again\.$/, '')
+      // The person's own picture cannot be drawn again, so no button that would be refused.
+      now = retry ? 'Try again, or change the description.' : 'Add your picture again, describe the change again, or draw one from the description.'
+      action = retry ? (
         <button type="button" className="primary try-again" disabled={busy} onClick={() => onRetry(failed)} data-try-again>
-          {tryAgainLabel(stage, { count: 1 }) ?? 'Run this step again'}
+          {retry}
           <span className="btn-est">{fmtDuration(est)}</span>
         </button>
-      )
+      ) : null
       extra = (
         <>
           {failed.error ? (

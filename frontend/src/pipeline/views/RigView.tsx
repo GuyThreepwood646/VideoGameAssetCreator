@@ -201,6 +201,7 @@ export function RigView({ version, category }: { version: Version; category?: st
 
   return (
     <div className="rig-view" onPointerDownCapture={dp.activate} onFocusCapture={dp.activate}>
+      {typeof m.points_note === 'string' && <div className="tool-note small">{m.points_note}</div>}
       <div className="view-intro muted small">
         {hasSkeleton
           ? <>Does the movement look natural? Press play in the viewer, or look at the bent poses below. {animGlb ? 'The viewer shows the animated model.' : ''}</>

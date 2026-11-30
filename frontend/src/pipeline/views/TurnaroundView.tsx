@@ -169,6 +169,7 @@ export function TurnaroundView({ version, onRedraw, words = '', onWords, busy, l
   const redrawn = redrawnLine(version, views)
   return (
     <div className="turnaround-view">
+      {typeof version.metrics.own_views_note === 'string' && <div className="tool-note small">{version.metrics.own_views_note}</div>}
       <div className="view-intro muted small">
         We look at your character from every side so the 3D model gets the back right.{locked ? '' : ' If a view looks wrong, tick it; you can redraw several views together.'}
         <Info term="term.turnaround" />
