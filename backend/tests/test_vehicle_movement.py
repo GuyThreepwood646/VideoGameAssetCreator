@@ -25,6 +25,7 @@ EXPECTED = {
     "rails": ("railway wheels", "rubber tyres", WHEELS, None),
     "water": ("watercraft", "wheels, tyres, caterpillar tracks", [], ROCK),
     "wings": ("wings are spread", "", [], None),
+    "rotors": ("propellers or rotors", "", [], BOB),
     "none": ("", "", [], None),
 }
 
@@ -76,7 +77,7 @@ def test_two_answers_add_both_and_never_keep_out_what_is_ticked():
     ("Car", "a jet black car", ["wheels"]),
     ("Car", "a rocket car", ["wheels", "jets"]),
     ("Car", "a car with a cracked wing mirror", ["wheels"]),
-    ("Craft", "a space ship", []),
+    ("Craft", "a space ship", ["jets"]),
     ("Noodle Cart", "a sled without any wheels", []),
     ("Boat", "a boat floating on the water", ["water"]),
     ("Walker", "a mech on two legs", ["legs"]),

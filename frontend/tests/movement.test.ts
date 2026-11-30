@@ -26,10 +26,12 @@ test('several can be ticked, and Does not move stands alone', () => {
   assert.equal(movementLabels(['wings', 'jets']), 'Rockets or jets, Wings (flies)')
 })
 
-test('hover bobs, water bobs and tilts, and nothing else hovers', () => {
+test('hover and rotors alone bob, water bobs and tilts, and nothing else hovers', () => {
   assert.deepEqual(movementHover(['hover']), { ...HOVER_OFF, bob_y: 0.3 })
   assert.deepEqual(movementHover(['hover', 'water']), { ...HOVER_OFF, bob_y: 0.3, tilt: 0.3 })
-  for (const id of ids.filter((x) => x !== 'hover' && x !== 'water')) assert.equal(movementHover([id]), null, id)
+  for (const id of ids.filter((x) => !['hover', 'water', 'rotors'].includes(x))) assert.equal(movementHover([id]), null, id)
+  assert.deepEqual(movementHover(['rotors']), { ...HOVER_OFF, bob_y: 0.3 })
+  assert.equal(movementHover(['wings', 'rotors']), null)
 })
 
 test('every choice says plainly what the app does with it', () => {

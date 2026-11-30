@@ -29,6 +29,7 @@ movement:
   rails: {add: "Flanged metal railway wheels are clearly visible under the body.", avoid: [tyres]}
   water: {add: "It is a watercraft with the whole hull visible down to the keel, and any sails fully shown.", avoid: [wheels, tracks]}
   wings: {add: "Its wings are spread and fully visible."}
+  rotors: {add: "Its propellers or rotors are clearly visible, with every blade standing still and fully shown."}
 movement_avoid_words:
   wheels: "wheels, tyres"
   tyres: "rubber tyres"

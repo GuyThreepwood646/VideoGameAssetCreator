@@ -61,6 +61,9 @@ NONE_WORDS = (("wheel", "wheels", "tyre", "tyres", "tire", "tires"), ("door", "d
 NAME_KINDS = (("spin", ("wheel", "wheels", "tyre", "tyres", "tire", "tires", "propeller", "fan", "rotor", "gear", "cog")),
               ("slide", ("drawer", "drawers", "tray")),
               ("hinge", ("lid", "door", "doors", "hatch", "gate", "flap", "shutter", "shutters", "cover", "trapdoor")))
+ROTOR_WORDS = ("propeller", "propellers", "fan", "fans", "rotor", "rotors", "blade", "blades")
+WHEEL_MIDDLE = 0.05  # a wheel within this share of the vehicle's size of its middle line is a single wheel
+WHEEL_FACING = 0.05  # two wheels face each other when they are this close front to back (or within a radius)
 SIDES = ("auto", "back", "front", "left", "right", "top", "bottom")
 ANGLE_RANGE = (5.0, 180.0)  # hinge: degrees the part turns when open
 DISTANCE_RANGE = (0.1, 1.0)  # slide: share of the piece's own depth it moves out
@@ -134,6 +137,46 @@ def said_none(part_name: Any, prompt: Any) -> bool:
                                or words[max(i - 2, 0):i] in (["no", "any"], ["without", "any"])) for i, w in enumerate(words))
 
 
+def names_rotor(part_name: Any) -> bool:
+    """True for a spin part that is named for blades (a propeller, a fan), which are not round and not found as a wheel."""
+    return bool(set(_words(part_name)).intersection(ROTOR_WORDS))
+
+
+def names_wheel(part_name: Any) -> bool:
+    return bool(set(_words(part_name)).intersection(NONE_WORDS[0]))
+
+
+def one_wheeled(name: Any, prompt: Any) -> bool:
+    """True when the name or description names a vehicle with a single wheel."""
+    return bool(set(_words(name or "") + _words(prompt or "")).intersection(("wheelbarrow", "barrow", "unicycle", "monowheel")))
+
+
+def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str]:
+    """Where a vehicle's wheel has no wheel facing it on the other side ("front left"): a sign that the search missed one.
+    rows: the cut pieces (moving_parts.json), pivots in the glTF frame: x to the vehicle's left, z forward. A wheel on the
+    middle line (a wheelbarrow, a bicycle) needs none."""
+    wheels = [r for r in rows if r.get("kind") == "spin" and names_wheel(r.get("name")) and r.get("pivot")]
+    size = float(size or 1.0)
+    out = []
+    for w in wheels:
+        x, _, z = w["pivot"]
+        if abs(x) < WHEEL_MIDDLE * size:
+            continue
+        near = max(WHEEL_FACING * size, float(w.get("radius") or 0.0))
+        if not any(o["pivot"][0] * x < 0 and abs(o["pivot"][2] - z) <= near for o in wheels):
+            out.append(wheel_place(w["pivot"], wheels, size))
+    return out
+
+
+def wheel_place(pivot: list[float], wheels: list[dict[str, Any]], size: float) -> str:
+    """Which wheel this is, in words: "front left", "back right", "middle left", "front"."""
+    zs = [w["pivot"][2] for w in wheels]
+    mid, half = (max(zs) + min(zs)) / 2, (max(zs) - min(zs)) / 2
+    end = "" if half < WHEEL_FACING * size else ("front" if pivot[2] > mid + half / 3 else "back" if pivot[2] < mid - half / 3 else "middle")
+    side = "" if abs(pivot[0]) < WHEEL_MIDDLE * size else ("left" if pivot[0] > 0 else "right")
+    return f"{end} {side}".strip() or "middle"
+
+
 def _no_wheels(part_name: Any, name: Any, prompt: Any) -> bool:
     """True for a wheel part the app must not add by itself: the description says there are none, or the item floats
     (HOVER_WORDS) and neither its name nor its description names a wheel ("a hover cart")."""
@@ -148,27 +191,32 @@ def _no_wheels(part_name: Any, name: Any, prompt: Any) -> bool:
 # "How does it move?" (db.Asset.movement): asked for vehicles. Several answers may be given; "none" stands alone.
 # Not answered: the app reads the name and the description (guess_movement).
 MOVEMENT_CATEGORY = "vehicle"
-MOVEMENTS = ("wheels", "tracks", "hover", "jets", "legs", "rails", "water", "wings", "none")
+MOVEMENTS = ("wheels", "tracks", "hover", "jets", "legs", "rails", "water", "wings", "rotors", "none")
 WHEELED = ("wheels", "rails")  # answers that get a spin part for the wheels
 GROUND_GEAR = ("wheels", "tracks", "legs", "rails")  # a vehicle on any of these stands on the ground
 WHEEL_PART = "wheels"
 # Words that say how a vehicle moves, for a question that was not answered.
 MOVEMENT_WORDS = {
     "wheels": ("wheel", "wheels", "wheeled", "tyre", "tyres", "tire", "tires"),
-    "tracks": ("tracks", "tracked", "caterpillar", "halftrack"),
+    "tracks": ("tracks", "tracked", "caterpillar", "halftrack", "bulldozer", "excavator", "snowcat"),
     "hover": ("hover", "hovers", "hovering", "hovercraft", "float", "floats", "floating", "levitate", "levitates",
-              "levitating", "drone", "drones"),
-    "jets": ("rocket", "rockets", "jet", "jets", "thruster", "thrusters"),
+              "levitating"),  # and any word that starts with "hover" (a hoverbike)
+    "jets": ("rocket", "rockets", "jet", "jets", "thruster", "thrusters", "spaceship", "spaceships", "starship",
+             "spacecraft", "starfighter"),
     "legs": ("legs", "legged", "mech", "mecha", "walker"),
     "rails": ("train", "locomotive", "tram", "railway", "railroad", "minecart"),
     "water": ("boat", "boats", "rowboat", "sailboat", "speedboat", "motorboat", "lifeboat", "steamboat", "ship", "ships",
-              "sail", "sails", "sailing", "yacht", "canoe", "raft", "submarine", "barge"),
+              "sail", "sails", "sailing", "yacht", "canoe", "kayak", "raft", "submarine", "barge", "jetski"),
     "wings": ("wing", "wings", "winged", "plane", "airplane", "aeroplane", "aircraft", "glider", "biplane"),
+    "rotors": ("helicopter", "helicopters", "quadcopter", "gyrocopter", "autogyro", "drone", "drones", "rotor", "rotors",
+               "propeller", "propellers"),
 }
+SPACESHIPS = ("spaceship", "spaceships", "starship", "spacecraft", "starfighter")
 FLOAT_ONLY = ("float", "floats", "floating")  # beside a boat word these mean on the water, not in the air
 # Names of things that usually run on wheels: they count only when nothing else says how it moves.
 USUALLY_WHEELED = ("wheelbarrow", "car", "truck", "lorry", "van", "bus", "buggy", "cart", "handcart", "wagon", "bicycle", "bike",
-                   "motorbike", "motorcycle", "trolley", "jeep", "tractor", "kart", "carriage")
+                   "motorbike", "motorcycle", "trolley", "jeep", "tractor", "kart", "carriage",
+                   "ambulance", "taxi", "limousine", "scooter", "tricycle", "chariot", "rickshaw", "forklift")
 
 
 def clean_movement(v: Any, category: str | None) -> list[str] | None:
@@ -197,9 +245,17 @@ def guess_movement(name: Any, prompt: Any) -> list[str]:
             if (word == "jet" and after == ["black"]) or (word == "wing" and after in (["mirror"], ["mirrors"])):
                 continue
             if word in ("ship", "ships") and before[-1:] in (["space"], ["star"]):
-                continue
+                word = "spaceship"
+            if word == "tracks" and before[-1:] in (["train"], ["railway"], ["railroad"], ["rail"], ["tram"]):
+                continue  # what it runs on, not a part of it
+            if word == "jet" and after in (["ski"], ["skis"]):
+                word = "jetski"
+            if word.startswith("hover"):
+                word = "hover"
             words.append(word)
     have = set(words)
+    if have.intersection(SPACESHIPS):
+        have -= {"ship", "ships"}  # a spaceship named "Ship"
     found = {m for m, names in MOVEMENT_WORDS.items() if have.intersection(names)}
     if "water" in found and not have.intersection(set(MOVEMENT_WORDS["hover"]) - set(FLOAT_ONLY)):
         found.discard("hover")
@@ -270,14 +326,16 @@ def default_hover(category: str | None, name: Any, prompt: Any,
                   movement: list[str] | None = None) -> dict[str, float] | None:
     """The Hover values a new asset starts with when its name or description names something that floats: a gentle
     bob, or bob plus tilt for a boat. None when nothing names it or the category has no skeleton (HOVER_CATEGORIES).
-    A vehicle goes by how it moves: hovering bobs, on the water it bobs and tilts."""
+    A vehicle goes by how it moves: hovering bobs, on the water it bobs and tilts, and a craft held up by rotors alone (a
+    drone, a helicopter) bobs too."""
     if category not in HOVER_CATEGORIES:
         return None
     if category == MOVEMENT_CATEGORY:
         force = movement_in_force(category, movement, name, prompt)
         if "water" in force:
             return dict(HOVER_START["boat"])
-        return dict(HOVER_START["float"]) if "hover" in force else None
+        hangs = "rotors" in force and not set(force).intersection(GROUND_GEAR + ("wings",))
+        return dict(HOVER_START["float"]) if "hover" in force or hangs else None
     words = set(_words(name or "")) | set(_words(prompt or ""))
     if not words.intersection(HOVER_WORDS):
         return None
@@ -496,16 +554,18 @@ def for_moving(placed_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def for_shape(declared: list[dict[str, str]], placed_rows: list[dict[str, Any]], category: str | None) -> list[dict[str, Any]]:
     """The declared parts with no points on this version that the Blender pass finds by shape, as rows with no locations
     (blender/moving_parts.py find_pieces), with the settings a placed part starts with: on a prop or a vehicle
-    (SHAPE_CATEGORIES), any spin part (a wheel) and a hinge named for a lid (LID_WORDS). Doors, gates, other hinges,
-    slides and every other category stay for the person to mark."""
+    (SHAPE_CATEGORIES), a spin part that is not named for blades and a hinge named for a lid (LID_WORDS). Doors, gates,
+    other hinges, slides, propellers and every other category stay for the person to mark. A vehicle's wheels also carry
+    `rolls`: only round pieces that can roll it along count."""
     if category not in SHAPE_CATEGORIES:
         return []
     have = {r["name"].lower() for r in for_moving(placed_rows)}
     return [{"name": p["name"], "kind": p["kind"], "locations": [], "side": "auto", "open_at_rest": False,
-             **({"angle": default_angle(p["name"])} if p["kind"] == "hinge" else {})}
+             **({"angle": default_angle(p["name"])} if p["kind"] == "hinge" else {}),
+             **({"rolls": True} if p["kind"] == "spin" and category == MOVEMENT_CATEGORY else {})}
             for p in declared
             if p["name"].lower() not in have
-            and (p.get("kind") == "spin" or (p.get("kind") == "hinge" and any(w in LID_WORDS for w in _words(p["name"]))))]
+            and ((p.get("kind") == "spin" and not names_rotor(p["name"])) or (p.get("kind") == "hinge" and any(w in LID_WORDS for w in _words(p["name"]))))]
 
 
 def unplaced_moving(declared: list[dict[str, str]], placed_rows: list[dict[str, Any]]) -> list[str]:
