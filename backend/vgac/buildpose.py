@@ -40,7 +40,7 @@ from PIL import Image
 # Upper arm against the body, degrees, from the pose landmarks. On DWPose joints 22 to 25 flags all 13 arms under 20
 # degrees on the rig and none of the 6 over 45. MediaPipe: see ARM_LINE_SOURCE.
 # MediaPipe pose (heavy) on the same 36: correlation 0.939 with the rig (1.5 degrees from DWPose on average); lines 22
-# to 25 flag 13 of 13 and 0 of 6, with Vivi through the outline (pose score 0.02) and TheHeir not measured (no person
+# to 25 flag 13 of 13 and 0 of 6, with one low pose score read through the outline and one robot not measured (no person
 # found). Against the outcome (upper arm joined on the rig, reach 10 or more) 25 is used, not 23: it catches
 # W2-outfit2 (24.7 / 27.7, joined 10 / 10; the card test's redraw brought it to 1 / 1) at the cost of three more of the
 # 36 models warned (17 against 14), the other two one cut under joined. 28 would warn six more, clearly free ones among
@@ -48,7 +48,7 @@ from PIL import Image
 # builder): no line here catches those. A warning only offers the guarded redraw.
 ARM_LINE = 25.0
 ARM_LINE_SOURCE = "MediaPipe pose heavy and DWPose joints on the 36 stored rigged models and the card test (2026-11-13)"
-OUTLINE_ARM_LINE = 20.0  # the outline's arm line (12 of 13 flagged, TheHeir's tool arms wrongly)
+OUTLINE_ARM_LINE = 20.0  # the outline's arm line (12 of 13 flagged, a robot's tool arms wrongly)
 TPOSE_RATIO = 2.5  # arm span over waist width that counts as arms held straight out (as readiness.arms_away)
 ANKLE_WILL = 0.21  # under this: the thighs will probably join (7 of 7 under 0.20 on the rig, no other)
 ANKLE_MAY = 0.23  # under this: they may join (the boy, thighs joined 9 and 9, is at 0.223)
@@ -64,7 +64,7 @@ GREY_CHROMA = 5.0  # chroma of the most colourful tenth of a black-and-white pic
 # such parts may be redrawn or removed, and the guard refuses a redraw that loses much of the figure (GUARD_AREA).
 BEYOND_BODY_CAUTION = 0.05
 
-# The guard's lines (8 stored redraw pairs: knight and viking kept, caped hero, mage, TheHeir and three soldiers refused)
+# The guard's lines (8 stored redraw pairs: knight and viking kept, caped hero, mage, a robot and three soldiers refused)
 GUARD_PART_DE = 10.0  # a body part's middle colour moved more than this (Lab, lightness counted half)
 # The hands' own line: small, and drawn open after the redraw (gaps and shading between the fingers); the viking's
 # gloved hands moved 10.0, the caped hero's and the mage's gloves 41.1 and 29.6 (caught by the skin rule as well).
@@ -75,7 +75,7 @@ GUARD_SKIN_BEFORE = 10.0  # hand within this of the face's skin: a bare hand
 GUARD_SKIN_AFTER = 22.0
 GUARD_PALETTE = 0.6  # colour histogram overlap under this: the colours changed
 GUARD_COLOUR_ADDED = 10.0  # a black-and-white picture whose redraw's colourful tenth is over this was coloured in
-GUARD_AREA = 0.92  # figure area over height squared shrank under this share: parts were removed (TheHeir 0.87)
+GUARD_AREA = 0.92  # figure area over height squared shrank under this share: parts were removed
 GUARD_FACE_SHAPE = 0.12  # a face proportion (eyes apart, eyes to mouth) changed by more than this share
 # ... or of the whole person's figure: the redraw brought in no new colour, it showed more of one already there. Added
 # gloves keep their own test (GUARD_SKIN_*), colouring in keeps GUARD_COLOUR_ADDED and GUARD_PALETTE.
@@ -462,7 +462,7 @@ def measure(cutout: Path | str | Image.Image | np.ndarray) -> dict[str, Any]:
         out["arms_outline"] = ol
         arms = {}
         # The pose finder is installed and found no person at all: a robot, a creature or a costume that hides the
-        # body (TheHeir: its tool arms read as arms close to the body on the outline). The arms are not measured and
+        # body (a robot's tool arms read as arms close to the body on the outline). The arms are not measured and
         # no pose redraw is offered (pose_check), since it would remove designed arms, tools or claws.
         no_person = "pose_not_found" in out["not_read"]
         for img_side, side in (("img_left", "right"), ("img_right", "left")):  # facing us: picture left = their right

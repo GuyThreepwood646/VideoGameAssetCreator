@@ -61,8 +61,8 @@ def enabled(category: str | None, params: dict[str, Any], anim_report: dict[str,
 
 
 # What hangs from the head (blender/springs.py describe_part). A non-hair part hanging from the head is a hat's brim,
-# a hood or a helmet far more often than a headscarf's end: Vivi's hat swayed as "a scarf end" (his rig versions 1 and
-# 2). head_sway: "auto" keeps such parts with the head unless the description names something that should sway (a
+# a hood or a helmet far more often than a headscarf's end. head_sway: "auto" keeps such parts
+# with the head unless the description names something that should sway (a
 # headscarf, ribbon, veil); "hair" never sways them; "all" sways them as before. Headwear named in the description (a
 # hat, helmet, hood) also asks more of a head part before it sways as hair (blender HAIR_SHARE_HEADWEAR). "none"
 # holds the head still: no chain on the head or on any hair, built-in or from the library (blender --head-still).

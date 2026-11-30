@@ -377,7 +377,7 @@ def test_guide_entries_exist():
     assert q["help"].startswith("The files carry the spring bones: 2 chains")
 
 
-# --- what may sway on the head (Vivi's hat swayed as "a scarf end") -----------------------------------------------------
+# --- what may sway on the head (a hat is not "a scarf end") ------------------------------------------------------------
 
 
 def test_a_non_hair_part_hanging_from_the_head_stays_with_the_head():

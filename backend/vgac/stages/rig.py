@@ -1717,7 +1717,7 @@ def _description(sc: StageContext) -> str:
 
 
 # Joins the 3D build made between parts that never meet on a body. blender/joins.py parts legs joined low down (the
-# strand between Vivi's shoes); limbjoins.py then measures upper arms, forearms, hands and thighs grown into the body or
+# strand between the shoes); limbjoins.py then measures upper arms, forearms, hands and thighs grown into the body or
 # into each other on the model the game gets, and the check limb_joins names them. (The older check `joins` counted
 # forearm and hand triangles only and passed a model with both upper arms grown into the jacket; it is no longer made.)
 
