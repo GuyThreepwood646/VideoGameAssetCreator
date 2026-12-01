@@ -91,7 +91,7 @@ Jobs
 - WS /api/ws/events : server pushes {"type": "job", "job": Job} on every change and {"type": "version", "version": Version} when a version finishes.
 
 Library
-- GET /api/library/{path} (exists)
+- GET /api/library/{path} (exists). Each file carries a strong ETag (size and modification time in nanoseconds) and Last-Modified; a request whose If-None-Match names that tag (a weak `W/` form counts) gets 304 with no body. If-Modified-Since is not used, so a file rewritten within the same second is never answered 304; any changed file gets 200.
 
 ## Stage params (the "Adjust" knobs; also accepted by run)
 

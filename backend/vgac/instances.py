@@ -585,6 +585,22 @@ class Supervisor:
         if name in self.engines and self.starting(name):
             self.engines[name].abort = True
 
+    async def _started_elsewhere(self, name: str) -> tuple[list[int], bool]:
+        """The processes whose command line contains `process_match`, and whether someone is starting the instance (there
+        is one, or something listens on its port). Looked up in a thread: reading every process's command line takes 1 to
+        2 s and the port test half a second. Looked up again when `process_match` or the address changed meanwhile."""
+        inst = self.settings.instances[name]
+
+        def look(match: str | None, url: str) -> tuple[list[int], bool]:
+            others = self.ops.find(match) if match else []
+            return others, bool(others) or self.ops.port_open(url)
+
+        while True:
+            asked = inst.process_match, self.current_url(name)
+            found = await asyncio.to_thread(look, *asked)
+            if asked == (inst.process_match, self.current_url(name)):
+                return found
+
     async def _start(self, name: str) -> None:
         e = self.engines[name]
         inst = self.settings.instances[name]
@@ -601,8 +617,10 @@ class Supervisor:
             if self.owned(name):
                 log.info("graphics engine %s: the copy the app started (pid %s) is still loading; waiting", name, e.owned_pid)
             else:
-                others = self.ops.find(inst.process_match) if inst.process_match else []
-                if others or self.ops.port_open(self.current_url(name)):
+                others, listening = await self._started_elsewhere(name)
+                if e.abort:  # the card was turned off during that wait
+                    raise StartAborted("the start was stopped")
+                if others or listening:
                     log.info("graphics engine %s: already being started outside the app (%s); waiting for it", name,
                              f"pid {others[0]}" if others else "its port is open")
                 else:

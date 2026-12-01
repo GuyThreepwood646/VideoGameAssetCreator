@@ -10,13 +10,14 @@ import logging
 import os
 import shutil
 from contextlib import asynccontextmanager
+from email.utils import formatdate
 from pathlib import Path
 from typing import Any, Literal
 
 import psutil
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -25,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
+from . import serverlog
 from . import report as bug_report_mod
 from . import __version__, asset_size, autopilot, cardmem, change_resolve, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, read_change, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
@@ -42,6 +44,8 @@ from .pipeline import PipelineError
 from . import credits as credits_mod, step_defaults, hairlib, items, my_hair, comfy_find, comfy_install, hardware_setup, models_setup, setup_settings, tools_setup, user_addons, lora_folders
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("uvicorn.access").setLevel(logging.WARNING)  # vgac.access writes each request with its time
+serverlog.quiet_client_logs()
 log = logging.getLogger("vgac")
 
 FRONTEND_DIST = BACKEND_DIR.parent / "frontend" / "dist"
@@ -65,10 +69,19 @@ async def lifespan(app: FastAPI):
         except (KeyError, ValueError) as e:
             log.warning("could not start the graphics engine %s again after the restart: %s", name, e)
     log.info("library at %s, db at %s", settings.library_path, settings.db_path)
+    loop_watch = asyncio.create_task(serverlog.watch_loop())  # writes a vgac.loop line when the loop is held
     try:
         yield
     finally:
-        await q.stop()
+        try:
+            loop_watch.cancel()
+            await loop_watch
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # the watcher is not meant to fail; its failure must not block the shutdown below
+            log.warning("the event-loop watcher had failed", exc_info=True)
+        finally:
+            await q.stop()
 
 
 app = FastAPI(title="Video Game Asset Creator", version=__version__, lifespan=lifespan)
@@ -116,6 +129,7 @@ app.add_middleware(
 # The server only ever listens on loopback; these two close the one remote route left, a web page in the
 # user's browser (DNS rebinding and cross-site requests).
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
+app.add_middleware(serverlog.AccessLog)  # outermost: every HTTP request gets a timed vgac.access line
 
 
 @app.exception_handler(PipelineError)
@@ -1070,6 +1084,8 @@ def get_asset(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
 
 @app.put("/api/assets/{aid}")
 def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session)) -> dict[str, Any]:
+    from . import declared_parts
+
     a = _asset(db, aid)
     if body.name is not None:
         a.name = body.name
@@ -2087,8 +2103,27 @@ async def ws_events(ws: WebSocket) -> None:
 # ---------------------------------------------------------------------------
 
 
+def library_validators(target: Path) -> tuple[str, float]:
+    """The ETag and Last-Modified time (whole seconds) of a library file. The tag holds the size and the
+    modification time in nanoseconds, so a rewritten file gets a new tag."""
+    st = target.stat()
+    return f'"{st.st_size:x}-{st.st_mtime_ns:x}"', float(int(st.st_mtime))
+
+
+def not_modified(headers: Any, tag: str) -> bool:
+    """True when the browser already holds this file by its ETag. Only If-None-Match decides: a file rewritten
+    within the same second keeps its Last-Modified, so a date comparison could wrongly answer 304. A weak tag
+    (W/"...") matches the strong tag it names."""
+    if_none_match = headers.get("if-none-match")
+    if if_none_match is None:
+        return False
+    if if_none_match.strip() == "*":
+        return True
+    return tag in [t.strip().removeprefix("W/") for t in if_none_match.split(",")]
+
+
 @app.get("/api/library/{path:path}")
-def library_file(path: str) -> FileResponse:
+def library_file(path: str, request: Request) -> Response:
     try:
         target = safepath.inside(get_settings().library_path, path)
     except safepath.UnsafePath:
@@ -2098,7 +2133,10 @@ def library_file(path: str) -> FileResponse:
     if target.suffix.lower().startswith(".sqlite") or target == Path(get_settings().db_path).resolve():
         raise HTTPException(403, "the database is not served")
     media_type = {"glb": "model/gltf-binary", "fbx": "application/octet-stream", "json": "application/json"}.get(target.suffix.lower().lstrip("."))
-    return FileResponse(target, media_type=media_type)
+    tag, modified = library_validators(target)
+    if not_modified(request.headers, tag):
+        return Response(status_code=304, headers={"ETag": tag, "Last-Modified": formatdate(modified, usegmt=True)})
+    return FileResponse(target, media_type=media_type, headers={"ETag": tag, "Last-Modified": formatdate(modified, usegmt=True)})
 
 
 # ---------------------------------------------------------------------------

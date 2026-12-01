@@ -198,10 +198,15 @@ def head_camera(head: Head, yaw_deg: float = 0.0, size: int = 1024, margin: floa
 # --- rasteriser -----------------------------------------------------------------------------------------------
 
 
+RASTER_SMALL = 400      # a triangle whose box holds at most this many pixels is drawn with others at once
+RASTER_BATCH = 12_000   # pixels of boxes drawn at once
+
+
 def rasterise(pts: np.ndarray, depth: np.ndarray, faces: np.ndarray, size: int | tuple[int, int],
               tris: np.ndarray | None = None) -> dict[str, np.ndarray]:
     """Z-buffered triangle rasteriser. pts (n,2) pixel coordinates (centres at +0.5), depth (n,).
-    Returns {tri (H,W) int64, -1 empty; bary (H,W,3); z (H,W), inf empty}."""
+    Returns {tri (H,W) int64, -1 empty; bary (H,W,3); z (H,W), inf empty}. Of triangles at the same depth the first in
+    the list wins."""
     hgt, wid = (size, size) if isinstance(size, int) else size
     tri_map = np.full((hgt, wid), -1, dtype=np.int64)
     bary = np.zeros((hgt, wid, 3), dtype=np.float64)
@@ -209,38 +214,72 @@ def rasterise(pts: np.ndarray, depth: np.ndarray, faces: np.ndarray, size: int |
     idx = np.arange(len(faces)) if tris is None else np.asarray(tris)
     if len(idx) == 0:
         return {"tri": tri_map, "bary": bary, "z": zbuf}
-    P = pts[faces[idx]]  # (k,3,2)
+    F = faces[idx]
+    P = pts[F]  # (k,3,2)
     xmin = np.clip(np.floor(P[:, :, 0].min(1) - 0.5).astype(int), 0, wid)
     xmax = np.clip(np.ceil(P[:, :, 0].max(1) - 0.5).astype(int) + 1, 0, wid)
     ymin = np.clip(np.floor(P[:, :, 1].min(1) - 0.5).astype(int), 0, hgt)
     ymax = np.clip(np.ceil(P[:, :, 1].max(1) - 0.5).astype(int) + 1, 0, hgt)
-    for k, t in enumerate(idx):
+    ax, ay, bx, by, cx, cy = (P[:, c, d] for c in range(3) for d in range(2))
+    area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    w, h = xmax - xmin, ymax - ymin
+    drawn = (w > 0) & (h > 0) & ~(np.abs(area) < 1e-12)
+    # tri_map holds places in the list until the end: the place decides between equal depths
+    tri1, bary1, z1 = tri_map.reshape(-1), bary.reshape(-1, 3), zbuf.reshape(-1)
+    small = np.flatnonzero(drawn & (w * h <= RASTER_SMALL))
+    count = (w * h)[small]
+    ends = np.cumsum(count)
+    s = 0
+    while s < len(small):
+        e = max(s + 1, int(np.searchsorted(ends, (ends[s - 1] if s else 0) + RASTER_BATCH, side="right")))
+        ks = small[s:e]
+        n = count[s:e]
+        s = e
+        k = np.repeat(ks, n)
+        off = np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n)
+        x, y = xmin[k] + off % w[k], ymin[k] + off // w[k]
+        X, Y = x + 0.5, y + 0.5
+        a, cX, cY = area[k], cx[k] - X, cy[k] - Y
+        w0 = ((bx[k] - X) * cY - (by[k] - Y) * cX) / a
+        w1 = (cX * (ay[k] - Y) - cY * (ax[k] - X)) / a
+        w2 = 1.0 - w0 - w1
+        q = np.flatnonzero((w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9))
+        k, w0, w1, w2 = k[q], w0[q], w1[q], w2[q]
+        f = F[k]
+        z = w0 * depth[f[:, 0]] + w1 * depth[f[:, 1]] + w2 * depth[f[:, 2]]
+        pix = y[q] * wid + x[q]
+        o = np.flatnonzero(z < z1[pix])
+        o = o[np.lexsort((z[o], pix[o]))]  # stable: equal depths stay in list order
+        o = o[np.flatnonzero(np.diff(pix[o], prepend=-1))]  # the first of each pixel
+        pix = pix[o]
+        z1[pix], tri1[pix] = z[o], k[o]
+        bary1[pix] = np.stack([w0[o], w1[o], w2[o]], axis=1)
+    for k in np.flatnonzero(drawn & (w * h > RASTER_SMALL)):
         x0, x1, y0, y1 = xmin[k], xmax[k], ymin[k], ymax[k]
-        if x1 <= x0 or y1 <= y0:
-            continue
-        (ax, ay), (bx, by), (cx, cy) = P[k]
-        area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-        if abs(area) < 1e-12:
-            continue
         xs = np.arange(x0, x1) + 0.5
         ys = np.arange(y0, y1) + 0.5
         X, Y = np.meshgrid(xs, ys)
-        w0 = ((bx - X) * (cy - Y) - (by - Y) * (cx - X)) / area
-        w1 = ((cx - X) * (ay - Y) - (cy - Y) * (ax - X)) / area
+        w0 = ((bx[k] - X) * (cy[k] - Y) - (by[k] - Y) * (cx[k] - X)) / area[k]
+        w1 = ((cx[k] - X) * (ay[k] - Y) - (cy[k] - Y) * (ax[k] - X)) / area[k]
         w2 = 1.0 - w0 - w1
         inside = (w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9)
         if not inside.any():
             continue
-        f = faces[t]
+        f = F[k]
         z = w0 * depth[f[0]] + w1 * depth[f[1]] + w2 * depth[f[2]]
         zb = zbuf[y0:y1, x0:x1]
-        win = inside & (z < zb)
+        tb = tri_map[y0:y1, x0:x1]
+        win = inside & ((z < zb) | ((z == zb) & (k < tb)))
         if not win.any():
             continue
         zb[win] = z[win]
-        tri_map[y0:y1, x0:x1][win] = t
+        tb[win] = k
         bsub = bary[y0:y1, x0:x1]
         bsub[win] = np.stack([w0[win], w1[win], w2[win]], axis=1)
+    for s in range(0, len(tri1), RASTER_BATCH):
+        part = tri1[s:s + RASTER_BATCH]
+        hit = part >= 0
+        part[hit] = idx[part[hit]]
     return {"tri": tri_map, "bary": bary, "z": zbuf}
 
 
