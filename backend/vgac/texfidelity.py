@@ -374,15 +374,32 @@ def density_sharpness(render: np.ndarray, render_mask: np.ndarray, pic: np.ndarr
 # --- the score ----------------------------------------------------------------------------------------------
 
 
-def _front_candidate(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, pic_mask: np.ndarray, yaw: float, size: int,
-                     want_images: bool, tilt: float = 0.0, lens: float | None = None, texel_m: float | None = None) -> dict[str, Any]:
+def _picture_camera(mesh: dict[str, np.ndarray], pic_mask: np.ndarray, yaw: float, size: int, tilt: float, lens: float | None) -> face.Camera:
     ys, xs = np.nonzero(pic_mask)
-    extent = float(max(np.ptp(xs), np.ptp(ys)) + 1) * size / max(pic.shape[:2])
-    cam = _frame_camera(mesh, yaw, extent, size, tilt, lens)
+    extent = float(max(np.ptp(xs), np.ptp(ys)) + 1) * size / max(pic_mask.shape[:2])
+    return _frame_camera(mesh, yaw, extent, size, tilt, lens)
+
+
+def _turn_fit(mesh: dict[str, np.ndarray], pic_mask: np.ndarray, yaw: float, size: int, tilt: float, lens: float | None) -> dict[str, Any]:
+    """How well a turn's outline fits the picture's, without drawing the turn: the part of _front_candidate the search
+    decides by, and its fit."""
+    from . import srcproject
+
+    cam = _picture_camera(mesh, pic_mask, yaw, size, tilt, lens)
+    fit = fit_silhouette(_pad_to(_pad_square(pic_mask), size), srcproject.outline(mesh, cam))
+    return {"yaw": yaw, "tilt": tilt, "lens": lens, "silhouette_iou": round(fit["iou"], 4), "fit": fit}
+
+
+def _front_candidate(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, pic_mask: np.ndarray, yaw: float, size: int,
+                     want_images: bool, tilt: float = 0.0, lens: float | None = None, texel_m: float | None = None,
+                     fit: dict[str, float] | None = None) -> dict[str, Any]:
+    """Every measure of one turn. fit: the turn's own silhouette fit when _turn_fit has made it."""
+    cam = _picture_camera(mesh, pic_mask, yaw, size, tilt, lens)
     r = face.render_view(mesh, tex, cam, background=0.5)
     pic_sq = _pad_square(pic)
     mask_sq = _pad_square(pic_mask)
-    fit = fit_silhouette(_pad_to(mask_sq, size), r["mask"])
+    if fit is None:
+        fit = fit_silhouette(_pad_to(mask_sq, size), r["mask"])
     img = Image.fromarray(face.to_uint8(pic_sq)).resize((size, size), Image.LANCZOS) if pic_sq.shape[0] != size else Image.fromarray(face.to_uint8(pic_sq))
     warped = np.asarray(_warp(img, size, fit["scale"], fit["tx"], fit["ty"], Image.BICUBIC), dtype=np.float64) / 255.0
     wmask = np.asarray(_warp(Image.fromarray((_pad_to(mask_sq, size) * 255).astype(np.uint8)), size, fit["scale"], fit["tx"], fit["ty"], Image.BILINEAR)) >= 128
@@ -417,7 +434,9 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     def run(y: float, t: float = 0.0, lens: float | None = None) -> dict[str, Any]:
         k = (float(y) % 360, float(t), lens)
         if k not in tried:
-            tried[k] = _front_candidate(mesh, tex, pic, pic_mask, k[0], size, keep_images, k[1], lens, texel_m)
+            # the first turn is most often the answer, so it is drawn at once
+            tried[k] = (_turn_fit(mesh, pic_mask, k[0], size, k[1], lens) if tried else
+                        _front_candidate(mesh, tex, pic, pic_mask, k[0], size, keep_images, k[1], lens, texel_m))
         return tried[k]
 
     def best_iou() -> float:
@@ -481,10 +500,14 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
             refused = None
     top_iou = max(r["silhouette_iou"] for r in pool_from)
     # A boxy or round subject fits the silhouette at several turns: among the turns that fit about equally well, the one
-    # whose low-pass colour agrees best with the picture wins.
-    pool = [r for r in pool_from if r["silhouette_iou"] >= top_iou - 0.03]
+    # whose low-pass colour agrees best with the picture wins. Of the further turns only those are drawn.
+    pool = []
+    for r in pool_from:
+        if r["silhouette_iou"] >= top_iou - 0.03:
+            c = r if "fit" not in r else _front_candidate(
+                mesh, tex, pic, pic_mask, r["yaw"], size, keep_images, r["tilt"], r["lens"], texel_m, r["fit"])
+            pool.append({**c, "edge_term": r["edge_term"]} if "edge_term" in r else c)
     best = min(pool, key=lambda r: (r["delta_e"] if r.get("delta_e") is not None else 1e9))
-    best = dict(best)
     best["fit_ok"] = best["silhouette_iou"] >= IOU_FIT_MIN
     if refused:
         best["wide_fit_refused"] = refused
