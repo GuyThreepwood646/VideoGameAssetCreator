@@ -20,6 +20,7 @@ from test_model_choices import BASE_NAME, PIN, world  # noqa: F401  (world is a 
 from test_setup_check import DEV_3080, NodeClient, all_model_files, by_id
 
 from vgac import downloader, firstrun, hardware_setup, instances, main, model_choices, models_setup, preflight, reference
+from vgac.comfy import ComfyClient
 
 SHIPPED_LIST = downloader.project_dir() / "setup" / "downloads.json"
 
@@ -359,6 +360,38 @@ def test_looking_for_an_engine_loads_certificates_only_for_an_https_address(monk
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     assert run(instances.probe_url(url)) == {"reachable": True, "devices": [{"name": "cuda:0 card"}]}
     assert asked == [url + "/system_stats"] and bool(loads) == certificates
+
+
+@pytest.mark.parametrize("start, then", [("http", "http"), ("http", "https"), ("https", "http"), ("https", "https")])
+def test_an_engines_client_loads_certificates_only_for_an_https_address(monkeypatch, start, then):
+    """For its own address, for one it is pointed at later, and for the address a prompt was sent to before that. Nothing
+    is asked of any of them."""
+    loads: list[int] = []
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda *a, **k: loads.append(1) or real(*a, **k))
+    made: list[bool] = []
+    urls: list[str] = []
+
+    def new(of):
+        loads.clear()
+        http = of()
+        made.append(bool(loads))
+        assert http.timeout == httpx.Timeout(12.5)
+        urls.append(str(http.base_url))
+
+    async def go():
+        c = ComfyClient(f"{start}://127.0.0.1:9", "a", timeout=12.5)
+        new(c._client)
+        new(c._client)  # kept: nothing is made again
+        c.set_base_url(f"{then}://127.0.0.1:10")
+        new(c._client)
+        new(lambda: c._client_at(f"{start}://127.0.0.1:9"))
+        assert c._client_at(f"{then}://127.0.0.1:10") is c._client()
+        await c.aclose()
+
+    run(go())
+    assert made == [start == "https", False, then == "https", start == "https"]
+    assert urls == [f"{start}://127.0.0.1:9"] * 2 + [f"{then}://127.0.0.1:10", f"{start}://127.0.0.1:9"]
 
 
 def test_checksums_are_not_taken_as_read_before_they_all_are(tmp_path, monkeypatch):

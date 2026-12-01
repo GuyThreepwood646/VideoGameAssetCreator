@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from vgac import comfy, instances, jobs, prefs, stages
 from vgac.config import InstanceConfig
-from vgac.instances import NotOwned, StartFailed, Supervisor
+from vgac.instances import NotOwned, StartAborted, StartFailed, Supervisor
 
 GPU = "test"
 STARTING = f"Starting the graphics engine on {GPU} (about a minute)"
@@ -283,6 +284,7 @@ def test_job_waits_while_engine_starts_then_runs(client, world):
     j = wait_for(lambda: (lambda j: j if j["message"] == STARTING else None)(_job(client, jid)), what="the starting message")
     assert j["status"] == "queued"
     assert client.get(f"/api/versions/{out['version']['id']}").json()["status"] == "queued"
+    wait_for(lambda: ops.spawned, what="the engine to be started")
     g = _gpu(client, "b")
     assert g["state"] == "starting" and g["owned"] is True
     assert [s["pid"] for s in ops.spawned] == [ops.next_pid] and world["ran"] == []
@@ -589,3 +591,384 @@ def test_engine_with_a_missing_comfyui_fails_plainly(settings, tmp_path):
     with pytest.raises(StartFailed, match="ComfyUI folder .* was not found"):
         asyncio.run(sup.ensure_running("a"))
     assert ops.launched == [] and sup.state("a") == "failed"
+
+
+# --- whether someone else is starting the engine is looked up off the event loop -----------------------------------------
+
+
+class HeldOps(StubOps):
+    """StubOps whose `held` lookup stays in its thread until `let_go` is set, and which notes every lookup and start with
+    its thread. A lookup on the event loop's own thread is not held, so it cannot stop the test."""
+
+    def __init__(self, held: str = "") -> None:
+        super().__init__()
+        self.held = held
+        self.inside, self.let_go, self.out = threading.Event(), threading.Event(), threading.Event()
+        self.looked: list[tuple[str, str]] = []
+        self.threads: list[tuple[str, int]] = []
+        self.loop_thread = threading.get_ident()  # the tests run their loop in the thread that makes this
+
+    def _look(self, kind: str, what: str) -> None:
+        self.looked.append((kind, what))
+        self.threads.append((kind, threading.get_ident()))
+        if len(self.looked) > 50:
+            raise AssertionError("looked for ever")
+        if kind == self.held and not self.inside.is_set():
+            self.inside.set()
+            if threading.get_ident() != self.loop_thread:
+                self.let_go.wait(30.0)
+            self.out.set()
+
+    def find(self, match: str) -> list[int]:
+        self._look("find", match)
+        return super().find(match)
+
+    def port_open(self, url: str) -> bool:
+        self._look("port", url)
+        return super().port_open(url)
+
+    def spawn(self, script: Path, cwd: Path, out_log: Path, err_log: Path) -> int:
+        self.threads.append(("spawn", threading.get_ident()))
+        return super().spawn(script, cwd, out_log, err_log)
+
+    def off_the_loop(self) -> set[str]:
+        return {kind for kind, thread in self.threads if thread != self.loop_thread}
+
+
+def _limited(coro) -> Any:
+    async def go():
+        return await asyncio.wait_for(coro, 20)
+
+    return asyncio.run(go())
+
+
+def _start_and_meanwhile(sup: Supervisor, ops: HeldOps, meanwhile) -> BaseException | None:
+    """Start engine a, call `meanwhile` while its lookup is held in a thread, and give how the start ended."""
+    async def go():
+        task = asyncio.ensure_future(sup.ensure_running("a"))
+        end = time.monotonic() + 10
+        while not ops.inside.is_set() and time.monotonic() < end:
+            await asyncio.sleep(0.001)
+        try:
+            assert ops.inside.is_set() and not ops.out.is_set() and not task.done()
+            got = meanwhile()
+            if asyncio.iscoroutine(got):
+                await got
+            assert not ops.out.is_set()  # it was held all the while
+        finally:
+            ops.let_go.set()
+        ended = (await asyncio.gather(task, return_exceptions=True))[0]
+        await asyncio.sleep(0.01)  # whoever else waits for this start hears of it too
+        return ended
+
+    return _limited(go())
+
+
+@pytest.mark.parametrize("held", ["find", "port"])
+def test_the_app_answers_while_an_engine_start_looks_for_one(settings, tmp_path, held):
+    s = _scripted(settings, tmp_path)
+    ops = HeldOps(held)
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    async def others():
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert sup.state("a") == "starting" and ops.spawned == []
+
+    assert _start_and_meanwhile(sup, ops, others) is None
+    assert ops.off_the_loop() == {"find", "port"}  # the start itself stays on the loop
+    assert ops.looked == [("find", "--port-of-a"), ("port", s.instances["a"].url)]
+    assert len(ops.spawned) == 1 and sup.state("a") == "running" and sup.owned("a")
+
+
+def test_an_engine_command_is_launched_on_the_loop(settings, tmp_path):
+    """A launch in a thread that a quitting app no longer waits for would leave an engine no one has written down."""
+    threads: list[int] = []
+
+    class Ops(LaunchOps):
+        def launch(self, argv, cwd, env, out_log, err_log):
+            threads.append(threading.get_ident())
+            return super().launch(argv, cwd, env, out_log, err_log)
+
+    sup = Supervisor(_engine_settings(settings, tmp_path), {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=Ops(), poll_seconds=0.01,
+                     project_dir=tmp_path)
+    _limited(sup.ensure_running("a"))
+    assert threads == [threading.get_ident()] and sup.owned("a")
+
+
+def test_the_time_for_a_start_counts_from_the_launch(settings, tmp_path):
+    now = [1000.0]
+    ops = HeldOps("find")
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01,
+                     project_dir=tmp_path, clock=lambda: now[0])
+    assert _start_and_meanwhile(sup, ops, lambda: now.__setitem__(0, 2000.0)) is None  # the look took longer than a start may
+    assert len(ops.spawned) == 1 and sup.state("a") == "running"
+
+
+def test_an_engine_process_that_is_found_spares_the_port_test(settings, tmp_path, caplog):
+    ops = HeldOps()
+    ops.matches["--port-of-a"] = [4242]
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01,
+                     project_dir=tmp_path)
+    with caplog.at_level("INFO", logger="vgac.instances"):
+        _limited(sup.ensure_running("a"))
+    assert ops.looked == [("find", "--port-of-a")] and ops.spawned == [] and sup.state("a") == "running"
+    assert "already being started outside the app (pid 4242)" in caplog.text
+
+
+def test_without_process_match_only_the_port_is_tested(settings, tmp_path):
+    s = _scripted(settings, tmp_path)
+    s.instances["a"].process_match = None
+    ops = HeldOps()
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    asyncio.run(sup.ensure_running("a"))
+    assert ops.looked == [("port", s.instances["a"].url)] and len(ops.spawned) == 1
+
+
+@pytest.mark.parametrize("held", ["find", "port"])
+@pytest.mark.parametrize("found", [False, True])
+def test_a_card_turned_off_while_its_start_looks_is_not_started(settings, tmp_path, held, found):
+    ops = HeldOps(held)
+    if found:
+        ops.open_ports.add(settings.instances["a"].url)
+    client = FakeClient()
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": client, "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    def off():
+        sup.abort_start("a")
+        client.up = True  # an engine that answers now is not waited for either
+
+    assert isinstance(_start_and_meanwhile(sup, ops, off), StartAborted)
+    assert ops.spawned == [] and sup.state("a") == "stopped" and not sup.owned("a")
+
+
+@pytest.mark.parametrize("there", [False, True])
+def test_a_conflict_seen_while_the_start_looks_counts_only_while_it_lasts(settings, tmp_path, there):
+    """Another card's ComfyUI on the port stops the start with its reason. One that is gone again does not."""
+    ops = HeldOps("find")
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(up_after=None if there else 4), "b": FakeClient()}, ops=ops,
+                     poll_seconds=0.01, project_dir=tmp_path)
+    real = sup.answers
+
+    async def answers(name):
+        got = await real(name)
+        if ops.out.is_set():  # asked again after the look: what is true now
+            sup.conflicts.pop("a", None)
+            if there:
+                sup.conflicts["a"] = "another card's"
+        return got
+
+    sup.answers = answers
+
+    def seen():
+        sup.conflicts["a"] = "another card's"
+        if there:
+            ops.open_ports.add(sup.current_url("a"))
+
+    got = _start_and_meanwhile(sup, ops, seen)
+    if there:
+        assert isinstance(got, StartFailed) and not isinstance(got, StartAborted) and str(got) == "another card's"
+        assert ops.spawned == [] and sup.state("a") == "failed" and sup.last_error("a") == "another card's"
+    else:
+        assert got is None and len(ops.spawned) == 1 and sup.state("a") == "running" and sup.last_error("a") == ""
+
+
+@pytest.mark.parametrize("held", ["find", "port"])
+def test_an_engine_found_at_another_address_while_the_start_looks_is_used(settings, tmp_path, held):
+    """The address is tested again, so no second engine is started on the card of the one that was found."""
+    ops = HeldOps(held)
+    client = FakeClient()
+    client.base_url = "http://127.0.0.1:18188"
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": client, "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    def found():
+        client.base_url = "http://127.0.0.1:18190"
+        ops.open_ports.add(client.base_url)
+        client.up_after = client.calls + 2
+
+    assert _start_and_meanwhile(sup, ops, found) is None
+    assert [x for x in ops.looked if x[0] == "port"] == [("port", "http://127.0.0.1:18188"), ("port", "http://127.0.0.1:18190")]
+    assert ops.spawned == [] and sup.state("a") == "running" and not sup.owned("a")
+
+
+@pytest.mark.parametrize("found", [False, True])
+def test_settings_changed_while_the_start_looks_are_looked_up_again(settings, tmp_path, found):
+    """Whatever the look in progress finds: what it found was for the settings as they were."""
+    s = _scripted(settings, tmp_path)
+    ops = HeldOps("find")
+    ops.matches["--port-of-a" if found else "--new"] = [4242]
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    assert _start_and_meanwhile(sup, ops, lambda: setattr(s.instances["a"], "process_match", "--new")) is None
+    url = s.instances["a"].url
+    if found:
+        assert ops.looked == [("find", "--port-of-a"), ("find", "--new"), ("port", url)] and len(ops.spawned) == 1
+    else:
+        assert ops.looked == [("find", "--port-of-a"), ("port", url), ("find", "--new")] and ops.spawned == []
+    assert sup.state("a") == "running"
+
+
+def test_the_look_is_repeated_as_often_as_the_settings_change(settings, tmp_path):
+    s = _scripted(settings, tmp_path)
+
+    class Ops(HeldOps):
+        def find(self, match):
+            n = len([1 for k, _ in self.looked if k == "find"])
+            if n < 4:
+                s.instances["a"].process_match = f"--look-{n}"
+            return super().find(match)
+
+    ops = Ops()
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    _limited(sup.ensure_running("a"))
+    assert [m for k, m in ops.looked if k == "find"] == ["--port-of-a", "--look-0", "--look-1", "--look-2", "--look-3"]
+    assert len(ops.spawned) == 1 and sup.state("a") == "running"
+
+
+def test_a_second_caller_does_not_bring_back_a_start_that_was_stopped(settings, tmp_path):
+    ops = HeldOps("find")
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    second: list[asyncio.Task] = []
+
+    async def off_then_another():
+        sup.abort_start("a")
+        second.append(asyncio.ensure_future(sup.ensure_running("a")))
+        await asyncio.sleep(0.02)
+
+    assert isinstance(_start_and_meanwhile(sup, ops, off_then_another), StartAborted)
+    assert isinstance(second[0].exception(), StartAborted) and ops.spawned == [] and sup.state("a") == "stopped"
+
+
+def test_two_callers_share_one_look_and_one_start(settings, tmp_path):
+    ops = HeldOps("find")
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01,
+                     project_dir=tmp_path)
+    second: list[asyncio.Task] = []
+
+    async def another():
+        second.append(asyncio.ensure_future(sup.ensure_running("a")))
+        await asyncio.sleep(0.02)
+        assert not second[0].done()
+
+    assert _start_and_meanwhile(sup, ops, another) is None
+    assert [k for k, _ in ops.looked] == ["find", "port"] and len(ops.spawned) == 1
+
+
+@pytest.mark.parametrize("b_found", [False, True])
+def test_two_engines_started_at_once_look_side_by_side_and_each_starts_its_own(settings, tmp_path, b_found):
+    s = _scripted(settings, tmp_path)
+    both = threading.Barrier(2, timeout=20.0)
+
+    class Ops(HeldOps):
+        def find(self, match):
+            both.wait()  # passed only while both searches run
+            return super().find(match)
+
+    ops = Ops()
+    if b_found:
+        ops.matches["--port-of-b"] = [4242]
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient(up_after=3)}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    async def go():
+        return await asyncio.gather(sup.ensure_running("a"), sup.ensure_running("b"), return_exceptions=True)
+
+    assert _limited(go()) == [None, None]
+    assert sorted(ops.looked) == sorted([("find", "--port-of-a"), ("find", "--port-of-b"), ("port", s.instances["a"].url)]
+                                        + ([] if b_found else [("port", s.instances["b"].url)]))
+    assert sup.state("a") == sup.state("b") == "running" and sup.owned("a") and sup.owned("b") is not b_found
+    pids = [x["pid"] for x in ops.spawned]
+    assert sorted(x["out"].name for x in ops.spawned) == ["comfy-a.out.log"] + ([] if b_found else ["comfy-b.out.log"])
+    stored = json.loads((s.library_path / instances.OWNED_FILE).read_text(encoding="utf-8"))
+    assert sorted(r["pid"] for r in stored.values()) == sorted(pids) and len(set(pids)) == len(pids)
+
+
+def test_one_engines_look_does_not_hold_another_engines_start_up(settings, tmp_path):
+    s = _scripted(settings, tmp_path)
+
+    class Ops(HeldOps):
+        def find(self, match):
+            if match == "--port-of-a":
+                return super().find(match)
+            return []
+
+    ops = Ops("find")
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient(up_after=3)}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    async def b():
+        await sup.ensure_running("b")
+        assert sup.state("b") == "running" and sup.state("a") == "starting"
+
+    assert _start_and_meanwhile(sup, ops, b) is None
+    assert len(ops.spawned) == 2 and sup.state("a") == "running"
+
+
+def test_a_stop_of_one_engine_leaves_the_look_of_the_other_alone(settings, tmp_path):
+    s = _scripted(settings, tmp_path)
+
+    class Ops(HeldOps):
+        def find(self, match):
+            return super().find(match) if match == "--port-of-a" else []
+
+    ops = Ops("find")
+    sup = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient(up_after=3)}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    async def b():
+        await sup.ensure_running("b")
+        sup.stop("b")
+
+    assert _start_and_meanwhile(sup, ops, b) is None
+    assert [x["out"].name for x in ops.spawned] == ["comfy-b.out.log", "comfy-a.out.log"]
+    assert ops.killed == [ops.spawned[0]["pid"]] and sup.state("a") == "running" and sup.owned("a") and not sup.owned("b")
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_an_engine_taken_over_from_an_earlier_run_is_waited_for_without_a_look(settings, tmp_path, gone):
+    """Its process is known, so nothing is searched for. One that has ended meanwhile is looked for like any other."""
+    s = _scripted(settings, tmp_path)
+    ops = HeldOps()
+    ops.alive_pids.add(4242)
+    s.library_path.mkdir(parents=True, exist_ok=True)
+    (s.library_path / instances.OWNED_FILE).write_text(json.dumps({"a": {"pid": 4242, "created": 100.0}}), encoding="utf-8")
+    sup = Supervisor(s, {"a": FakeClient(up_after=4), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    assert sup.owned("a")
+    if gone:
+        ops.alive_pids.clear()
+    asyncio.run(sup.ensure_running("a"))
+    assert sup.state("a") == "running" and sup.owned("a")
+    if gone:
+        assert [k for k, _ in ops.looked] == ["find", "port"] and len(ops.spawned) == 1
+    else:
+        assert ops.looked == [] and ops.spawned == []
+    sup.stop("a")
+    assert ops.killed == [ops.spawned[0]["pid"] if gone else 4242]
+
+
+@pytest.mark.parametrize("held", ["find", "port"])
+def test_the_app_can_quit_while_a_start_looks(settings, tmp_path, held):
+    """Nothing is started afterwards, no process is recorded as the app's, and the next run starts the engine as usual."""
+    s = _scripted(settings, tmp_path)
+    ops = HeldOps(held)
+    sup = Supervisor(s, {"a": FakeClient(), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+
+    async def quit_now():
+        t = time.monotonic()
+        await sup.close()
+        assert time.monotonic() - t < 10  # the lookup is not waited for
+
+    assert isinstance(_start_and_meanwhile(sup, ops, quit_now), asyncio.CancelledError)
+    assert ops.spawned == [] and sup.state("a") == "stopped" and not sup.owned("a") and not sup.starting("a")
+    again = Supervisor(s, {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    assert not again.owned("a")
+    asyncio.run(again.ensure_running("a"))
+    assert len(ops.spawned) == 1 and again.state("a") == "running" and again.owned("a")
+
+
+def test_a_lookup_that_goes_wrong_starts_nothing(settings, tmp_path):
+    class Broken(StubOps):
+        def find(self, match):
+            raise RuntimeError("broken")
+
+    ops = Broken()
+    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="broken"):
+        _limited(sup.ensure_running("a"))
+    assert ops.spawned == [] and not sup.starting("a")

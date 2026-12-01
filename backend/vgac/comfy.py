@@ -179,12 +179,16 @@ class ComfyClient:
         # changed (instances.Supervisor.in_use).
         self.waiting = 0
 
+    def _new_client(self, url: str) -> httpx.AsyncClient:
+        # Loading the certificates takes 0.2 s or more on the event loop, and an http address needs none.
+        return httpx.AsyncClient(base_url=url, timeout=self.timeout, verify=not url.startswith("http://"))
+
     def _client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
         # A client's connections belong to the loop that opened them; a different loop (a test, a one-off asyncio.run)
         # gets its own client instead of reusing pooled connections from a dead loop.
         if self._http is None or self._http.is_closed or self._http_loop is not loop:
-            self._http = httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout)
+            self._http = self._new_client(self.base_url)
             self._http_loop = loop
         return self._http
 
@@ -196,7 +200,7 @@ class ComfyClient:
         loop = asyncio.get_running_loop()
         got = self._side.get(url)
         if got is None or got[0].is_closed or got[1] is not loop:
-            got = (httpx.AsyncClient(base_url=url, timeout=self.timeout), loop)
+            got = (self._new_client(url), loop)
             self._side[url] = got
         return got[0]
 
