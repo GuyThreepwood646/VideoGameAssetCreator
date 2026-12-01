@@ -132,8 +132,8 @@ async def probe_url(url: str) -> dict[str, Any] | None:
     Read-only."""
     import httpx
 
-    try:
-        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT) as http:
+    try:  # loading the certificates takes 0.2 s on the event loop, and an http address needs none
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT, verify=not url.startswith("http://")) as http:
             r = await http.get(url.rstrip("/") + "/system_stats")
             r.raise_for_status()
             stats = r.json()

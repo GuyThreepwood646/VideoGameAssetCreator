@@ -28,6 +28,7 @@ export function pointTool(onPick: (p: Point) => void): ViewerTool {
   return {
     id: 'declared-point',
     cursor: 'crosshair',
+    still: true,
     down: (hit) => {
       if (hit) onPick(restPoint(hit))
     },

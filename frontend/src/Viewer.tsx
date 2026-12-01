@@ -22,11 +22,12 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { applyGlow } from './glowMap'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { holdRestPose } from './restPose'
 import { pointerRay, SurfacePicker, type SurfaceHit, type ViewerModel, type ViewerTool } from './viewerTool'
 import { buildRegionOverlay, disposeRegionOverlay, type RegionHighlight } from './regionOverlay'
 import { Info } from './components/Info'
 import { LightPicker } from './components/LightPicker'
-import { clipLabel, clipLoopsByName } from './help'
+import { clipLabel, clipLoopsByName, PLACING_STILL } from './help'
 import { makeBrushRing, placeBrushRing } from './paint/brushRing'
 import { keepOverlayColours, LIGHT_EVENT, lightEventApplies, PreviewLight, rememberedLight, rememberLight, ViewerLookContext, type LightId } from './previewLight'
 
@@ -90,7 +91,7 @@ type Props = {
   // Called once a model is drawn, with its meshes and picker (paint uses them). Not called when the model is cleared.
   onModelLoaded?: (model: ViewerModel) => void
   // The stiff region to draw over the model (WP-69 preview). Null to clear.
-  highlight?: RegionHighlight | null
+  highlight?: RegionHighlight[] | null
   // Where the camera looks (the model's own space, with a radius to fit). Set when a tool needs a part of the model in view (the
   // Shape tab's arm). Null leaves the camera as the model framed it.
   focus?: { point: [number, number, number]; radius: number } | null
@@ -599,6 +600,8 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   const overlayRef = useRef<THREE.Group | null>(null)
   const clipsRef = useRef<THREE.AnimationClip[]>([])
   const actionRef = useRef<THREE.AnimationAction | null>(null)
+  // Set while a tool holds a skinned model in its rest pose: no clip is advanced or applied until it lets go.
+  const heldRef = useRef<{ model: THREE.Object3D; release: () => void } | null>(null)
   // With Reduce Motion nothing moves until the person asks: no turntable, clips paused on their first frame.
   const reduceMotion = useReducedMotion()
   const reduceRef = useRef(reduceMotion)
@@ -626,20 +629,20 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   toolExitRef.current = onToolExit
   const pickerRef = useRef<SurfacePicker | null>(null)
   const brushRingRef = useRef<THREE.Mesh | null>(null)
-  const regionRef = useRef<THREE.Object3D | null>(null)
+  const regionRef = useRef<THREE.Object3D[]>([])
   const onModelLoadedRef = useRef(onModelLoaded)
   onModelLoadedRef.current = onModelLoaded
-  // The stiff region preview (regionOverlay.ts): drawn over the model it was grown on, removed when cleared.
+  // The highlight over the model (regionOverlay.ts): one overlay per mesh it was grown on, removed when cleared.
   useEffect(() => {
-    if (regionRef.current) {
-      disposeRegionOverlay(regionRef.current)
-      regionRef.current = null
+    for (const o of regionRef.current) disposeRegionOverlay(o)
+    regionRef.current = []
+    for (const h of highlight ?? []) {
+      if (!h.mesh.parent) continue
+      const o = buildRegionOverlay(h.mesh, h.triangles)
+      if (!o) continue
+      h.mesh.parent.add(o)
+      regionRef.current.push(o)
     }
-    if (!highlight || !highlight.mesh.parent) return
-    const o = buildRegionOverlay(highlight.mesh, highlight.triangles)
-    if (!o) return
-    highlight.mesh.parent.add(o)
-    regionRef.current = o
   }, [highlight])
   // The camera focus (the Shape tab's arm): applied now, and again whenever a model is framed (focusRef).
   const focusRef = useRef(focus)
@@ -790,7 +793,16 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
       raf = requestAnimationFrame(tick)
       const dt = handles.clock.getDelta()
       if (turntableRef.current) modelRoot.rotation.y += dt * 0.6
-      handles.mixer?.update(dt)
+      const wanted = toolRef.current?.still ? modelRef.current : null
+      if (heldRef.current && heldRef.current.model !== wanted) {
+        heldRef.current.release()
+        heldRef.current = null
+      }
+      if (wanted && !heldRef.current) {
+        const release = holdRestPose(wanted)
+        if (release) heldRef.current = { model: wanted, release }
+      }
+      if (!heldRef.current) handles.mixer?.update(dt)
       // Keep the corrected skeleton helper following the model (turntable, framing).
       const sg = skelGroupRef.current
       const corr = skelCorrRef.current
@@ -1430,7 +1442,7 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
     // Picking a clip plays it, unless Reduce Motion keeps it still until Play is pressed.
     const still = reduceMotion && !playing
     action.paused = still
-    if (still) h.mixer.update(0)
+    if (still && !heldRef.current) h.mixer.update(0)
     actionRef.current = action
     setClip(name)
     setPlaying(!still)
@@ -1447,6 +1459,7 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   }
 
   const orderedClips = orderClips(clips, clipInfo)
+  const standsStill = !!tool?.still && hasSkeleton
   const hitCount = hitShapesOf(hitboxes).length
   const hasMoveShape = !!movementShapeOf(hitboxes)
 
@@ -1525,13 +1538,13 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
             {orderedClips.length <= 10 ? (
               <span className="move-chips" role="group" aria-label="Moves">
                 {orderedClips.map((c) => (
-                  <button key={c} type="button" className="chip-btn" aria-pressed={clip === c} onClick={() => changeClip(c)} title={loops(c) ? 'Loops' : 'Plays once'}>
+                  <button key={c} type="button" className="chip-btn" disabled={standsStill} aria-pressed={clip === c} onClick={() => changeClip(c)} title={loops(c) ? 'Loops' : 'Plays once'}>
                     {clipInfo?.find((i) => i.name === c)?.label || clipLabel(c)}
                   </button>
                 ))}
               </span>
             ) : (
-            <select value={clip} onChange={(e) => changeClip(e.target.value)} aria-label="Animation clip">
+            <select value={clip} disabled={standsStill} onChange={(e) => changeClip(e.target.value)} aria-label="Animation clip">
                 {orderedClips.map((c) => (
                   <option key={c} value={c}>
                     {/* The plain name the moves list uses, when the clip file gives one (added moves). */}
@@ -1540,9 +1553,10 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
                 ))}
               </select>
             )}
-            <button type="button" onClick={togglePlay} aria-pressed={playing} className={!playing && reduceMotion ? 'viewer-play' : undefined} title={!playing && reduceMotion ? 'Paused because your system asks for less motion; press to play' : undefined}>
+            <button type="button" onClick={togglePlay} disabled={standsStill} aria-pressed={playing} className={!playing && reduceMotion ? 'viewer-play' : undefined} title={!playing && reduceMotion ? 'Paused because your system asks for less motion; press to play' : undefined}>
               {playing ? 'Pause' : 'Play'}
             </button>
+            {standsStill && <span className="muted small" role="status">{PLACING_STILL}</span>}
           </>
         )}
         </div>

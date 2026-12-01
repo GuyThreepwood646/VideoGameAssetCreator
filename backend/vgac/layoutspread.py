@@ -24,6 +24,8 @@ from . import imaging
 
 OVERLAP_KEEP = 0.85  # the share of an island's texels that must have been its own before the move
 STEP = 2  # islands move in steps of this many texels of the layout size
+WINDOW = 32  # cells around an island the spot search looks in first
+FFT_NOISE = 8.0  # bounds the rounding error of an overlap count; a larger value sends more searches to the whole sheet
 
 
 def _grow(mask: np.ndarray, r: int) -> np.ndarray:
@@ -39,22 +41,81 @@ def _grow(mask: np.ndarray, r: int) -> np.ndarray:
     return out
 
 
+def _texels(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict[int, tuple[np.ndarray, np.ndarray]]]:
+    """(island labels, texels of each, label -> its rows and columns in reading order), from one sort of the sheet."""
+    ys, xs = np.nonzero(labels > 0)
+    lab = labels[ys, xs]
+    order = np.argsort(lab, kind="stable")
+    ids, start, counts = np.unique(lab[order], return_index=True, return_counts=True)
+    ys, xs = ys[order].astype(np.int32), xs[order].astype(np.int32)
+    return ids, counts, {int(i): (ys[s:s + n], xs[s:s + n]) for i, s, n in zip(ids, start, counts)}
+
+
+def _smooth(n: int) -> int:
+    """The smallest length from n up with no prime factor above 5, which the transform handles fast and with little rounding."""
+    while True:
+        m = n
+        for p in (2, 3, 5):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 1
+
+
+def _overlap(occ: np.ndarray, md: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """How many taken cells the island would cover at each place of the sheet (or of a part of it)."""
+    pad = np.zeros(shape, np.float32)
+    pad[:md.shape[0], :md.shape[1]] = md
+    return np.fft.irfft2(np.fft.rfft2(occ.astype(np.float32), s=shape) * np.conj(np.fft.rfft2(pad)), s=shape)
+
+
+def _nearest_spot(occ: np.ndarray, taken: int, md: np.ndarray, oy: int, ox: int) -> tuple[int, int] | None:
+    """The free place nearest to (oy, ox), the first in reading order of equally near ones, or None. The neighbourhood is
+    searched first and its answer taken only when no nearer place can lie outside it; otherwise the whole sheet decides.
+    Counts come from a float32 transform, so the neighbourhood is used only while rounding cannot turn either answer.
+    taken: at least the number of taken cells of occ."""
+    c = occ.shape[0]
+    h, w = md.shape
+    if FFT_NOISE * np.finfo(np.float32).eps * math.sqrt(float(taken) * float(md.sum())) < 0.5:
+        for r in (WINDOW, 4 * WINDOW):
+            y0, x0, y1, x1 = max(oy - r, 0), max(ox - r, 0), min(oy + r, c - h), min(ox + r, c - w)
+            if y1 < y0 or x1 < x0:
+                continue
+            shape = (_smooth(y1 + h - y0), _smooth(x1 + w - x0))
+            if 4 * shape[0] * shape[1] > c * c:  # bounds what an unsuccessful look adds to the search of the whole sheet
+                break
+            ov = _overlap(occ[y0:y1 + h, x0:x1 + w], md, shape)[:y1 - y0 + 1, :x1 - x0 + 1]
+            cy, cx = np.nonzero(ov < 0.5)
+            if len(cy):
+                d = (cy + y0 - oy) ** 2 + (cx + x0 - ox) ** 2
+                k = int(np.argmin(d))
+                if d[k] <= r * r:
+                    return int(cy[k] + y0), int(cx[k] + x0)
+    ok = _overlap(occ, md, (c, c)) < 0.5
+    ok[c - h + 1:, :] = False
+    ok[:, c - w + 1:] = False
+    if not ok.any():
+        return None
+    cy, cx = np.nonzero(ok)
+    k = int(np.argmin((cy - oy) ** 2 + (cx - ox) ** 2))
+    return int(cy[k]), int(cx[k])
+
+
 def plan(labels: np.ndarray, need: int) -> tuple[dict[int, tuple[int, int]] | None, str | None]:
     """Island label -> (rows, columns) to move it by, in texels (multiples of STEP), so that every pair of islands is at
     least `need` texels apart; or (None, reason). Largest islands first, each at the allowed spot nearest to where it is."""
     c = labels.shape[0] // STEP
     r = int(math.ceil(need / (2.0 * STEP)))  # each island grown by r cells on every side: apart by at least 2 r cells
-    ids, counts = np.unique(labels[labels > 0], return_counts=True)
+    ids, counts, texels = _texels(labels)
     occ = np.zeros((c, c), bool)
+    taken = 0
     shifts: dict[int, tuple[int, int]] = {}
     for i in ids[np.argsort(-counts)]:
-        ys, xs = np.nonzero(labels == i)
-        y0, y1, x0, x1 = ys.min() // STEP, ys.max() // STEP + 1, xs.min() // STEP, xs.max() // STEP + 1
-        hh, ww = y1 - y0, x1 - x0
-        sub = np.zeros((hh * STEP, ww * STEP), bool)
-        part = labels[y0 * STEP:y1 * STEP, x0 * STEP:x1 * STEP] == i
-        sub[:part.shape[0], :part.shape[1]] = part
-        m = sub.reshape(hh, STEP, ww, STEP).any(axis=(1, 3))
+        ys, xs = texels[int(i)]
+        y0, y1, x0, x1 = int(ys[0]) // STEP, int(ys[-1]) // STEP + 1, int(xs.min()) // STEP, int(xs.max()) // STEP + 1
+        m = np.zeros((y1 - y0, x1 - x0), bool)
+        m[ys // STEP - y0, xs // STEP - x0] = True
         md = _grow(np.pad(m, r), r)
         h, w = md.shape
         oy, ox = y0 - r, x0 - r
@@ -63,37 +124,47 @@ def plan(labels: np.ndarray, need: int) -> tuple[dict[int, tuple[int, int]] | No
         if 0 <= oy and 0 <= ox and oy + h <= c and ox + w <= c and not (occ[oy:oy + h, ox:ox + w] & md).any():
             py, px = oy, ox
         else:
-            pad = np.zeros((c, c), np.float32)
-            pad[:h, :w] = md
-            ov = np.fft.irfft2(np.fft.rfft2(occ.astype(np.float32)) * np.conj(np.fft.rfft2(pad)), s=(c, c))
-            ok = ov < 0.5
-            ok[c - h + 1:, :] = False
-            ok[:, c - w + 1:] = False
-            if not ok.any():
+            spot = _nearest_spot(occ, taken, md, oy, ox)
+            if spot is None:
                 return None, "no room to separate the islands without scaling them"
-            cy, cx = np.nonzero(ok)
-            k = int(np.argmin((cy - oy) ** 2 + (cx - ox) ** 2))
-            py, px = int(cy[k]), int(cx[k])
+            py, px = spot
         occ[py:py + h, px:px + w] |= md
+        taken += int(md.sum())
         shifts[int(i)] = ((py - oy) * STEP, (px - ox) * STEP)
     return shifts, None
 
 
-def _moved(arr: np.ndarray, labels: np.ndarray, shifts: dict[int, tuple[int, int]], new_mask: np.ndarray, scale: float) -> np.ndarray | None:
-    """arr with the texels of each island copied to its shifted place, then the gutter filled from the edge texels
-    (new_mask: the texels the moved islands cover). labels, new_mask and arr share one size, `scale` times the layout size
-    (the shifts are in layout texels). None when a shift is not a whole number of texels at that size."""
-    out = np.zeros_like(arr)
-    new_mask = new_mask.copy()
-    for i, (dy, dx) in shifts.items():
-        sy, sx = dy * scale, dx * scale
-        if sy != int(sy) or sx != int(sx):
-            return None
-        ys, xs = np.nonzero(labels == i)
-        out[ys + int(sy), xs + int(sx)] = arr[ys, xs]
-        new_mask[ys + int(sy), xs + int(sx)] = True  # a copied texel is never overwritten by the fill
-    grown = imaging.dilate(out, new_mask, imaging.dilation_px(arr.shape[0]))
-    return imaging.fill_empty(grown, imaging.dilate(new_mask.astype(np.uint8), new_mask, imaging.dilation_px(arr.shape[0])) > 0)
+class _Move:
+    """How every map of one size is read when the islands move: `take`, the texel each texel is copied from (-1: none),
+    and `cover`, the texels an island or its filled edge reaches. labels and new_mask (the texels the moved islands cover)
+    are `scale` times the layout size (the shifts are in layout texels). `fits` is False when a shift is not a whole
+    number of texels at this size."""
+
+    def __init__(self, labels: np.ndarray, shifts: dict[int, tuple[int, int]], new_mask: np.ndarray, scale: float):
+        self.fits = all(dy * scale == int(dy * scale) and dx * scale == int(dx * scale) for dy, dx in shifts.values())
+        if not self.fits:
+            return
+        size = labels.shape[0]
+        _, _, texels = _texels(labels)
+        owner = np.full(labels.shape, -1, np.int32)
+        covered = new_mask.copy()
+        for i, (dy, dx) in shifts.items():
+            if i not in texels:
+                continue
+            ys, xs = texels[i]
+            ty, tx = ys + int(dy * scale), xs + int(dx * scale)
+            owner[ty, tx] = ys * size + xs
+            covered[ty, tx] = True  # a copied texel is never overwritten by the fill
+        place = np.arange(size * size, dtype=np.int32).reshape(size, size)
+        source = imaging.dilate(place, covered, imaging.dilation_px(size))  # a filled texel holds the place it copies
+        self.cover = covered | (source != place)
+        self.take = owner.ravel()[source]
+
+    def apply(self, arr: np.ndarray) -> np.ndarray:
+        """arr with the texels of each island copied to its shifted place, then the gutter filled from the edge texels."""
+        out = arr.reshape((self.take.size,) + arr.shape[2:])[self.take]
+        out[self.take < 0] = 0
+        return imaging.fill_empty(out, self.cover)
 
 
 def _png(arr: np.ndarray, mode: str) -> bytes:
@@ -123,14 +194,16 @@ def spread(glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, need: int)
     moved_uv = dict(uv)
     moved_uv["uv"] = uv["uv"].copy()
     vert_shift = np.zeros((len(uv["uv"]), 2))
+    move_of = np.zeros((int(island.max()) + 2, 2))
     for i, (dy, dx) in shifts.items():
-        sel = np.unique(faces[island == i - 1])  # labels are island + 1
-        vert_shift[sel] = (dx / tex, dy / tex)  # the file's V runs down the image, like the texel rows
+        move_of[i] = (dx / tex, dy / tex)  # the file's V runs down the image, like the texel rows
+    vert_shift[faces] = move_of[island + 1][:, None]  # labels are island + 1
     moved_uv["uv"] = uv["uv"] + vert_shift * np.array([1.0, -1.0])  # trimesh flips V on load
     new_labels = imaging.rasterise_uv(moved_uv, tex)["labels"]
     # An island touching a neighbour lost its border texels to it in the first layout; once apart it has them back. An island
     # that lost much more than a border (islands lying on top of each other, as after a mirror) cannot be moved unchanged.
-    if any(int((labels == i).sum()) < OVERLAP_KEEP * int((new_labels == i).sum()) for i in shifts):
+    had, has = (np.bincount(a.ravel(), minlength=len(move_of)) for a in (labels, new_labels))
+    if any(int(had[i]) < OVERLAP_KEEP * int(has[i]) for i in shifts):
         result["reason"] = "the islands overlap in the texture, so they cannot be moved apart unchanged"
         return result
     result["gutter_after"] = imaging.gutter_px(new_labels, pad // 2 + 2)
@@ -138,8 +211,14 @@ def spread(glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, need: int)
         result["reason"] = "the islands could not be placed far enough apart"
         return result
 
-    def labels_at(layout: dict[str, np.ndarray], size: int, base: np.ndarray) -> np.ndarray:
-        return base if size == tex else imaging.rasterise_uv(layout, size)["labels"]
+    moves: dict[int, _Move] = {}
+
+    def moved(arr: np.ndarray) -> np.ndarray | None:
+        size = arr.shape[0]
+        if size not in moves:
+            a, b = (labels, new_labels) if size == tex else (imaging.rasterise_uv(x, size)["labels"] for x in (uv, moved_uv))
+            moves[size] = _Move(a, shifts, b > 0, size / tex)
+        return moves[size].apply(arr) if moves[size].fits else None
 
     new_maps: dict[str, Path] = {}
     written: dict[Path, bytes] = {}
@@ -147,8 +226,7 @@ def spread(glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, need: int)
         with Image.open(p) as im:
             mode = im.mode
             arr = np.array(im)
-        size = arr.shape[0]
-        out = _moved(arr, labels_at(uv, size, labels), shifts, labels_at(moved_uv, size, new_labels) > 0, size / tex)
+        out = moved(arr)
         if out is None:
             result["reason"] = f"the {key} map has a size the move does not fit"
             return result
@@ -182,8 +260,7 @@ def spread(glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, need: int)
         with Image.open(io.BytesIO(bytes(bin_data[start:start + v["byteLength"]]))) as pim:
             mode = pim.mode
             arr = np.array(pim)
-        size = arr.shape[0]
-        out = _moved(arr, labels_at(uv, size, labels), shifts, labels_at(moved_uv, size, new_labels) > 0, size / tex)
+        out = moved(arr)
         if out is None:
             result["reason"] = "an image in the model has a size the move does not fit"
             return result

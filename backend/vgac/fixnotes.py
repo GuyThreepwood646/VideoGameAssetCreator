@@ -68,7 +68,7 @@ NOTES: dict[str, tuple[str, str]] = {
     "pose_guard": ("by_hand", "The redraw is already kept or was not saved here, so there is nothing more to press. Your own picture is the one in use."),
     "hand_guard": ("by_hand", "The hand redraw was not used, so the 3D model was built from your own picture. Build the 3D model again for another try at it, or accept it."),
     "redraw_guard": ("by_hand", "Look at the redraw next to the version before it. If something was added or taken off, go back to that version, or redraw again from it."),
-    "body_marks": ("by_hand", "Under Mark the body below the views, drag each mark it names to the right place, or press These look right."),
+    "body_marks": ("by_hand", "Under Mark the body below the views, drag each mark it names to the right place, remove it if you cannot see that joint, or press These look right."),
     "compose_match": ("by_hand", "Use Combine them again in the first step, or choose the picture you prefer and carry on."),
     # step 3 (3D model)
     "silhouette_iou": ("by_hand", "Building the model again repeats this. Try another 3D builder under Fine tune in the Build the 3D model step, "

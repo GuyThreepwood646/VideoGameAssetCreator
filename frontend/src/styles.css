@@ -4672,6 +4672,8 @@ button.preset-card:hover:not(:disabled) {
 .body-mark.mark-unsure, .body-mark.mark-guessed { fill: var(--warn); stroke: #fff; stroke-dasharray: 3 2; }
 .body-mark.mark-stale { fill: var(--bad); stroke: #fff; stroke-dasharray: 3 2; }
 .body-mark.mark-yours { stroke: #fff; }
+.body-mark.mark-picked { stroke: #fff; stroke-dasharray: none; filter: drop-shadow(0 0 2px #000) drop-shadow(0 0 4px #fff); }
+.body-marks-words { margin: 4px 0 6px; }
 .body-marks-key { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .key-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid #10141a; margin-left: 6px; }
 .key-dot.mark-left { background: var(--accent); }
@@ -4679,7 +4681,7 @@ button.preset-card:hover:not(:disabled) {
 .key-dot.mark-guessed { background: var(--warn); }
 .key-dot.mark-yours { background: #e8e8e8; border-color: #fff; box-shadow: 0 0 0 1px #10141a; }
 .body-marks-notes { margin: 8px 0 0 18px; padding: 0; }
-.body-marks-actions { margin-top: 10px; display: flex; gap: 10px; }
+.body-marks-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
 .body-marks-error { color: var(--bad); }
 /* Mark the body, enlarged in the picture viewer: the stage fills the viewer (Fit) or takes the picture's own pixels
    (Actual size, the viewer scrolls); the svg and the picture share the box, both contained, so they stay aligned. */
@@ -4693,11 +4695,17 @@ button.preset-card:hover:not(:disabled) {
 .your-library li { overflow-wrap: anywhere; }
 .your-library .row-between { flex-wrap: wrap; gap: var(--s2); }
 .your-library-actions { display: inline-flex; gap: var(--s2); margin-left: var(--s2); }
-/* Mark the body: the marks the app could not see on a picture, each with a button to place it */
-.body-marks-unseen { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
-.body-marks-unseen > div { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.body-marks-unseen .chip { cursor: pointer; }
-.picture-viewer-foot .body-marks-unseen { flex-basis: 100%; }
+/* Mark the body, under a picture: the selected mark, the removed marks, and the marks the app could not see */
+.body-marks-tools { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.body-marks-tools > div, .body-marks-tools details[open] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.body-marks-tools details { flex-basis: 100%; }
+.body-marks-tools summary { flex-basis: 100%; cursor: pointer; }
+.body-marks-tools .chip { cursor: pointer; }
+.body-marks-picked > span { flex: 1 1 100%; }
+.picture-viewer-foot .body-marks-tools { flex-basis: 100%; max-height: 30vh; overflow-y: auto; }
+@media (pointer: coarse) {
+  .body-marks .body-marks-tools button, .body-marks .body-marks-tools summary, .body-marks .body-marks-actions button, .body-marks .viewer-toolbar button, .picture-viewer-foot .body-marks-tools button { min-height: 44px; }
+}
 .picture-viewer-foot .row-between { flex-wrap: wrap; gap: 6px; }
 
 /* Narrow windows: the app has no minimum width. Wide layouts above are unchanged; these rules only apply when the window is small. */

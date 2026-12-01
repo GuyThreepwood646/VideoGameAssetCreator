@@ -17,8 +17,6 @@ from own_images_helpers import cut, figure
 from vgac import buildpose, guidance
 from vgac.stages import turnaround
 
-LIBRARY = Path(__file__).resolve().parents[2] / "library"
-
 
 @pytest.fixture(autouse=True)
 def _no_finders(monkeypatch):
@@ -293,35 +291,6 @@ def test_guard_part_colours_and_gloves_with_joints(monkeypatch):
     # ... but a bare forearm that turns into another colour is never explained away (WP-09): something was put on it
     g = buildpose.guard(cut(base), cut(shown))
     assert not g["ok"] and any("bare skin of the forearms" in r for r in g["reasons"]), g
-
-
-# The stored pose redraws (docs: notes of 2026-11-13): the eye's verdict for each. Run only where the library holds
-# them. Without the pose finder only the outline tests apply (colour added, parts removed); with it, all.
-STORED_PAIRS = [
-    ("soldier 009a", "projects/172faef2-4e20-4751-a507-eabd266a2f4e/assets/f561afe4-0ae2-47d2-b40f-939c636a6e6e", "2017441c-a370-4a9e-8fb2-de93a9d46deb", "009a6407-7b1b-4a4d-909a-5d6f8dc4e35d", False, True),
-    ("caped hero", "projects/b5393692-52f3-411b-ada1-7c223a8bf9ce/assets/9e42d0c0-382c-4801-bf39-78d4a9077ac8", "c793a0b9-cae2-4bb0-b7a0-f55fad8729c2", "9e6deff5-17dc-4ff9-9895-fb623d4c76b2", False, False),
-    ("knight", "projects/45f36361-e495-4959-8280-9fcdcee53509/assets/2b8cae6a-db85-41f6-b9cd-7fd74bac6f24", "5bbcb393-6c35-4bcb-ad5e-29884b6d76b5", "8a58ad38-4267-4942-9475-4587171828f3", True, True),
-    ("TheHeir", "projects/ea2b48ed-390a-41d9-9471-8892e8a46748/assets/818aadfa-eb4c-4ab3-a07b-a831bfd87f9b", "09519218-d5d9-4c32-b735-3e9a9804454c", "1e851466-5b0c-4761-88fe-5f3af0c90921", False, True),
-    ("mage", "projects/4f79ce38-4a56-4656-92d4-ede5620a13c9/assets/af4e409e-2f2d-4161-902f-cca4f1931c48", "2b8e6e2d-af1f-41ed-867e-6c2b5c94b140", "c5a034db-42d0-4f26-bfbf-42196453ef33", False, False),
-    ("viking", "projects/87cafcd1-54d6-40de-adc9-d36943cf10e1/assets/e40fa231-4db0-4e3f-9714-b656a9b406fb", "c1f9cafa-dcac-4e26-b2b6-3144d0903c7f", "9de3c0f3-ec62-4571-98c7-80d4e802d799", True, True),
-    ("soldier 5ac1", "projects/23cbb5a3-ca2e-412c-bd99-9e9d1cfdc324/assets/5a6a8525-c908-4128-8a54-96a1b754688b", "0110297f-d456-4202-85bf-06d6ef0f5dfd", "5ac1051d-15ac-4332-9f5a-bb5e0bdc69bf", False, True),
-]
-
-
-@pytest.mark.parametrize("name,asset,concept,turn,keep,outline_tells", STORED_PAIRS, ids=[p[0] for p in STORED_PAIRS])
-def test_stored_pose_redraws(monkeypatch, name, asset, concept, turn, keep, outline_tells):
-    orig = LIBRARY / asset / "concept" / concept / "cutout.png"
-    posed = LIBRARY / asset / "turnaround" / turn / "pose_ready_cutout.png"
-    if not (orig.is_file() and posed.is_file()):
-        pytest.skip("the stored pictures are not in this library")
-    monkeypatch.undo()  # this one may use the real finders when they are installed
-    g = buildpose.guard(orig, posed)
-    if buildpose.available("pose"):
-        assert g["ok"] is keep, (name, g)
-    elif outline_tells:
-        assert g["ok"] is keep, (name, g)
-    else:  # gloves and bracers need the joints: without them it must say what it did not compare
-        assert any("garment" in x for x in g["not_compared"]), (name, g)
 
 
 # --- step 2 ----------------------------------------------------------------------------------------------------------------

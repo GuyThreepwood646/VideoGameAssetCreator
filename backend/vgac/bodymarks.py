@@ -13,6 +13,10 @@ One document per step 2 version, `marks.json` in the version's folder (file key 
                figure [top, bottom], legs_split, marks {joint: {x, y, score, how}}, hands {left|right: {found, score}}}
   rule         `judge` of the automatic marks: state "sure" | "check", per view and joint {sure, guessed, why [codes]}, tests
   edited       {view: {joint: {x, y, at, stale}}}: the person's moves, kept apart; never written over by the automatic layer
+  removed      {view: {joint: version id}}: marks the person took off, and the version they did it on; apart from the app's
+               layer, so `judge` still reads that whole. A removed mark has no place until it is placed again or put back.
+               Kept through redraws of its picture (`carry`) and a redo for the same step 1 picture (`keep_removed`).
+               Absent in older documents.
   accepted     {at} when the person said the marks look right, else None
   computed_at  when the automatic layer was found; redrawn {view: version id} for views found again after a redraw
 Pixel positions are in the cut-out picture's own pixels (x right, y down). Joint names are always the person's own
@@ -28,6 +32,7 @@ a version's `body_marks_stop` param overrides it. For the rig and painter: `lift
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -391,23 +396,41 @@ VIEW_WORDS = {"front": "front picture", "left": "left side picture", "right": "r
 
 def to_check(doc: dict[str, Any]) -> list[dict[str, Any]]:
     """What the person is asked to look at: [{view, joint, name, why, words}] for the front picture's unsure required marks
-    (a moved mark counts as checked), then the failed tests (joint None). A side picture's unsure marks are shown as unsure
-    but not asked about: the offline proof's rule judges the set by the front picture and the tests."""
+    (a moved or removed mark is not asked about), then the failed tests (joint None; none about a removed chin or a picture
+    with every mark removed). A side picture's unsure marks are shown as unsure but not asked about: the offline proof's
+    rule judges the set by the front picture and the tests."""
     rule = doc.get("rule") or {}
     edited = doc.get("edited") or {}
+    off = doc.get("removed") or {}
+    empty = cleared(doc)
     out = []
     for view in MARK_VIEWS:
         for joint, r in (rule.get("views", {}).get(view) or {}).items():
-            if view != "front" or r["sure"] or joint in edited.get(view, {}) or joint in TIPS or joint in OPTIONAL:
+            if (view != "front" or r["sure"] or joint in edited.get(view, {}) or joint in off.get(view, {})
+                    or joint in TIPS or joint in OPTIONAL):
                 continue
             words = " ".join(WHY[w] for w in r["why"][:1])
             out.append({"view": view, "joint": joint, "name": plain_joint(joint), "why": r["why"], "guessed": r["guessed"],
                         "words": words})
     for t, ok in (rule.get("tests") or {}).items():
-        if not ok:
-            out.append({"view": "front" if t.startswith("front") else t.split("_")[0], "joint": None, "name": None, "why": [t],
+        view = t.split("_")[0]
+        if not ok and view not in empty and not (t == "front_face" and "chin" in off.get("front", {})):
+            out.append({"view": view, "joint": None, "name": None, "why": [t],
                         "guessed": False, "words": TEST_WORDS.get(t, t)})
     return out
+
+
+def cleared(doc: dict[str, Any]) -> list[str]:
+    """The pictures the person left with no mark by removing them."""
+    off = doc.get("removed") or {}
+    return [v for v, per in effective(doc).items() if off.get(v) and all(m["x"] is None for m in per.values())]
+
+
+def removed_count(doc: dict[str, Any]) -> int:
+    """How many of the app's own marks the person has taken off (a mark the app never placed is not one)."""
+    off = doc.get("removed") or {}
+    return sum(m.get("x") is not None and joint in off.get(view, {})
+               for view, v in (doc.get("views") or {}).items() for joint, m in v.get("marks", {}).items() if joint not in EXTRA)
 
 
 def stale(doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -417,8 +440,8 @@ def stale(doc: dict[str, Any]) -> list[dict[str, Any]]:
 
 def state(doc: dict[str, Any]) -> str:
     """"sure": the app placed the marks and is confident; "check": please check these (unsure marks, failed tests, or
-    moved marks on a picture that was drawn again); "edited": the person moved marks or said they look right, and
-    nothing is left to check."""
+    moved marks on a picture that was drawn again); "edited": the person moved or removed marks or said they look
+    right, and nothing is left to check."""
     if stale(doc):
         return "check"
     asked = to_check(doc)
@@ -426,14 +449,32 @@ def state(doc: dict[str, Any]) -> str:
         return "edited"
     if asked:
         return "check"
-    return "edited" if doc.get("edited") else "sure"
+    return "edited" if doc.get("edited") or removed_count(doc) or cleared(doc) else "sure"
+
+
+def done_words(doc: dict[str, Any]) -> str:
+    """What the person did to the marks, for a set with nothing left to check; "" when the app's marks stand. A picture
+    with every mark removed is never said to be checked."""
+    empty = cleared(doc)
+    rest = [v for v in doc.get("views") or {} if v not in empty]
+    if empty and not rest:
+        return "You removed every mark on the body."
+    edited, off = doc.get("edited") or {}, doc.get("removed") or {}
+    did = [w for w, yes in (("moved", any(edited.get(v) for v in rest)), ("removed", any(off.get(v) for v in rest)),
+                            ("checked", bool(doc.get("accepted")))) if yes]
+    out = [f"You removed every mark from the {' and the '.join(VIEW_WORDS[v] for v in empty)}."] if empty else []
+    if did:
+        told = did[0] if len(did) == 1 else ", ".join(did[:-1]) + " and " + did[-1]
+        out.append(f"You {told} marks on the {'other pictures' if empty else 'body'}.")
+    return " ".join(out)
 
 
 def summary(doc: dict[str, Any]) -> dict[str, Any]:
     """metrics.body_marks: state, the marks to check, the moved marks that may be out of date, the pictures."""
     return {"state": state(doc), "to_check": [{k: c[k] for k in ("view", "joint", "words")} for c in to_check(doc)],
             "stale": stale(doc), "views": [v for v in MARK_VIEWS if v in (doc.get("views") or {})],
-            "edited": sum(len(js) for js in (doc.get("edited") or {}).values()), "accepted": bool(doc.get("accepted"))}
+            "edited": sum(len(js) for js in (doc.get("edited") or {}).values()), "removed": removed_count(doc),
+            "accepted": bool(doc.get("accepted"))}
 
 
 def stop_on(params: dict[str, Any] | None) -> bool:
@@ -454,7 +495,8 @@ def check(doc: dict[str, Any], stop: bool) -> dict[str, Any]:
         bits.insert(0, "the marks you moved on a picture that was drawn again")
     words = "; ".join(bits[:4]) + (f"; and {len(bits) - 4} more" if len(bits) > 4 else "")
     n = len(asked) + len(st_list)
-    return quality.check("body_marks", st != "check", n, 0, vars={"state": st, "count": n, "words": words, "stop": bool(stop)})
+    return quality.check("body_marks", st != "check", n, 0, vars={"state": st, "count": n, "words": words, "stop": bool(stop),
+                                                                  "done": done_words(doc) if st == "edited" else ""})
 
 
 # --- the document ----------------------------------------------------------------------------------------------------
@@ -506,15 +548,15 @@ def find_view(view: str, path: Path, finder: Callable[[Path, str], dict[str, Any
 def compute(files: dict[str, Path], finder: Callable[[Path, str], dict[str, Any]] | None = None) -> dict[str, Any]:
     """A new document from the cut-outs ({view: path} for the MARK_VIEWS a version has)."""
     views = {v: find_view(v, files[v], finder) for v in MARK_VIEWS if v in files}
-    return {"format": FORMAT, "views": views, "rule": judge(views, _masks(files)), "edited": {}, "accepted": None,
-            "computed_at": _now(), "redrawn": {}}
+    return {"format": FORMAT, "views": views, "rule": judge(views, _masks(files)), "edited": {}, "removed": {},
+            "accepted": None, "computed_at": _now(), "redrawn": {}}
 
 
 def carry(parent: dict[str, Any] | None, files: dict[str, Path], redrawn: list[str], version_id: str = "",
           finder: Callable[[Path, str], dict[str, Any]] | None = None) -> dict[str, Any]:
     """The document of a version made from `parent` with `redrawn` views drawn again: only those views' automatic marks
     are found again; the person's moves on every view are kept, and those on a redrawn view are marked stale (never
-    dropped). Without a usable parent, everything is found afresh."""
+    dropped); a removed mark stays off. Without a usable parent, everything is found afresh."""
     if not parent or parent.get("format") != FORMAT:
         return compute(files, finder)
     views = {}
@@ -531,8 +573,17 @@ def carry(parent: dict[str, Any] | None, files: dict[str, Path], redrawn: list[s
             e["stale"] = True
     touched = [v for v in redrawn if v in MARK_VIEWS]
     return {"format": FORMAT, "views": views, "rule": judge(views, _masks(files)), "edited": edited,
+            "removed": json.loads(json.dumps(parent.get("removed") or {})),
             "accepted": None if touched else parent.get("accepted"), "computed_at": _now(),
             "redrawn": {**(parent.get("redrawn") or {}), **{v: version_id for v in touched}}}
+
+
+def keep_removed(doc: dict[str, Any], before: dict[str, Any] | None) -> dict[str, Any]:
+    """The marks taken off `before` (the version a redo for the same step 1 picture replaces) stay off; its moves are not
+    taken, because a place does not hold on a new picture."""
+    if before:
+        doc["removed"] = {v: {j: str(by) for j, by in js.items()} for v, js in (before.get("removed") or {}).items()}
+    return doc
 
 
 class MarkError(ValueError):
@@ -555,6 +606,50 @@ def apply_moves(doc: dict[str, Any], moves: list[dict[str, Any]]) -> dict[str, A
         if not (math.isfinite(x) and math.isfinite(y)) or not (0 <= x <= w and 0 <= y <= h):
             raise MarkError(f"the {plain_joint(joint)} was moved off the picture")
         doc.setdefault("edited", {}).setdefault(view, {})[joint] = {"x": round(x, 1), "y": round(y, 1), "at": _now(), "stale": False}
+        _take(doc, "removed", view, joint)
+    return doc
+
+
+def _take(doc: dict[str, Any], layer: str, view: str, joint: str) -> None:
+    per = (doc.get(layer) or {}).get(view)
+    if per and per.pop(joint, None) is not None and not per:
+        doc[layer].pop(view)
+
+
+def remove(doc: dict[str, Any], view: str | None = None, joint: str | None = None, version_id: str = "") -> dict[str, Any]:
+    """Takes marks off: one, all on one picture, or all on every picture. A cleared picture lists every joint, so marks
+    found on it later (a hand seen on a redraw) stay off too."""
+    off = doc.setdefault("removed", {})
+    for v in [view] if view is not None else list(doc.get("views") or {}):
+        for j in JOINTS if joint is None else [joint]:
+            _take(doc, "edited", v, j)
+            off.setdefault(v, {}).setdefault(j, version_id)
+    return doc
+
+
+def revision(doc: dict[str, Any]) -> str:
+    """Changes with anything in the document: undo writes only over the document it was read from."""
+    return hashlib.sha1(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+
+
+def set_state(doc: dict[str, Any], moves: list[dict[str, Any]], removed: list[dict[str, Any]], accepted: bool) -> dict[str, Any]:
+    """Undo and redo: the person's moves, removals and "these look right" of this version's pictures as they were, whole.
+    Moves and removals held for a picture this version lacks are left alone."""
+    views = doc.get("views") or {}
+    new: dict[str, Any] = {"views": views, "edited": {}, "removed": {}}
+    apply_moves(new, moves)
+    for m in moves:
+        new["edited"][m["view"]][m["joint"]]["stale"] = bool(m.get("stale"))
+    for r in removed:
+        view, joint = r["view"], r["joint"]
+        if view not in views or joint not in JOINTS:
+            raise MarkError(f"there is no mark {joint!r} on a {view!r} picture of this version")
+        if joint in new["edited"].get(view, {}):
+            raise MarkError(f"the {plain_joint(joint)} cannot be both placed and removed")
+        new["removed"].setdefault(view, {})[joint] = r["by"]
+    for layer in ("edited", "removed"):
+        doc[layer] = {**{v: js for v, js in (doc.get(layer) or {}).items() if v not in views}, **new[layer]}
+    doc["accepted"] = (doc.get("accepted") or {"at": _now()}) if accepted else None
     return doc
 
 
@@ -567,31 +662,31 @@ def accept(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-def set_accepted(doc: dict[str, Any], on: bool) -> dict[str, Any]:
-    """Undo and redo of "These look right": the flag on or off, as it was (no moves change)."""
-    doc["accepted"] = {"at": _now()} if on else None
+def reset(doc: dict[str, Any], view: str | None = None, joint: str | None = None) -> dict[str, Any]:
+    """Back to the app's marks: the person's moves and removals dropped (one mark, one picture, or all), and any "these look
+    right". Dropping one mark the app did not see takes it off the picture again, ready to be placed."""
+    for layer in ("edited", "removed"):
+        if view is None:
+            doc[layer] = {}
+        elif joint is None:
+            (doc.get(layer) or {}).pop(view, None)
+        else:
+            _take(doc, layer, view, joint)
+    doc["accepted"] = None
     return doc
 
 
-def reset(doc: dict[str, Any], view: str | None = None, joint: str | None = None) -> dict[str, Any]:
-    """Back to the app's marks: the person's moves dropped (one mark, one picture, or all), and any "these look right".
-    Dropping one mark the app did not see takes it off the picture again, ready to be placed."""
-    edited = doc.get("edited") or {}
-    if view is None:
-        doc["edited"] = {}
-    elif joint is None:
-        edited.pop(view, None)
-    else:
-        (edited.get(view) or {}).pop(joint, None)
-        if view in edited and not edited[view]:
-            edited.pop(view)
+def unremove(doc: dict[str, Any], view: str) -> dict[str, Any]:
+    """The marks removed from one picture come back; moves stay. Nobody has looked at them again, so any "these look right"
+    is dropped."""
+    (doc.get("removed") or {}).pop(view, None)
     doc["accepted"] = None
     return doc
 
 
 def effective(doc: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
-    """The marks to use: {view: {joint: {x, y, source ("app" | "you"), sure, guessed, stale}}}, the person's moves over the
-    app's. Test-only points are left out."""
+    """The marks to use: {view: {joint: {x, y, source ("app" | "you"), sure, guessed, stale, seen, removed}}}, the
+    person's moves over the app's. A removed mark has no place and is not sure. Test-only points are left out."""
     rule = (doc.get("rule") or {}).get("views", {})
     out: dict[str, dict[str, dict[str, Any]]] = {}
     for view, v in (doc.get("views") or {}).items():
@@ -601,22 +696,27 @@ def effective(doc: dict[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
                 continue
             r = (rule.get(view) or {}).get(joint)
             per[joint] = {"x": m["x"], "y": m["y"], "source": "app", "sure": None if r is None else r["sure"],
-                          "guessed": bool(r and r["guessed"]), "stale": False, "seen": m.get("x") is not None}
+                          "guessed": bool(r and r["guessed"]), "stale": False, "seen": m.get("x") is not None,
+                          "removed": False}
         for joint, e in ((doc.get("edited") or {}).get(view) or {}).items():
             per[joint] = {"x": e["x"], "y": e["y"], "source": "you", "sure": True, "guessed": False, "stale": bool(e.get("stale")),
-                          "seen": True}
+                          "seen": True, "removed": False}
+        for joint in (doc.get("removed") or {}).get(view) or {}:
+            if joint in per:
+                per[joint].update(x=None, y=None, sure=False, guessed=False, seen=False, removed=True)
         out[view] = per
     return out
 
 
 def placeholders(doc: dict[str, Any]) -> dict[str, dict[str, dict[str, float]]]:
-    """Where to put a mark the app did not see when the person asks to place it: where that joint usually is on a standing
+    """Where to put a mark the app has no place for when the person asks to place it: where that joint usually is on a standing
     figure in this picture (`template`, mirrored on the back), for them to drag the rest of the way."""
     eff = effective(doc)
     out: dict[str, dict[str, dict[str, float]]] = {}
     for view, v in (doc.get("views") or {}).items():
         t = template(view, v["size"], v["figure"])
-        missing = {j: {"x": t[j]["x"], "y": t[j]["y"]} for j, m in (eff.get(view) or {}).items() if not m["seen"] and j in t}
+        missing = {j: {"x": t[j]["x"], "y": t[j]["y"]} for j, m in (eff.get(view) or {}).items()
+                   if not m["seen"] and j in t and v["marks"].get(j, {}).get("x") is None}
         if missing:
             out[view] = missing
     return out
@@ -694,7 +794,7 @@ def lift(doc: dict[str, Any], to_camera: Callable[[str, float, float], tuple[Any
     for view, marks in eff.items():
         near = {"left": "_L", "right": "_R"}.get(view)
         for joint, m in marks.items():
-            if not m["sure"] or m["stale"]:
+            if not m["sure"] or m["stale"] or m["x"] is None:
                 continue
             if near and joint[-2:] in ("_L", "_R") and not joint.endswith(near):
                 continue

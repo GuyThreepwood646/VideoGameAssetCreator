@@ -73,10 +73,18 @@ def engine_extra_paths() -> list[Path]:
     return out
 
 
+_extra_kept: dict[str, tuple[str, dict[str, list[Path]]]] = {}  # file -> (its text, what it says)
+
+
 def extra_folders(yaml_file: Path) -> dict[str, list[Path]]:
-    """For one extra-model-paths file: model type (checkpoints, vae, ...) -> the folders ComfyUI reads for it."""
+    """For one extra-model-paths file: model type (checkpoints, vae, ...) -> the folders ComfyUI reads for it. It is
+    parsed again only when its text is another (a long one takes tens of milliseconds): read what you get, never change it."""
     try:
-        data = yaml.safe_load(yaml_file.read_text(encoding="utf-8")) or {}
+        text = yaml_file.read_text(encoding="utf-8")
+        kept = _extra_kept.get(str(yaml_file))
+        if kept is not None and kept[0] == text:
+            return kept[1]
+        data = yaml.safe_load(text) or {}
     except (OSError, yaml.YAMLError):
         return {}
     out: dict[str, list[Path]] = {}
@@ -91,6 +99,7 @@ def extra_folders(yaml_file: Path) -> dict[str, list[Path]]:
                 if line.strip():
                     out.setdefault(typ, []).append(base / line.strip().rstrip("/\\"))
         out.setdefault("", []).append(base)
+    _extra_kept[str(yaml_file)] = (text, out)
     return out
 
 
@@ -248,14 +257,14 @@ def _load_verified() -> None:
     f = verified_file()
     if _loaded_from[0] == f:
         return
-    _loaded_from[0] = f
     try:
         d = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
+    except (OSError, ValueError, RecursionError):
+        d = {}
     for k, v in (d.items() if isinstance(d, dict) else []):
         if isinstance(v, dict) and k not in VERIFIED and {"mtime", "size", "ok"} <= set(v):
             VERIFIED[k] = v
+    _loaded_from[0] = f  # last: another thread that asks meanwhile must not take a half-read list for the whole one
 
 
 def _save_verified() -> None:
@@ -356,10 +365,10 @@ def current_alias_table() -> dict[str, list[model_choices.Alt]]:
     return model_choices.alias_table(choice_usable)
 
 
-def row_info(file_name: str) -> dict[str, Any]:
+def row_info(file_name: str, roots: dict[str, Any] | None = None) -> dict[str, Any]:
     """What a model or LoRA row of the System page needs to show next to the panel's: the list entry the file belongs to (so the
     "Set model location" button works the same there) and which file is in use: the app's own, the publisher's file under another
-    name, or the person's own file. {} when the file is not in the list."""
+    name, or the person's own file. {} when the file is not in the list. `roots`: read_roots(), when asking about many files."""
     cat = downloader.catalogue()
     for section, kind in (("models", "model"), ("addons", "addon")):
         for key, d in (cat.get(section) or {}).items():
@@ -378,7 +387,7 @@ def row_info(file_name: str) -> dict[str, Any]:
                 try:  # no choice: an earlier copy may stand in for the publisher's file (the panel's answer, the same words)
                     root = downloader.models_root()
                     spec = all_specs_by_id(root).get(spec_id) if root else None
-                    got = item_state(spec, root, read_roots(root)) if spec else {}
+                    got = item_state(spec, root, roots if roots is not None else read_roots(root)) if spec else {}
                 except Exception:  # noqa: BLE001
                     got = {}
                 if got.get("renamed"):

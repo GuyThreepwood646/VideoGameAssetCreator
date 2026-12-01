@@ -184,13 +184,24 @@ def stage_instance(settings: Settings, stage: str, disabled: Any = ()) -> str | 
     return routed or preferred
 
 
+_models_kept: tuple[str, dict[str, dict[str, Any]]] | None = None  # (the text of models.yaml, what it says)
+
+
 def load_models() -> dict[str, dict[str, Any]]:
-    """models.yaml `models:` plus its `companions:` (the files a graph loads next to a model), by id."""
+    """models.yaml `models:` plus its `companions:` (the files a graph loads next to a model), by id. It is parsed again
+    only when its text is another, because one look at the models asks about 40 times: read what you get, never change it."""
+    global _models_kept
     try:
-        data = yaml.safe_load((DATA_DIR / "models.yaml").read_text(encoding="utf-8")) or {}
+        text = (DATA_DIR / "models.yaml").read_text(encoding="utf-8")
+        kept = _models_kept
+        if kept is not None and kept[0] == text:
+            return kept[1]
+        data = yaml.safe_load(text) or {}
     except (OSError, yaml.YAMLError):
         return {}
-    return {**(data.get("companions") or {}), **(data.get("models") or {})}
+    found = {**(data.get("companions") or {}), **(data.get("models") or {})}
+    _models_kept = (text, found)
+    return found
 
 
 def combo_choices(info: dict[str, Any] | None, input_name: str) -> list[Any] | None:
@@ -645,6 +656,26 @@ async def _node_info(client: Any, cls: str, cache: dict[str, Any]) -> Any:
     return cache[cls]
 
 
+def _attach_list_entries(out: list[dict[str, Any]], models: dict[str, dict[str, Any]], name: str) -> None:
+    """Each model row says which entry of the download list it is and which file is in use (the same as the models panel
+    shows), so the System page can offer "Set model location" on it. Reads files and folders: run it in a thread."""
+    from . import downloader, models_setup
+
+    rows = [it for it in out if it["id"].startswith(f"model.{name}.")]
+    if not rows:
+        return
+    try:
+        roots = models_setup.read_roots(downloader.models_root())  # once for all the rows
+    except Exception as e:  # noqa: BLE001
+        log.debug("model folders for %s: %s", name, e)
+        roots = None
+    for it in rows:
+        try:
+            it.update(models_setup.row_info(str(models.get(it["id"].split(".", 2)[2], {}).get("file") or ""), roots))
+        except Exception as e:  # noqa: BLE001  (a row without the button is better than no checks)
+            log.debug("row info for %s: %s", it["id"], e)
+
+
 async def check_instance(settings: Settings, name: str, client: Any, disabled: set[str], supervisor: Any = None,
                          can_start: bool | None = None,
                          probe: Callable[[str], Awaitable[dict[str, Any] | None]] = probe_url) -> list[dict[str, Any]]:
@@ -685,7 +716,7 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
     if not ok:
         from .firstrun import card_problem
 
-        cp = card_problem(settings, name, supervisor)
+        cp = await asyncio.to_thread(card_problem, settings, name, supervisor)  # it may wait for a port that does not answer
         if cp is not None:
             return [item(eng_id, "engines", eng_label, "fail", cp[0], cp[1], stages_here, tech,
                          f"instances.{name}.engine.comfy_dir")] + not_checked("the app has no ComfyUI to ask.")
@@ -730,6 +761,7 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
             out.append(item(f"nodes.{name}.{g['stage']}.{i}", "engines", label, "ok", "All parts are installed.", "",
                             [g["stage"]], ntech))
 
+    aliases: dict[str, Any] | None = None  # the files that may stand in for a missing one, read when the first is missing
     for mid, (cls, inp, stage, required) in model_checks:
         m = models[mid]
         expected = str(m["file"])
@@ -757,8 +789,10 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
             from . import zimage_fallback as zf
 
             try:
-                alts = models_setup.current_alias_table().get(expected.casefold(), [])
-            except Exception:  # noqa: BLE001
+                if aliases is None:
+                    aliases = await asyncio.to_thread(models_setup.current_alias_table)
+                alts = aliases.get(expected.casefold(), [])
+            except Exception:  # noqa: BLE001  (asked again for the next missing file)
                 alts = []
             earlier = next((c for a in alts if a[0] == cls and (c := zf.listed(choices, a[2]))), "")
             if not earlier and mid == "zturbo":  # the earlier all-in-one checkpoint (zimage_fallback)
@@ -785,7 +819,7 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
     if "concept" in stages_here:
         from .reference import look_addons
 
-        for a in look_addons("concept"):
+        for a in await asyncio.to_thread(look_addons, "concept"):  # the first look reads every style and category
             looks = " and ".join(a["looks"])
             atech = f"instance {name}: {a['file']} (LoraLoaderModelOnly.lora_name; addons.yaml {a['id']})"
             info = await _node_info(client, "LoraLoaderModelOnly", cache)
@@ -806,20 +840,20 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
                                 "models\\loras\\VGAC folder). Then restart ComfyUI.",
                                 ["concept"], atech))
             del choices
-    # Each model row says which entry of the download list it is and which file is in use (the same as the models panel shows),
-    # so the System page can offer "Set model location" on it.
-    from . import models_setup
-
-    for it in out:
-        if it["id"].startswith(f"model.{name}."):
-            try:
-                it.update(models_setup.row_info(str(models.get(it["id"].split(".", 2)[2], {}).get("file") or "")))
-            except Exception as e:  # noqa: BLE001  (a row without the button is better than no checks)
-                log.debug("row info for %s: %s", it["id"], e)
+    await asyncio.to_thread(_attach_list_entries, out, models, name)
     return out
 
 
 # --- all of it -----------------------------------------------------------------------------------------------------
+
+
+def _check_files(settings: Settings) -> list[dict[str, Any]]:
+    """The checks that look at files and folders, which may be on a drive that is asleep or gone: run them in a thread."""
+    items = [*check_unity(settings), *check_clips(settings), check_hair_library(settings), check_face_landmarker()]
+    sk = check_skintoken_blender(settings)
+    if sk is not None:
+        items.append(sk)
+    return items + check_node_pack(settings)
 
 
 async def run_checks(settings: Settings, clients: dict[str, Any], disabled: set[str] | None = None,
@@ -829,14 +863,7 @@ async def run_checks(settings: Settings, clients: dict[str, Any], disabled: set[
     disabled = set(disabled or ())
     items: list[dict[str, Any]] = []
     items.append(await asyncio.to_thread(check_blender, settings, blender_runner))
-    items.extend(check_unity(settings))
-    items.extend(check_clips(settings))
-    items.append(check_hair_library(settings))
-    items.append(check_face_landmarker())
-    sk = check_skintoken_blender(settings)
-    if sk is not None:
-        items.append(sk)
-    items.extend(check_node_pack(settings))
+    items.extend(await asyncio.to_thread(_check_files, settings))
     for name in settings.instances:
         client = clients.get(name)
         can_start = supervisor.can_start(name) if supervisor is not None else None
@@ -850,7 +877,7 @@ async def run_checks(settings: Settings, clients: dict[str, Any], disabled: set[
             log.exception("setup check of instance %s failed", name)
             items.append(item(f"engine.{name}", "engines", f"ComfyUI instance on the {settings.instances[name].gpu}",
                               "unknown", "Not checked: the check itself failed.", "", [], f"{type(e).__name__}: {e}"))
-    items.extend(check_disks(settings))
+    items.extend(await asyncio.to_thread(check_disks, settings))
     items.append(check_memory(settings))
     order = {g: i for i, g in enumerate(GROUPS)}
     items.sort(key=lambda it: order.get(it["group"], 99))

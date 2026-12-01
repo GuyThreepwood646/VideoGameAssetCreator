@@ -380,24 +380,32 @@ def dilate(img: np.ndarray, mask: np.ndarray, px: int) -> np.ndarray:
     """Grow the covered texels (mask) into the empty space by px texels, each empty texel taking the colour of a
     nearest covered one (8-neighbour rings). Texels further than px keep their value."""
     out = img.copy()
-    filled = mask.astype(bool).copy()
+    h, w = mask.shape[:2]
+    width = w + 2
+    # The sheet with a border of filled texels, walked by flat index; only the texels filled last (at first the rim of
+    # the covered ones) can have an empty neighbour.
+    empty = np.zeros((h + 2, width), bool)
+    empty[1:-1, 1:-1] = ~mask.astype(bool)
+    rim = np.zeros((h, w), bool)
+    for dy, dx in _neighbours():
+        rim |= empty[1 + dy:h + 1 + dy, 1 + dx:w + 1 + dx]
+    rim &= ~empty[1:-1, 1:-1]
+    y, x = np.nonzero(rim)
+    front = ((y + 1) * width + x + 1).astype(np.int32)
+    empty = empty.ravel()
     for _ in range(int(px)):
-        if filled.all():
-            break
-        new_filled = filled.copy()
-        h, w = filled.shape[:2]
+        grown = []
         for dy, dx in _neighbours():
-            # out[y, x] = out[y - dy, x - dx] for the texels that take from this neighbour: only those are gathered
-            # (the sources are filled texels, which are never ones written in this step)
-            ys, yd = (slice(0, h - dy), slice(dy, h)) if dy >= 0 else (slice(-dy, h), slice(0, h + dy))
-            xs, xd = (slice(0, w - dx), slice(dx, w)) if dx >= 0 else (slice(-dx, w), slice(0, w + dx))
-            take = np.zeros_like(filled)
-            take[yd, xd] = ~new_filled[yd, xd] & filled[ys, xs]
-            ty, tx = np.nonzero(take)
-            if len(ty):
-                out[ty, tx] = out[ty - dy, tx - dx]
-                new_filled |= take
-        filled = new_filled
+            t = front + (dy * width + dx)
+            t = t[empty[t]]
+            if len(t):
+                empty[t] = False
+                ty, tx = np.divmod(t, width)
+                out[ty - 1, tx - 1] = out[ty - 1 - dy, tx - 1 - dx]  # the source was filled before this ring
+                grown.append(t)
+        if not grown:
+            break
+        front = np.concatenate(grown)
     return out
 
 

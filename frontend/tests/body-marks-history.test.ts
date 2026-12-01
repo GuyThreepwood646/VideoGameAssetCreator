@@ -1,112 +1,176 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { markKey, restorePlan, snapshotMarks, stateRestorePlan, type MarkSnapshot, type MarkState } from '../src/pipeline/views/marksHistory'
-import type { BodyMarks } from '../src/api'
+import { changedElsewhere, snapshotState, type MarkState } from '../src/pipeline/views/marksHistory'
+import { DRAG_PX, isDrag, nearestMark } from '../src/pipeline/views/marksPress'
+import { ONLY_SEEN, pictureWords, removedWords, taken, unseen } from '../src/pipeline/views/BodyMarks'
+import type { BodyMarks, MarkView } from '../src/api'
 
-function marks(spec: Record<string, Record<string, { x: number | null; y: number | null; source?: 'app' | 'you' }>>): BodyMarks {
-  const out: Record<string, Record<string, unknown>> = {}
-  for (const [view, joints] of Object.entries(spec)) {
-    out[view] = {}
-    for (const [joint, p] of Object.entries(joints)) out[view][joint] = { x: p.x, y: p.y, source: p.source ?? 'app', sure: true, guessed: false, stale: false, seen: p.x !== null }
+type Spot = { x: number; y: number } | null
+
+// What the app keeps, and how it answers: the app's marks, the person's moves and removals over them, as the endpoints do.
+class Doc {
+  auto: Record<string, Spot>
+  state: MarkState = { moves: [], removed: [], accepted: false }
+  rev = 0
+  id: string
+  constructor(auto: Record<string, Spot>, id = 'v1') {
+    this.auto = auto
+    this.id = id
   }
-  return { marks: out } as unknown as BodyMarks
+  set(s: MarkState): this {
+    this.state = structuredClone(s)
+    this.rev++
+    return this
+  }
+  move(view: MarkView, joint: string, x: number, y: number, stale = false): this {
+    const s = this.without(view, joint)
+    return this.set({ ...s, moves: [...s.moves, { view, joint, x, y, stale }] })
+  }
+  remove(view: MarkView, joint: string, by = this.id): this {
+    const s = this.without(view, joint)
+    return this.set({ ...s, removed: [...s.removed, { view, joint, by }] })
+  }
+  reset(view: MarkView, joint: string): this {
+    return this.set({ ...this.without(view, joint), accepted: false })
+  }
+  without(view: MarkView, joint: string): MarkState {
+    const keep = (m: { view: string; joint: string }) => m.view !== view || m.joint !== joint
+    return { ...this.state, moves: this.state.moves.filter(keep), removed: this.state.removed.filter(keep) }
+  }
+  answer(from: string | null = null): BodyMarks {
+    const marks: Record<string, Record<string, unknown>> = {}
+    const automatic: Record<string, Record<string, unknown>> = {}
+    const placeholders: Record<string, Record<string, unknown>> = {}
+    for (const [k, spot] of Object.entries(this.auto)) {
+      const [view, joint] = k.split('|')
+      automatic[view] = { ...automatic[view], [joint]: spot ?? { x: null, y: null } }
+      marks[view] = { ...marks[view], [joint]: { x: spot?.x ?? null, y: spot?.y ?? null, source: 'app', sure: true, guessed: false, stale: false, seen: !!spot, removed: false } }
+      if (!spot) placeholders[view] = { ...placeholders[view], [joint]: { x: 1, y: 1 } }
+    }
+    for (const m of this.state.moves) marks[m.view][m.joint] = { x: m.x, y: m.y, source: 'you', sure: true, guessed: false, stale: m.stale, seen: true, removed: false }
+    for (const r of this.state.removed) marks[r.view][r.joint] = { x: null, y: null, source: 'app', sure: false, guessed: false, stale: false, seen: false, removed: true }
+    return { version_id: this.id, marks, automatic, placeholders, removed: structuredClone(this.state.removed), accepted: this.state.accepted, rev: String(this.rev), rev_from: from, names: {} } as unknown as BodyMarks
+  }
 }
 
-// The app's own place of each mark (what a reset gives back), and a model of what the marks PUT and reset do.
-type Model = { auto: Record<string, { x: number; y: number } | null>; now: MarkSnapshot }
-function apply(model: Model, plan: ReturnType<typeof restorePlan>): MarkSnapshot {
-  const next = { ...model.now }
-  for (const m of plan.moves) next[markKey(m.view, m.joint)] = { x: m.x, y: m.y, source: 'you' }
-  for (const r of plan.resets) {
-    const k = markKey(r.view, r.joint)
-    const a = model.auto[k]
-    next[k] = a ? { x: a.x, y: a.y, source: 'app' } : null
-  }
-  return next
+const doc = () => new Doc({ 'front|chin': { x: 10, y: 20 }, 'front|knee_L': { x: 30, y: 40 }, 'left|elbow_R': null, 'left|knee_L': { x: 5, y: 6 } })
+
+// Undo gives back exactly what was there; redo exactly what came after.
+function thereAndBack(d: Doc, change: (d: Doc) => void) {
+  const before = d.answer()
+  const a = snapshotState(before)
+  change(d)
+  const after = d.answer()
+  const b = snapshotState(after)
+  d.set(a)
+  assert.deepEqual(d.answer().marks, before.marks)
+  assert.deepEqual(d.answer().removed, before.removed)
+  assert.equal(d.answer().accepted, before.accepted)
+  d.set(b)
+  assert.deepEqual(d.answer().marks, after.marks)
+  assert.deepEqual(d.answer().removed, after.removed)
+  assert.equal(d.answer().accepted, after.accepted)
 }
 
-test('a snapshot keeps every mark place and who placed it; an unseen mark with no place is null', () => {
-  const snap = snapshotMarks(marks({ front: { chin: { x: 10, y: 20 } }, left: { hand_L: { x: null, y: null } }, back: { knee_R: { x: 3, y: 4, source: 'you' } } }))
-  assert.deepEqual(snap, { 'front|chin': { x: 10, y: 20, source: 'app' }, 'left|hand_L': null, 'back|knee_R': { x: 3, y: 4, source: 'you' } })
-  assert.equal(markKey('front', 'chin'), 'front|chin')
+test('a step is the person\'s layer: their marks and removals, never the app\'s own marks', () => {
+  const d = doc().move('front', 'chin', 12, 20).remove('front', 'knee_L')
+  assert.deepEqual(snapshotState(d.answer()), { moves: [{ view: 'front', joint: 'chin', x: 12, y: 20, stale: false }], removed: [{ view: 'front', joint: 'knee_L', by: 'v1' }], accepted: false })
 })
 
-test('undoing a move of an app mark gives back the app mark: the restore is a reset, and the source is the app again', () => {
-  const auto = { 'front|chin': { x: 10, y: 20 } }
-  const before: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'app' } }
-  const moved: MarkSnapshot = { 'front|chin': { x: 15, y: 20, source: 'you' } }
-  const plan = restorePlan(moved, before)
-  assert.deepEqual(plan, { moves: [], resets: [{ view: 'front', joint: 'chin' }] })
-  const back = apply({ auto, now: moved }, plan)
-  assert.deepEqual(back, before)
+test('undo of a move gives the mark back to the app', () => {
+  const d = doc()
+  thereAndBack(d, (x) => x.move('front', 'chin', 15, 20))
+  d.set(snapshotState(doc().answer()))
+  assert.equal(d.answer().marks.front!.chin.source, 'app')
 })
 
-test('undoing a person move restores the person mark by move, and only what differs is sent', () => {
-  const now: MarkSnapshot = { 'front|chin': { x: 12, y: 20, source: 'you' }, 'front|knee_L': { x: 5, y: 6, source: 'app' } }
-  const target: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'you' }, 'front|knee_L': { x: 5, y: 6, source: 'app' } }
-  assert.deepEqual(restorePlan(now, target), { moves: [{ view: 'front', joint: 'chin', x: 10, y: 20 }], resets: [] })
+test('undo of placing a mark the app could not see takes it off again', () => thereAndBack(doc(), (d) => d.move('left', 'elbow_R', 7, 8)))
+
+test('undo of removing one of the app\'s marks brings it back as the app\'s, not as the person\'s', () => {
+  const d = doc()
+  const before = snapshotState(d.answer())
+  d.remove('front', 'knee_L')
+  d.set(before)
+  assert.deepEqual([d.answer().marks.front!.knee_L.source, d.answer().marks.front!.knee_L.x], ['app', 30])
+  thereAndBack(doc(), (x) => x.remove('front', 'knee_L'))
 })
 
-test('a mark that must go back to the app place (null, an unseen app mark) is reset', () => {
-  const now: MarkSnapshot = { 'left|hand_L': { x: 3, y: 4, source: 'you' }, 'front|chin': { x: 1, y: 1, source: 'app' } }
-  const target: MarkSnapshot = { 'left|hand_L': null, 'front|chin': { x: 1, y: 1, source: 'app' } }
-  assert.deepEqual(restorePlan(now, target), { moves: [], resets: [{ view: 'left', joint: 'hand_L' }] })
+test('undo of removing a moved mark brings the move back, out of date where it was', () => {
+  thereAndBack(doc().move('front', 'knee_L', 33, 40), (d) => d.remove('front', 'knee_L'))
+  thereAndBack(doc().move('front', 'knee_L', 33, 40, true), (d) => d.remove('front', 'knee_L'))
 })
 
-test('one step with mixed sources ("put back the app\'s marks") restores each mark the right way in one plan', () => {
-  // Before the step: the app's chin, and the person's knee (moved from the app's place) and elbow (placed by the person, unseen by the app).
-  const auto = { 'front|chin': { x: 10, y: 20 }, 'front|knee_L': { x: 30, y: 40 }, 'left|elbow_R': null }
-  const before: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'app' }, 'front|knee_L': { x: 33, y: 40, source: 'you' }, 'left|elbow_R': { x: 7, y: 8, source: 'you' } }
-  // The step: put back the app's marks, which resets all of them.
-  const now: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'app' }, 'front|knee_L': { x: 30, y: 40, source: 'app' }, 'left|elbow_R': null }
-  const plan = restorePlan(now, before)
-  assert.deepEqual(plan.moves, [{ view: 'front', joint: 'knee_L', x: 33, y: 40 }, { view: 'left', joint: 'elbow_R', x: 7, y: 8 }])
-  assert.deepEqual(plan.resets, [])
-  assert.deepEqual(apply({ auto, now }, plan), before)
+test('undo of removing every mark restores moved, placed, removed and untouched marks and the accept together', () => {
+  const d = doc().move('front', 'chin', 12, 20).move('left', 'elbow_R', 7, 8).remove('front', 'knee_L', 'v0')
+  d.set({ ...d.state, accepted: true })
+  thereAndBack(d, (x) => {
+    for (const k of Object.keys(x.auto)) x.remove(...(k.split('|') as [MarkView, string]))
+  })
 })
 
-test('the app mark that was reset and the person mark that was dropped come back together after a put-back', () => {
-  const auto = { 'front|chin': { x: 10, y: 20 }, 'front|knee_L': { x: 30, y: 40 } }
-  const before: MarkSnapshot = { 'front|chin': { x: 12, y: 20, source: 'you' }, 'front|knee_L': { x: 30, y: 40, source: 'app' } }
-  const now: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'app' }, 'front|knee_L': { x: 30, y: 40, source: 'app' } }
-  const plan = restorePlan(now, before)
-  assert.deepEqual(plan, { moves: [{ view: 'front', joint: 'chin', x: 12, y: 20 }], resets: [] })
-  assert.deepEqual(apply({ auto, now }, plan), before)
+test('undo of putting back the app\'s marks brings back moves, removals and the accept', () => {
+  const d = doc().move('front', 'chin', 12, 20).remove('front', 'knee_L', 'v0')
+  d.set({ ...d.state, accepted: true })
+  thereAndBack(d, (x) => x.set({ moves: [], removed: [], accepted: false }))
 })
 
-test('a mark already exactly as it was is left alone', () => {
-  const same: MarkSnapshot = { 'front|chin': { x: 10, y: 20, source: 'app' } }
-  assert.deepEqual(restorePlan(same, same), { moves: [], resets: [] })
+test('undo of putting back one removed mark removes it again, on the version it was removed on', () => {
+  thereAndBack(doc().remove('front', 'knee_L', 'v0'), (d) => d.reset('front', 'knee_L'))
 })
 
-test('a person move, then undo after "These look right": the accept is kept (the flag is not touched)', () => {
-  const before: MarkState = { marks: { 'front|knee_L': { x: 30, y: 40, source: 'app' } }, accepted: true }
-  const afterMove: MarkState = { marks: { 'front|knee_L': { x: 33, y: 40, source: 'you' } }, accepted: true }
-  const plan = stateRestorePlan(afterMove, before)
-  assert.deepEqual(plan.moves, [])
-  assert.deepEqual(plan.resets, [{ view: 'front', joint: 'knee_L' }])
-  assert.equal(plan.accepted, true, 'the reset clears the accept, so it is set again after the put-back')
+test('undo and redo of "These look right" change no marks', () => thereAndBack(doc().move('front', 'chin', 12, 20), (d) => d.set({ ...d.state, accepted: true })))
+
+test('a step does not change when the answer it was made from does', () => {
+  const a = doc().remove('front', 'chin').answer()
+  const s = snapshotState(a)
+  a.removed[0].by = 'other'
+  assert.equal(s.removed[0].by, 'v1')
 })
 
-test('undo of "These look right" clears the flag and changes no marks', () => {
-  const before: MarkState = { marks: { 'front|knee_L': { x: 30, y: 40, source: 'app' } }, accepted: false }
-  const accepted: MarkState = { marks: { 'front|knee_L': { x: 30, y: 40, source: 'app' } }, accepted: true }
-  assert.deepEqual(stateRestorePlan(accepted, before), { moves: [], resets: [], accepted: false })
+test('a change made on marks this page had not seen is told apart', () => {
+  const d = doc()
+  const seen = d.answer()
+  assert.equal(changedElsewhere(seen, d.move('front', 'chin', 1, 2).answer('0')), false)
+  assert.equal(changedElsewhere(seen, d.move('front', 'chin', 3, 4).answer('1')), true)
 })
 
-test('redo of "These look right" sets the flag again', () => {
-  const before: MarkState = { marks: {}, accepted: false }
-  const accepted: MarkState = { marks: {}, accepted: true }
-  assert.deepEqual(stateRestorePlan(before, accepted), { moves: [], resets: [], accepted: true })
+test('removed marks of the app are put back; only marks the app had no place for are placed', () => {
+  const a = doc().remove('front', 'knee_L').remove('left', 'elbow_R').answer()
+  assert.deepEqual(taken(a, 'front'), ['knee_L'])
+  assert.deepEqual(taken(a, 'left'), [])
+  assert.deepEqual(unseen(a, 'left'), ['elbow_R'])
+  assert.deepEqual(unseen(a, 'front'), [])
+  assert.deepEqual(unseen(doc().move('left', 'elbow_R', 7, 8).answer(), 'left'), [])
 })
 
-test('an undo of "Put back the app\'s marks" brings back the person marks and the accept they had', () => {
-  const before: MarkState = { marks: { 'front|chin': { x: 12, y: 20, source: 'you' } }, accepted: true }
-  const putBack: MarkState = { marks: { 'front|chin': { x: 10, y: 20, source: 'app' } }, accepted: false }
-  assert.deepEqual(stateRestorePlan(putBack, before), { moves: [{ view: 'front', joint: 'chin', x: 12, y: 20 }], resets: [], accepted: true })
+test('the panel says how many marks were removed, and when that was on an earlier version', () => {
+  assert.equal(removedWords(doc().answer(), 'front'), null)
+  assert.equal(removedWords(doc().remove('front', 'chin').answer(), 'front'), '1 mark was removed from this picture.')
+  assert.equal(removedWords(doc().remove('front', 'chin', 'v0').answer(), 'front'), '1 mark was removed from this picture on an earlier version.')
+  assert.equal(removedWords(doc().remove('front', 'chin', 'v0').remove('front', 'knee_L').answer(), 'front'), 'Every mark on this picture was removed (1 of them on an earlier version).')
+  assert.equal(removedWords(doc().remove('front', 'chin', 'v0').remove('front', 'knee_L', 'v0').answer(), 'front'), 'Every mark on this picture was removed on an earlier version.')
 })
 
-test('a step with no change to the flag and no mark change makes no calls', () => {
-  const s: MarkState = { marks: { 'front|chin': { x: 10, y: 20, source: 'app' } }, accepted: true }
-  assert.deepEqual(stateRestorePlan(s, s), { moves: [], resets: [], accepted: null })
+test('each picture says to mark only what can be seen, also where no body was found', () => {
+  for (const v of ['front', 'quarter', 'quarter2', 'left', 'right', 'back'] as MarkView[]) assert.equal(pictureWords(v, true), ONLY_SEEN)
+  assert.match(ONLY_SEEN, /Only mark what you can see in this picture/)
+  assert.match(pictureWords('front', false), /could not find the body.*remove the rest/)
+  assert.match(pictureWords('back', false), /could not find the body.*only the marks you can see/)
+  assert.ok(!/every mark/.test(pictureWords('front', false) + pictureWords('back', false)))
+})
+
+test('a press is a drag only once it has travelled on screen', () => {
+  const from = { x: 100, y: 100 }
+  assert.equal(isDrag(from, from), false)
+  assert.equal(isDrag(from, { x: 100 + DRAG_PX - 1, y: 100 }), false)
+  assert.equal(isDrag(from, { x: 100 + DRAG_PX, y: 100 }), true)
+  assert.equal(isDrag(from, { x: 96, y: 95 }), true)
+})
+
+test('a finger takes the nearest mark within reach, and none further away', () => {
+  const marks = [{ joint: 'chin', x: 10, y: 10 }, { joint: 'knee_L', x: 30, y: 10 }]
+  assert.equal(nearestMark(marks, { x: 18, y: 10 }), 'chin')
+  assert.equal(nearestMark(marks, { x: 22, y: 10 }), 'knee_L')
+  assert.equal(nearestMark(marks, { x: 30, y: 33 }), null)
+  assert.equal(nearestMark([], { x: 0, y: 0 }), null)
 })

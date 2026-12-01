@@ -1299,7 +1299,8 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
 # Mark the body (bodymarks.py): after the views are in, the marks on the front and both side pictures, in marks.json (file
 # "marks"), metrics.body_marks and the body_marks check. A version drawn from another (a redraw, your own picture for a view,
 # an added view) carries the parent's marks: only the views drawn now are found again, and your moved marks on them are
-# kept and marked as possibly out of date. False: no marks (the step's tests that draw fake pictures).
+# kept and marked as possibly out of date. Run again for the same step 1 picture, the marks you removed stay off.
+# False: no marks (the step's tests that draw fake pictures).
 BODY_MARKS = True
 
 
@@ -1320,6 +1321,14 @@ def body_marks(sc: StageContext, redrawn: list[str]) -> None:
         if parent is not None and parent.stage == "turnaround":
             before = bodymarks.read(library.version_file(parent, "marks", sc.settings))
         doc = bodymarks.carry(before, files, redrawn, sc.version.id) if before else bodymarks.compute(files)
+        if before is None and parent is not None and parent.stage != "turnaround":
+            try:
+                again = (sc.version.params or {}).get("again_of")
+                old = sc.db.get(Version, again) if again else handwork.previous(sc.db, sc.asset.id, "turnaround")
+                if old is not None and handwork._picture_of(sc.db, old) == parent.id:
+                    bodymarks.keep_removed(doc, bodymarks.read(library.version_file(old, "marks", sc.settings)))
+            except Exception:  # noqa: BLE001  (the earlier version could not be read: the new marks stand as found)
+                pass
         sc.register("marks", bodymarks.write(doc, sc.dir / "marks.json"))
         sc.set_metrics(body_marks=bodymarks.summary(doc))
         set_step_checks(sc, [bodymarks.check(doc, bodymarks.stop_on(sc.version.params))])

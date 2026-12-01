@@ -3,19 +3,17 @@
 Run: blender -b --python joins.py -- <rig.glb> <out.glb> --report <json> [--measure-only]
 
 The 3D builder makes one closed surface from the pictures, so parts that touch or nearly touch in the pictures come
-out joined: a strand of surface between the shoes (Vivi), a forearm grown into the coat. Once the model is rigged each
+out joined: a strand of surface between the shoes, a forearm grown into the coat. Once the model is rigged each
 point of the surface belongs mostly to one bone, and these joins show as triangles shared by parts that never meet on
 a body: the two legs below the crotch, or a forearm or hand and the body.
 
 - Legs: the edges where faces of the left leg meet faces of the right leg below LEG_JOIN_MAX of the hips' height are
   split, so the legs move apart freely, and the points within a few rings of the split let go of the other leg's
-  weights. Measured on 9 rigged characters: Vivi's strand reaches 9 cm off the ground (hips at 50 cm); every other
-  leg-to-leg join was 26 percent of the hips' height or higher (the crotch, a tabard or a cape between the legs, which
-  must stay whole: cutting at 60 percent tore the knight's tabard).
-- Forearms: only measured (arm_joins). Splitting them was tried on Vivi and left holes in the coat's sides as soon as
-  the arms moved, because the sleeve and the coat share one surface there; the rig check says so instead, and the fix
-  is a first picture with the arms clear of the body. 6 of 9 characters had none; Vivi 144 and 109 triangles,
-  TheHeir 57 and 50, the Ranger 12 on one side.
+  weights. Higher joins are the crotch, a tabard or a cape between the legs, which must stay whole, so the limit stays
+  well under them.
+- Forearms: only measured (arm_joins). Splitting them leaves holes in the coat's sides as soon as the arms move,
+  because the sleeve and the coat share one surface there; the rig check says so instead, and the fix is a first
+  picture with the arms clear of the body.
 
 Everything above main() is plain numpy so the backend tests can run it without Blender.
 """

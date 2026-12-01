@@ -1354,7 +1354,7 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     # bodymarks.STOP_WHEN_UNSURE (or the version's body_marks_stop) is on (autopilot.STOP_AND_ASK).
     "body_marks": {
         "severity": "warn",
-        "ok": lambda c: ("You moved or checked the marks on the body." if _var(c, "state") == "edited"
+        "ok": lambda c: (_var(c, "done") or "You moved or checked the marks on the body." if _var(c, "state") == "edited"
                          else "The app placed the marks on the body (chin, shoulders, elbows, wrists, groin, knees, ankles) and is confident."),
         "fail": lambda c: "Please check the marks on the body (the dots that show where each joint is) under Mark the body: " + (_var(c, "words") or "some marks are unsure") + ".",
     },

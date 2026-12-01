@@ -4,7 +4,7 @@ import { Info } from '../../components/Info'
 import { Disclosure } from '../../components/ui'
 import { CellSheet } from '../../components/CellSheet'
 import { useRefData } from '../../refdata'
-import { clipLabel, joinAnd, libraryMissingLine, movesLine, movesPlain, movesSourceLine } from '../../help'
+import { clipLabel, joinAnd, libraryMissingLine, movesLine, movesPlain, movesSourceLine, PLACING_STILL } from '../../help'
 import { MovesPanel } from '../MovesPanel'
 import Viewer, { hitShapesOf, type BoneSegment, type BonesSpace, type ClipInfo, type HitboxDoc } from '../../Viewer'
 import { isMultiPoint, pointTool } from '../../declaredPoints'
@@ -12,8 +12,8 @@ import type { ViewerModel } from '../../viewerTool'
 import { DeclaredPointsPanel, SuggestionBlock, useDeclaredPoints } from './DeclaredPoints'
 import { askLabel, canAsk, isRunning, pendingSuggestion, suggestionPoints } from '../../suggestion'
 import { useRef } from 'react'
-import { growStiffRegion, regionTriangles } from '../../stiffRegion'
-import { growMovingPiece } from '../../movingRegion'
+import type { Vec3 } from '../../movingRegion'
+import { growHighlight, type CutRow, type HighlightPart, type MovingGroup } from '../../movingHighlight'
 import type { RegionHighlight } from '../../regionOverlay'
 import * as THREE from 'three'
 
@@ -190,13 +190,18 @@ export function RigView({ version, category }: { version: Version; category?: st
     [dp.parts, pending],
   )
   const stiffPoints = useMemo(() => pointsOf(['stiff']), [pointsOf])
-  // A hinged or sliding part's piece (WP-29, movingRegion.ts), grown the way the rig step's finder grows it. Wheels are
-  // found from their round shape when the rig is made again, so they are not drawn here.
-  const movingGroups = useMemo(
-    () => (dp.parts ?? []).filter((p) => p.kind === 'hinge' || p.kind === 'slide').map((p) => [...(p.locations ?? []), ...(pending[p.name] ?? [])]).filter((g) => g.length > 0),
+  // The points of each hinged or sliding part, in placing order: its saved points, then the ones not yet kept. Wheels
+  // are found from their round shape when the rig is made again, so they are not drawn here.
+  const movingGroups = useMemo<MovingGroup[]>(
+    () =>
+      (dp.parts ?? [])
+        .filter((p) => p.kind === 'hinge' || p.kind === 'slide')
+        .map((p) => ({ part: p.name, points: [...(p.locations ?? []), ...(pending[p.name] ?? [])].filter((q) => q.length === 3).map((q) => [q[0], q[1], q[2]] as Vec3) }))
+        .filter((g) => g.points.length > 0),
     [dp.parts, pending],
   )
-  const regionHighlight = useMemo(() => growHighlight(viewerModel, stiffPoints, movingGroups), [viewerModel, stiffPoints, movingGroups])
+  const cutRows = useMemo(() => cutRowsOf(version), [version])
+  const regionHighlight = useMemo(() => highlightOf(viewerModel, stiffPoints, movingGroups, cutRows), [viewerModel, stiffPoints, movingGroups, cutRows])
   const clipInfo = useMemo(() => (Array.isArray(clipData?.clips) ? clipData.clips.filter((c) => c && typeof c.name === 'string') : null), [clipData])
 
   return (
@@ -260,7 +265,7 @@ export function RigView({ version, category }: { version: Version; category?: st
       {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} tool={markTool} onToolExit={() => setMarkName(null)} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
       <SuggestionBlock suggestion={sugg?.state ?? null} running={isRunning(sugg)} done={version.status === 'done'} busy={dp.busy} canAsk={canAsk(sugg)} askText={askLabel(sugg)} onAsk={askSuggestion} onKeep={keepSuggestion} onDismiss={dismissSuggestion} />
       <DeclaredPointsPanel dp={dp} done={version.status === 'done'} markName={markName} onMark={setMarkName} />
-      <MovesPanel version={version} previewClips={clipInfo ? clipInfo.map((c) => c.name) : null} onPlay={(name) => setClipReq((r) => ({ name, n: (r?.n ?? 0) + 1 }))} />
+      <MovesPanel version={version} previewClips={clipInfo ? clipInfo.map((c) => c.name) : null} onPlay={(name) => setClipReq((r) => ({ name, n: (r?.n ?? 0) + 1 }))} playOff={markTool && viewerModel?.meshes.some((m) => (m as THREE.SkinnedMesh).isSkinnedMesh) ? PLACING_STILL : undefined} />
       {rigError && <div className="muted small">The bones picture could not be shown. Make the moves again on this step.</div>}
       {hitFile.error && version.files.hitboxes && <div className="muted small">The hit boxes could not be shown. Make the moves again on this step.</div>}
       <div className="rig-side">
@@ -323,30 +328,25 @@ export function RigView({ version, category }: { version: Version; category?: st
   )
 }
 
-// The region the stiff points cover on the model: the union of each point's grown piece (stiffRegion.ts), as the
-// triangles to draw. Positions are the mesh's own rest coordinates, the same frame the points are stored in.
-function growHighlight(model: ViewerModel | null, points: number[][], movingGroups: number[][][] = []): RegionHighlight | null {
-  if (!model || (points.length === 0 && movingGroups.length === 0)) return null
-  let mesh: THREE.Mesh | null = null
+// The pieces the rig step cut for this version (metrics.moving_cut.parts), each with its part name and node.
+function cutRowsOf(version: Version): CutRow[] {
+  const cut = version.metrics?.moving_cut as { parts?: unknown } | undefined
+  const parts = cut?.parts
+  const rows = Array.isArray(parts) ? (parts as Partial<CutRow>[]) : []
+  return rows.filter((r): r is CutRow => typeof r.name === 'string' && typeof r.node === 'string')
+}
+
+// The highlight over the model, one entry per mesh that has triangles to draw (movingHighlight.ts). Each mesh is passed
+// with its own name and positions; the stiff points and the moving groups are grown there.
+function highlightOf(model: ViewerModel | null, stiffPoints: number[][], groups: MovingGroup[], cut: CutRow[]): RegionHighlight[] {
+  if (!model) return []
+  const parts: HighlightPart<THREE.Mesh>[] = []
   for (const m of model.meshes) {
-    const n = m.geometry?.getAttribute('position')?.count ?? 0
-    if (n && (!mesh || n > (mesh.geometry.getAttribute('position')?.count ?? 0))) mesh = m
+    const pos = m.geometry?.getAttribute('position') as THREE.BufferAttribute | undefined
+    if (!pos || pos.count === 0) continue
+    const index: ArrayLike<number> = m.geometry.index ? (m.geometry.index.array as ArrayLike<number>) : Array.from({ length: pos.count }, (_, i) => i)
+    parts.push({ mesh: m, meshName: m.name, positions: pos.array as Float32Array, index })
   }
-  if (!mesh) return null
-  const geo = mesh.geometry
-  const pos = geo.getAttribute('position') as THREE.BufferAttribute
-  const flat = pos.array as Float32Array
-  const index: ArrayLike<number> = geo.index ? (geo.index.array as ArrayLike<number>) : Array.from({ length: pos.count }, (_, i) => i)
-  const mask = new Uint8Array(pos.count)
-  for (const p of points) {
-    if (p.length !== 3) continue
-    const m = growStiffRegion(flat, index, [p[0], p[1], p[2]])
-    for (let i = 0; i < mask.length; i++) if (m[i]) mask[i] = 1
-  }
-  for (const g of movingGroups) {
-    const m = growMovingPiece(flat, index, g.filter((p) => p.length === 3).map((p) => [p[0], p[1], p[2]] as [number, number, number]))
-    for (let i = 0; i < mask.length; i++) if (m[i]) mask[i] = 1
-  }
-  const triangles = regionTriangles(index, mask)
-  return triangles.length ? { mesh, triangles } : null
+  const stiff = stiffPoints.filter((p) => p.length === 3).map((p) => [p[0], p[1], p[2]] as Vec3)
+  return growHighlight(parts, stiff, groups, cut)
 }

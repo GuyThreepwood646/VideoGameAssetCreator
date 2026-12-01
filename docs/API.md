@@ -201,7 +201,7 @@ Graphics engines started on demand (2026-11-04)
 
 ## Additions (2026-11-04, setup check and engine robustness)
 
-- GET /api/setup -> `{summary: {ok, fails, warns, unknown, affected: [stage ids]}, items: [...], groups: [{id, label}], checked_at}`. Kept for 60 s; `?refresh=1` checks again now. Each item: `{id, group (tools | engines | models | storage), label, state (ok | warn | fail | unknown), detail, fix, needed_for: [stage ids, plus "judge" and "material"], technical}`; label, detail and fix are plain sentences. `unknown` means it could not be checked now (card off, engine not running yet) and is never counted as a problem. Checks (backend/vgac/preflight.py): Blender exists and is 5.0 or newer (`blender --version`, 15 s, once per file); Unity editor and sandbox project (warn when missing: the import is optional); each clips library file (warn); SKINTOKEN_BLENDER_BIN in the rigging instance's start script points at an existing file; free disk space on the drives of library_path and export_path (fail under 5 GB, warn under 20 GB); free RAM against min_free_ram_gb (warn); per ComfyUI instance that is on and answering from its own card: every node class the graphs use for the stages it runs (asked one at a time, GET /object_info/<NodeName>), and every models.yaml model file it should have (the loader node's file choices are tested for the one expected name in code; the list of choices is never returned or logged, only found or missing). Read-only.
+- GET /api/setup -> `{summary: {ok, fails, warns, unknown, affected: [stage ids]}, items: [...], groups: [{id, label}], checked_at}`. Kept for 60 s, or until a setting changes or a graphics card is turned on or off; `?refresh=1` checks again now. Requests that come together share one check. Each item: `{id, group (tools | engines | models | storage), label, state (ok | warn | fail | unknown), detail, fix, needed_for: [stage ids, plus "judge" and "material"], technical}`; label, detail and fix are plain sentences. `unknown` means it could not be checked now (card off, engine not running yet) and is never counted as a problem. Checks (backend/vgac/preflight.py): Blender exists and is 5.0 or newer (`blender --version`, 15 s, once per file); Unity editor and sandbox project (warn when missing: the import is optional); each clips library file (warn); SKINTOKEN_BLENDER_BIN in the rigging instance's start script points at an existing file; free disk space on the drives of library_path and export_path (fail under 5 GB, warn under 20 GB); free RAM against min_free_ram_gb (warn); per ComfyUI instance that is on and answering from its own card: every node class the graphs use for the stages it runs (asked one at a time, GET /object_info/<NodeName>), and every models.yaml model file it should have (the loader node's file choices are tested for the one expected name in code; the list of choices is never returned or logged, only found or missing). Read-only.
 - Instance config gains optional `discover: {gpu_match, ports}`. An instance with it counts as answering only when its /system_stats device name contains gpu_match. When the configured url does not answer or answers from another card, the backend tries the listed ports on the same host (at most once every 5 s) and uses the first ComfyUI on the right card for the session, never one whose device matches another instance's gpu_match. A ComfyUI on the instance's own port that runs on another card is a setup problem: the start fails at once with the plain fix ("ComfyUI Desktop is using port 8189 on the RTX 3060; close it or change its port so the RTX 3080 can use port 8189.") and no work is sent to it.
 - GET /api/gpus rows: `url` is the address in use; new `found_by_card` (true when found at another address than the configured one) and `setup_problem` (plain message, empty when none). A row whose port answers from another card has `reachable: false`. GET /api/health instances report the url in use.
 - Jobs: when a graphics engine dies or stops answering mid-job (connection refused or reset, protocol or read timeout, also when wrapped by a stage; not a workflow error ComfyUI reported, not its own job time limit, not a cancel), the job goes back to queued once with the message "The graphics engine stopped; starting it again and retrying once" (`engine_retries` in the job payload, max 1); the normal start-on-demand path brings the engine back. A second loss fails the job with "The graphics engine on <gpu> stopped twice while working on this step. Check that it starts (the Health page shows it), then run the step again." followed by the technical error on the next line of `error`.
@@ -347,7 +347,9 @@ knee_R ankle_L ankle_R heel_L heel_R toe_L toe_R` and `tip_<thumb|index|middle|r
 found (`_L` is the character's own left).
 
 - `GET /api/versions/{vid}/marks`: `{version_id, state ("sure" | "check" | "edited"), pictures {view: {path, size, found}},
-  marks {view: {mark: {x, y, source ("app" | "you"), sure, guessed, stale, seen}}} (yours over the app's), automatic {view:
+  rev, rev_from, done (what the person did, in words), removed [{view, mark as `joint`, by (the version it was removed on)}],
+  marks {view: {mark: {x, y, source ("app" | "you"), sure, guessed, stale, seen, removed}}} (yours over the app's; a removed
+  mark has x and y null and is not sure), automatic {view:
   {mark: {x, y}}}, placeholders {view: {mark: {x, y}}} (where a not-seen mark goes when placed by hand), to_check [{view, joint, name, why, guessed, words}] (joint null for a test between pictures),
   stale [{view, joint, name}], tests {name: bool}, hands {view: {left|right: {found, score}}}, names {mark: plain name},
   required, accepted, stop}`. A version made before marks has them found on the first call. 400 not a character or not
@@ -356,11 +358,19 @@ found (`_L` is the character's own left).
 - `PUT /api/versions/{vid}/marks` `{moves?: [{view, joint, x, y}], accept?: bool}`: your moves go in their own layer
   (the app's marks are kept); `accept` says the marks look right as they stand. Same answer as GET. 400 for an unknown
   view or mark, a position off the picture, or nothing to change.
-- `POST /api/versions/{vid}/marks/reset` `{view?, joint?}`: your moves dropped (one mark, one picture, or all) and any
-  accept. Dropping a mark the app did not see takes it off the picture again. 400 for a `joint` without a `view`, for an
+- `POST /api/versions/{vid}/marks/remove` `{view?, joint?}`: takes marks off (one mark, one picture, or every picture).
+  Same 400s as reset. A removed mark is not asked about, and `body_marks` and the stop do not count it.
+- `PUT /api/versions/{vid}/marks/state` `{rev, moves [{view, joint, x, y, stale}], removed [{view, joint, by}], accepted}`:
+  undo and redo; your moves, removals and accept for this version's pictures, put back whole. 409 when the marks are no
+  longer at `rev`; 400 as for moves, or for a mark both moved and removed.
+- `POST /api/versions/{vid}/marks/reset` `{view?, joint?, removed_only?}`: your moves and removals dropped (one mark, one
+  picture, or all) and any accept. Dropping a mark the app did not see takes it off the picture again. `removed_only` with
+  a `view`: only the marks removed from that picture come back, moves stay. 400 for a `joint` without a `view`, for an
   unknown mark, or for a `view` with no marks on this version.
 - A new step 2 version drawn from another (a redraw, your own view, an added view, Fine-tune) carries the marks: only the
-  views drawn again are found again; your moves on them are kept and marked `stale` until moved again or accepted.
+  views drawn again are found again; your moves on them are kept and marked `stale` until moved again or accepted,
+  and removed marks stay off. Removed marks also stay off when the step is run again (Try again, start over) for the same
+  step 1 picture.
 - `body_marks` is a warning. Autopilot stops on it only when `bodymarks.STOP_WHEN_UNSURE` is on or the version's
   params have `body_marks_stop: true` (both off now).
 
@@ -402,7 +412,7 @@ where a row is still in the old label form.
 Each route below is in the routers under `backend/vgac` (file and line in brackets). Bodies are plain JSON; the code is the reference for their fields.
 
 Versions and the picture steps
-- PUT /api/versions/{vid}/marks/accepted: sets or clears "These look right" on the body marks; used by undo and redo of that step [bodymarks_api.py].
+- PUT /api/versions/{vid}/marks/state: undo and redo of the body marks [bodymarks_api.py].
 - POST /api/versions/{vid}/upscale: a new concept version: the finished picture made bigger [own_images.py].
 - GET /api/versions/{vid}/zip: every file of a version in one .zip [main.py].
 - POST /api/assets/{aid}/open-folder: opens the asset's own folder in the library (every step's files) in the file explorer; -> {opened, folder, front} [main.py].

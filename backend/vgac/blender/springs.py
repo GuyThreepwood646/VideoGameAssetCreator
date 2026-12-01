@@ -531,7 +531,7 @@ def describe_part(pid, parts_lab, body, grid, V, vlab, bones, roles, weights, ha
         parent = bones[dom]["name"]
         if kind == "Cloth" and head_cloth != "sway":
             # A non-hair part hanging from the head is a hat's brim or back, a hood or an ear flap far more often than
-            # a headscarf's end (Vivi's hat swayed as "a scarf end"): it stays with the head unless asked.
+            # a headscarf's end (a hat's brim does not sway): it stays with the head unless asked.
             out["reason"] = "headwear"
     elif parent_role in CHEST_ROLES or (parent_role or "").startswith("Spine") and parent_role != "Spine":
         kind = "Hair" if hair_share >= 0.5 else ("Cape" if out["width"] >= WIDE else ("Cloth" if behind < 0 else None))

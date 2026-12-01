@@ -345,16 +345,24 @@ export type Swatch = { hex: string; share: number }
 export type PaletteResult = { palette: string[]; swatches: Swatch[]; background: string | null; pixels: number }
 // GET/POST/DELETE /api/assets/{aid}/face-closeup: image is a library path (null when none was added).
 export type FaceCloseup = { image: string | null; updated: number | null; size?: [number, number] }
-// Mark the body (step 2): GET/PUT /api/versions/{id}/marks, POST /api/versions/{id}/marks/reset. Positions are pixels of
+// Mark the body (step 2): GET/PUT /api/versions/{id}/marks, POST .../marks/remove and /reset, PUT .../marks/state. Positions are pixels of
 // the cut-out picture of that view (x right, y down); joint names are the person's own left and right (on the back their
 // left is on the picture's left). A mark the app could not see on a picture other than the front has x and y null (seen
 // false); placeholders gives where to put it when the person places it. state: sure (the app is confident), check (please
 // check), edited (you moved or checked them).
 export type MarkView = 'front' | 'quarter' | 'quarter2' | 'left' | 'right' | 'back'
-export type Mark = { x: number | null; y: number | null; source: 'app' | 'you'; sure: boolean | null; guessed: boolean; stale: boolean; seen: boolean }
+export type Mark = { x: number | null; y: number | null; source: 'app' | 'you'; sure: boolean | null; guessed: boolean; stale: boolean; seen: boolean; removed: boolean }
+// A mark the person took off, and the version they did it on.
+export type RemovedMark = { view: MarkView; joint: string; by: string }
 export type MarkAsk = { view: MarkView; joint: string | null; name: string | null; why: string[]; guessed: boolean; words: string }
 export type BodyMarks = {
   version_id: string
+  // The marks' revision, and the one a change started from (null on a read).
+  rev: string
+  rev_from: string | null
+  // What the person did to the marks, in words; empty when the app's stand.
+  done: string
+  removed: RemovedMark[]
   state: 'sure' | 'check' | 'edited'
   pictures: Partial<Record<MarkView, { path: string | null; size: [number, number]; found: boolean }>>
   marks: Partial<Record<MarkView, Record<string, Mark>>>
@@ -1115,10 +1123,12 @@ export const api = {
   getMarks: (vid: string) => get<BodyMarks>(`/api/versions/${vid}/marks`),
   moveMarks: (vid: string, moves: MarkMove[]) => put<BodyMarks>(`/api/versions/${vid}/marks`, { moves }),
   acceptMarks: (vid: string) => put<BodyMarks>(`/api/versions/${vid}/marks`, { accept: true }),
-  // Undo and redo of "These look right": sets the flag as it was.
-  setMarksAccepted: (vid: string, accepted: boolean) => put<BodyMarks>(`/api/versions/${vid}/marks/accepted`, { accepted }),
-  resetMarks: (vid: string, view?: MarkView, joint?: string) =>
-    post<BodyMarks>(`/api/versions/${vid}/marks/reset`, view ? (joint ? { view, joint } : { view }) : {}),
+  // Undo and redo: the person's layer put back whole; refused (409) when the marks are no longer at `rev`.
+  setMarksState: (vid: string, rev: string, state: { moves: (MarkMove & { stale: boolean })[]; removed: RemovedMark[]; accepted: boolean }) =>
+    put<BodyMarks>(`/api/versions/${vid}/marks/state`, { rev, ...state }),
+  removeMarks: (vid: string, view?: MarkView, joint?: string) => post<BodyMarks>(`/api/versions/${vid}/marks/remove`, { view, joint }),
+  resetMarks: (vid: string, view?: MarkView, joint?: string, removedOnly = false) =>
+    post<BodyMarks>(`/api/versions/${vid}/marks/reset`, { view, joint, removed_only: removedOnly }),
   paletteFromImage: (image: string, colors: 8 | 16 | 32 = 8) => post<PaletteResult>('/api/palette-from-image', { image, colors }),
   styleFromImage: (pid: string, image: string) => post<StyleFromImage>(`/api/projects/${pid}/style-from-image`, { image }),
   getAsset: (id: string) => get<Asset>(`/api/assets/${id}`),
