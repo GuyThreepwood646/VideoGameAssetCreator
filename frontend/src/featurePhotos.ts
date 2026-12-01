@@ -82,12 +82,21 @@ export function clampPersonBox(b: PersonBox, width: number, height: number): Per
   return { x, y, w: Math.min(Math.round(b.w), width - x), h: Math.min(Math.round(b.h), height - y) }
 }
 
+// The smallest side of a face photo that is kept for the step 4 face pass (compose.py CLOSEUP_MIN).
+export const MIN_CLOSEUP = 128
+export const TOO_SMALL_FACE = `This photo is under ${MIN_CLOSEUP} pixels on a side, too small to be used for the face in step 4.`
+
+/** A human's face photo that the step 4 face pass will not get. */
+export function tooSmallForCloseup(s: FeatureSlot, category: string): boolean {
+  return category === 'humanoid' && s.role === 'face' && !!s.picture && Math.min(s.picture.width, s.picture.height) < MIN_CLOSEUP
+}
+
 /** What the filled slots will do, in one plain sentence. */
 export function featureEffect(used: FeatureSlot[], startFrom: StartFrom, category: string): string {
   if (!used.length) return ''
-  const face = category === 'humanoid' && used.some((s) => s.role === 'face')
+  const face = category === 'humanoid' && used.some((s) => s.role === 'face' && !tooSmallForCloseup(s, category))
   const closeup = face ? ' The face picture is also used to sharpen the face in step 4.' : ''
-  if (startFrom === 'model') return 'Your model is not redrawn: the face picture is used to paint the face in step 4.'
+  if (startFrom === 'model') return face ? 'Your model is not redrawn: the face picture is used to paint the face in step 4.' : 'Your model is not redrawn.'
   if (startFrom === 'picture' && used.every((s) => s.role === 'face')) return 'Your picture is used as it is in step 1.' + closeup
   const photos = `${used.length === 1 ? 'this photo' : `these ${used.length} photos`}`
   const from = startFrom === 'picture' ? `your picture and ${photos}` : `${photos} and your description`

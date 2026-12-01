@@ -168,8 +168,9 @@ function DifferentFace({ active, busy, act, onCreated }: { active: Version | und
 }
 
 // "Use my own face close-up" on the clean-up step: the face pass paints the face from your close-up (lined up with the
-// painting first) instead of drawing one. The picture belongs to the asset, so every later clean-up uses it, the
-// autopilot's too; "Paint the face from it now" runs the clean-up again on the version shown.
+// painting first) and draws one only when it cannot be lined up. A face photo from the New asset form (origin "form")
+// guides a drawn close-up first. The picture belongs to the asset, so every later clean-up uses it, the autopilot's
+// too; "Paint the face from it now" runs the clean-up again on the version shown.
 function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset; active: Version | undefined; busy: boolean; act: Act; onCreated: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const [state, setState] = useState<FaceCloseup | null | 'unavailable'>(null)
@@ -187,7 +188,8 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
   if (state === 'unavailable') return null
   const current = state?.image ? `${libraryUrl(state.image)}?v=${state.updated ?? 0}` : null
   const onVersion = active?.stage === 'prep' && active.status === 'done' ? active : null
-  const usedOn = (onVersion?.metrics?.face_detail as { closeup?: { own?: boolean; used?: boolean } } | undefined)?.closeup
+  const usedOn = (onVersion?.metrics?.face_detail as { closeup?: { own?: boolean; guide?: string; used?: boolean } } | undefined)?.closeup
+  const fromForm = state?.origin === 'form'
   const save = () =>
     act(async () => {
       if (!picture) return
@@ -207,7 +209,7 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
   return (
     <div className="own-pictures">
       <div className="row-gap">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title="Paint the face from a close-up you have instead of one the app draws">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title="Paint the face from a close-up you have; the app draws one only if yours cannot be lined up">
           {current ? 'My own face close-up (added)' : 'Use my own face close-up'}
         </button>
         <Info term="term.own_face_closeup" />
@@ -215,11 +217,10 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
       {open && (
         <div className="own-pictures-panel">
           <div className="muted small">
-            A close-up of this character's face, for example a crop of the photo the character was made from. The app draws a sharp close-up of the painted face with this picture's features (the painting's pose, expression and
-            light, your picture's eyes, nose, mouth and skin), and paints the model's face from it; the colours stay the painting's so the face matches the body.
+            A close-up of this character's face, for example a crop of the photo the character was made from. A close-up you add here is lined up with the painted face and painted as it is; the colours stay the painting's so the face matches the body.
           </div>
           <div className="muted small">
-            Best: the face from the front, in soft light, cropped from the top of the hair to the chin. Another expression is fine. If the drawn close-up does not pass the checks, your picture is lined up with the painted face directly instead, which needs the same expression and angle.
+            Best: the face from the front, in soft light, cropped from the top of the hair to the chin, with the painting's expression and angle. If it cannot be lined up, the app draws a close-up with your picture's features instead.
           </div>
           {current && (
             <div className="row-gap">
@@ -227,8 +228,16 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
                 <img src={current} alt="Your close-up of the face" className="own-face-closeup-thumb" />
               </a>
               <span className="muted small">
-                In use: every clean-up of this asset paints the face from it.
-                {usedOn?.own ? (usedOn.used ? ' The version shown was painted from it.' : ' The version shown could not use it (see the quality checks).') : ''}
+                {fromForm
+                  ? 'In use: the face photo from the new asset form. Every clean-up of this asset draws the face close-up with its features.'
+                  : 'In use: every clean-up of this asset paints the face from it when it can be lined up.'}
+                {usedOn?.own
+                  ? usedOn.used
+                    ? ' The version shown was painted from it.'
+                    : ' The version shown could not use it (see the quality checks).'
+                  : usedOn?.guide === 'own' && usedOn.used
+                    ? ' The version shown was painted from a close-up drawn with its features.'
+                    : ''}
               </span>
               <button type="button" className="link small" disabled={busy} onClick={remove} title="Stop using your close-up; the app draws one again">
                 Remove

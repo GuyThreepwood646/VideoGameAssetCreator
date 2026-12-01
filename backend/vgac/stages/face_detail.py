@@ -479,7 +479,10 @@ def _picture_checks(metrics: dict[str, Any]) -> list[dict[str, Any]]:
                                 "before": fd.get("sharpness_before"), "match": round(match, 3), "texels": fd.get("face_texels_after"),
                                 "source": source_words(fd), "closeup_not_used": CLOSEUP_REASONS.get(cu.get("reason") or "", "")
                                 if cu.get("wanted") and not cu.get("used") else "",
-                                "closeup_own": bool(cu.get("own")), "closeup_notes": "; ".join(cu.get("notes") or []) if cu.get("used") else "",
+                                "closeup_own": bool(cu.get("own")),
+                                # painted from the person's picture with nothing drawn: another run gives the same face
+                                "closeup_same": bool(cu.get("own") and cu.get("used") and not cu.get("tries")),
+                                "closeup_notes": "; ".join(cu.get("notes") or []) if cu.get("used") else "",
                                 "density_note": dens.get("note") or "", "level": dens.get("level") or "standard"})]
 
 
@@ -767,13 +770,14 @@ def guide_picture(sc: StageContext, params: dict[str, Any], own: Path | None) ->
 
 
 # --- Your own close-up of the face ----------------------------------------------------------------------------------
-# The person may give the face pass their own close-up (library.own_face_closeup, added in the clean-up step). It is
-# used instead of the drawn one, whatever the painting's size: framed like the painted crop first (frame_own: one
-# scale and shift found by matching its features against the painting's), then the same guard as a drawn close-up,
-# which moves any feature that sits a little off back onto the painting's place. Because the person chose it, only the
-# reasons that would paint the features in the wrong place stop it (OWN_HARD); a different likeness, style or colour
-# is recorded as a note (closeup.notes) and the picture is still used. As for a drawn close-up, the painting gives the
-# broad colour and light, the close-up the fine detail (closeup_source), so the face still matches the body.
+# The person may give the face pass their own close-up (library.own_face_closeup, added in the clean-up step or taken
+# from the New asset form). One added in the clean-up step is used instead of a drawn one, whatever the painting's size,
+# unless it cannot be lined up; the form's guides a drawn one first. It is framed like the painted crop first
+# (frame_own: one scale and shift found by matching its features against the painting's), then the same guard as a drawn
+# close-up, which moves any feature that sits a little off back onto the painting's place. Because the person chose it,
+# only the reasons that would paint the features in the wrong place stop it (OWN_HARD); a different likeness, style or
+# colour is recorded as a note (closeup.notes) and the picture is still used. As for a drawn close-up, the painting gives
+# the broad colour and light, the close-up the fine detail (closeup_source), so the face still matches the body.
 OWN_HARD = ("no_features", "moved", "off_model", "not_found")
 OWN_SCALES = (0.35, 2.0)  # how much larger or smaller than the painted crop's head the person's head may be
 OWN_FILE = "own_face_closeup.png"
@@ -824,6 +828,13 @@ def own_closeup_file(sc: StageContext, params: dict[str, Any]) -> Path | None:
 
     p = library.own_face_closeup(a.project_id, a.id, getattr(sc, "settings", None))
     return p if p.is_file() else None
+
+
+def own_origin(sc: StageContext) -> str:
+    """Where the person's close-up was given: "upload" or "form" (own_images.face_closeup_origin)."""
+    from .. import own_images
+
+    return own_images.face_closeup_origin(getattr(sc, "db", None), sc.asset, getattr(sc, "settings", None))
 
 
 def square_picture(path: Path, size: int = 1024, background: float = 0.25) -> np.ndarray:
@@ -1617,10 +1628,11 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     if not reachable and own is None:
         return _skipped("no_card", t0, record)
 
-    # A. The close-up. With a picture of the real face (your own close-up, or the face feature photo) the close-up is
-    # drawn from the painted crop guided by it (guide_picture). Otherwise, or when no guided one passes the check: your
-    # own close-up lined up directly, else a close-up drawn from the crop alone when the painting has fewer pixels
-    # across the face than the texture will hold.
+    # A. The close-up. A close-up uploaded for step 4 is lined up with the painting and painted as it is. When it cannot
+    # be, or with a photo of the New asset form, the close-up is drawn from the painted crop guided by that picture
+    # (guide_picture). When no guided one passes the check: the form's picture lined up directly. With no picture of
+    # your own: a close-up drawn from the crop alone when the painting has fewer pixels across the face than the texture
+    # will hold.
     wanted = plan_density(choice, budget_tex, atlas, None)["target"]
     picture, colour_source, method, source = crop, None, METHOD_UNSHARPENED, "painting"
     look_style = getattr(sc, "style", None) or {}
@@ -1731,8 +1743,44 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
             closeup["tries"] = [{k: t.get(k) for k in keys} for t in tries]
             closeup["draws"] = len(tries)
 
+    async def line_up() -> tuple[dict[str, Any], Path | None]:
+        """The person's picture framed like the painted crop and checked: (its record, the picture to paint from, or None
+        when it cannot be used)."""
+        sc.progress(0.77, "Lining up your close-up of the face")
+        mine: dict[str, Any] = {"own": True}
+        try:
+            own_copy = out_dir / OWN_FILE
+            shutil.copy2(own, own_copy)  # the version keeps the picture it was painted from
+            framed_path = out_dir / "own_face_closeup_framed.png"
+            framed = await asyncio.to_thread(frame_own, glb, Path(base), crop, own_copy, framed_path)
+            mine["framing"] = {k: framed.get(k) for k in ("score", "coarse_score", "alignment")}
+            if not framed["ok"]:
+                mine.update(used=False, reason=framed.get("reason") or "not_found")
+                return mine, None
+            guard = await asyncio.to_thread(closeup_guard, glb, Path(base), crop, framed_path, found["painted_head_px"], photo,
+                                            False, look == "painted")
+            mine.update({k: v for k, v in guard.items() if k not in ("ok", "reason")})
+            hard, notes = own_verdict(guard, photo, look == "painted")
+            mine.update(used=hard is None, reason=hard, notes=[CLOSEUP_REASONS[n] for n in notes])
+            if hard is not None:
+                return mine, None
+            merged = await asyncio.to_thread(closeup_source, crop, use_closeup(guard, framed_path), found["painted_head_px"],
+                                             out_dir / "painted_head_closeup_merged.png")
+            return mine, merged
+        except (JobCancelled, asyncio.CancelledError):
+            raise
+        except Exception as e:  # noqa: BLE001  (a picture that cannot be used: the paths below)
+            mine.update(used=False, reason="own_error", error=str(e)[:300])
+            return mine, None
+
     t1 = time.time()
-    if guide is not None:
+    mine: dict[str, Any] | None = None  # the record of the person's picture lined up, once tried
+    if own is not None and own_origin(sc) == "upload":
+        mine, merged = await line_up()
+        if merged is not None:
+            closeup.update(mine)
+            picture, colour_source, method, source = merged, merged, METHOD_OWN, "closeup"
+    if guide is not None and source == "painting":
         sc.progress(0.77, "Drawing a close-up of the face, guided by your picture of it")
         closeup.update(guided=True, guide=guide[1])
         try:
@@ -1755,32 +1803,17 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
             closeup.update(used=False, reason="error", error=str(e)[:300],
                            **({"face_lora_failed": True} if isinstance(e, LoraCheckFailed) else {}))
     if source == "painting" and own is not None:
-        sc.progress(0.77, "Lining up your close-up of the face")
-        closeup["own"] = True
-        try:
-            own_copy = out_dir / OWN_FILE
-            shutil.copy2(own, own_copy)  # the version keeps the picture it was painted from
-            framed_path = out_dir / "own_face_closeup_framed.png"
-            framed = await asyncio.to_thread(frame_own, glb, Path(base), crop, own_copy, framed_path)
-            closeup["framing"] = {k: framed.get(k) for k in ("score", "coarse_score", "alignment")}
-            if not framed["ok"]:
-                closeup.update(used=False, reason=framed.get("reason") or "not_found")
-            else:
-                guard = await asyncio.to_thread(closeup_guard, glb, Path(base), crop, framed_path, found["painted_head_px"], photo,
-                                                False, look == "painted")
-                closeup.update({k: v for k, v in guard.items() if k not in ("ok", "reason")})
-                hard, notes = own_verdict(guard, photo, look == "painted")
-                closeup["used"] = hard is None
-                closeup["reason"] = hard
-                closeup["notes"] = [CLOSEUP_REASONS[n] for n in notes]
-                if hard is None:
-                    merged = await asyncio.to_thread(closeup_source, crop, use_closeup(guard, framed_path), found["painted_head_px"],
-                                                     out_dir / "painted_head_closeup_merged.png")
-                    picture, colour_source, method, source = merged, merged, METHOD_OWN, "closeup"
-        except (JobCancelled, asyncio.CancelledError):
-            raise
-        except Exception as e:  # noqa: BLE001  (a picture that cannot be used: today's path)
-            closeup.update(used=False, reason="own_error", error=str(e)[:300])
+        if mine is None:
+            mine, merged = await line_up()
+            closeup.update(mine)
+            if merged is not None:
+                picture, colour_source, method, source = merged, merged, METHOD_OWN, "closeup"
+                if closeup.get("guided"):
+                    closeup["guided"] = False  # the guided close-ups were refused: the face is not painted from one
+        else:
+            closeup.update(mine)  # tried first and refused, and no guided close-up passed: the record says why
+    elif mine is not None and not mine["used"]:
+        closeup["own_refused"] = mine["reason"]  # painted from a close-up drawn guided by the picture instead
     elif source == "painting" and reachable and (closeup_wanted(params, crop_px, wanted) if guide is not None else closeup["wanted"]):
         # also after guided close-ups that did not pass (a face feature photo with another expression): the plain close-up
         sc.progress(0.77, "Drawing a close-up of the painted face")

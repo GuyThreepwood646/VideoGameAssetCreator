@@ -15,6 +15,8 @@ import {
   MAX_FEATURES,
   peopleLine,
   slot,
+  TOO_SMALL_FACE,
+  tooSmallForCloseup,
   usedFeatures,
   WHOLE_WARNING,
   wholeWithOthers,
@@ -148,6 +150,7 @@ export function FeaturePhotos({ slots, onChange, startFrom, category, disabled =
                 hint={ROLE_HINT[s.role]}
                 disabled={disabled}
               />
+              {tooSmallForCloseup(s, category) && <div className="tool-note small">{TOO_SMALL_FACE}</div>}
               {s.picture && s.role !== 'face' && roles.includes('face') && cropsFace(s.role, category) && (
                 <button type="button" className="link small" disabled={disabled} onClick={() => setCropFrom(s.picture)} title="Drag a box around the face; the crop is added as the Face photo">
                   Crop the face from it

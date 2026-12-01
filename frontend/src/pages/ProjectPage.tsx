@@ -761,7 +761,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
       rememberConceptModel(a.id, model && model !== suggestion?.model ? model : null)
       if (fromModel && modelFile) {
         // A face photo with a model is the step 4 face close-up only: nothing is drawn for a model the person has.
-        if (features[0]) await api.setFaceCloseup(a.id, features[0].picture!.dataUrl)
+        if (features[0]) await api.setFaceCloseup(a.id, features[0].picture!.dataUrl, true)
         // The model is read on step 3; Autopilot can carry on from there once the model is in.
         setModelProgress(0)
         try {

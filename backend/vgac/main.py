@@ -988,6 +988,8 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
         db.refresh(a)
     face_closeup = compose.keep_face_closeup(a, features)
     extra: dict[str, Any] = {"face_closeup": True} if face_closeup else {}
+    if compose.face_closeup_too_small(a, features):
+        extra["face_closeup_too_small"] = True
     if compose.needs_drawing(features, picture):
         started = compose.start(db, a, features, picture, edit_addons=edit_addons)
         db.refresh(a)

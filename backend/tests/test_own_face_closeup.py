@@ -9,9 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from PIL import Image
 
-from vgac import face
+from vgac import face, library
 from vgac.stages import face_detail as fd
 
 from test_api import _project_asset, client, fake_execute  # noqa: F401  (fixtures)
@@ -70,8 +71,9 @@ def test_coarse_frame_finds_a_head_drawn_much_larger_and_off_centre():
 # --- the pass with your own close-up -------------------------------------------------------------------------------
 
 
-def _own(tmp_path: Path, monkeypatch) -> Path:
+def _own(tmp_path: Path, monkeypatch, origin: str = "upload") -> Path:
     own = tmp_path / "own_src.png"
+    monkeypatch.setattr(fd, "own_origin", lambda sc: origin)
     Image.new("RGB", (300, 400), (180, 140, 120)).save(own)
     monkeypatch.setattr(fd, "own_closeup_file", lambda sc, params: None if params.get("face_closeup_own") is False else own)
 
@@ -99,9 +101,10 @@ def test_your_own_close_up_is_used_instead_of_drawing_one(tmp_path, stubbed, mon
     assert fd.source_words(r).startswith("your own close-up")
 
 
-def test_your_own_close_up_guides_a_drawn_close_up_first(tmp_path, stubbed, monkeypatch):
+def test_a_form_photo_guides_a_drawn_close_up_first(tmp_path, stubbed, monkeypatch):
     calls, glb, maps = stubbed
-    _own(tmp_path, monkeypatch)
+    _own(tmp_path, monkeypatch, "form")
+    monkeypatch.setattr(fd, "frame_own", lambda *a: pytest.fail("a form photo is lined up only when no drawn close-up passes"))
     guarded = []
 
     def guard(glb_, base, crop, cu, px, photo=False, guided=False, painted=False):
@@ -118,9 +121,9 @@ def test_your_own_close_up_guides_a_drawn_close_up_first(tmp_path, stubbed, monk
     assert "guided by your picture" in fd.source_words(r)
 
 
-def test_a_refused_guided_close_up_falls_back_to_lining_up_your_own(tmp_path, stubbed, monkeypatch):
+def test_a_refused_guided_close_up_falls_back_to_lining_up_the_form_photo(tmp_path, stubbed, monkeypatch):
     calls, glb, maps = stubbed
-    _own(tmp_path, monkeypatch)
+    _own(tmp_path, monkeypatch, "form")
     fixed = tmp_path / "face" / "fixed.png"
 
     def guard(glb_, base, crop, cu, px, photo=False, guided=False, painted=False):
@@ -135,6 +138,180 @@ def test_a_refused_guided_close_up_falls_back_to_lining_up_your_own(tmp_path, st
     assert [k for k, _ in calls["redraw"]] == ["face_closeup_guided", "face_closeup_guided_2"]  # two guided tries
     assert r["closeup"]["own"] and r["closeup"]["used"] and r["method"] == fd.METHOD_OWN
     assert [t["prompt"] for t in r["closeup"]["tries"]] == ["guided", "guided"]
+    # the record says the face was painted from the picture itself, not from a drawn close-up
+    assert not r["closeup"]["guided"] and "face_guide" not in res["files"] and fd.source_words(r).startswith("your own close-up")
+
+
+# --- an upload from step 4 is lined up first --------------------------------------------------------------------------
+
+
+def _upload(tmp_path, stubbed, monkeypatch, lines_up: bool, guided_ok: bool = False, params=None, origin="upload", card=True):
+    """Run the pass with a picture on file: (what happened in order, the face record, the result)."""
+    calls, glb, maps = stubbed
+    _own(tmp_path, monkeypatch, origin)
+    fixed = tmp_path / "face" / "fixed.png"
+    events: list[str] = []
+    framed, drawn = fd.frame_own, fd.redraw
+
+    def frame_own(*a):
+        events.append("line up")
+        return framed(*a)
+
+    async def redraw(sc, instance, crop, seed, dest, prompt=fd.REDRAW_PROMPT, key="face_redraw", *args, **kw):
+        events.append(key)
+        return await drawn(sc, instance, crop, seed, dest, prompt, key, *args, **kw)
+
+    def guard(glb_, base, crop, cu, px, photo=False, guided=False, painted=False):
+        if guided:
+            return {"ok": guided_ok, "reason": None if guided_ok else "likeness", "likeness": 0.95 if guided_ok else 0.8,
+                    "feature_move": 0.003, "registered": None, "source_face_px": 459.0}
+        Image.new("RGB", (8, 8)).save(fixed)
+        return {"ok": True, "reason": None, "likeness": 0.98, "feature_move": 0.01 if lines_up else 0.3,
+                "registered": str(fixed), "source_face_px": 459.0}
+
+    async def borrow(**kw):
+        events.append("claim" if "only" in kw and kw["only"] else "borrow")
+        return None, "no second card"
+
+    async def ask(kind=None, avoid=None, only=None, **kw):
+        return await borrow(only=only)
+
+    monkeypatch.setattr(fd, "frame_own", frame_own)
+    monkeypatch.setattr(fd, "redraw", redraw)
+    monkeypatch.setattr(fd, "closeup_guard", guard)
+    if not card:
+        monkeypatch.setattr(fd, "image_instance", lambda sc: None)
+    sc = _SC(tmp_path, 2048)
+    sc.ctx = SimpleNamespace(borrow=ask)
+    res = asyncio.run(fd.run(sc, glb, maps, REC, {"face_density": "standard", **(params or {})}))
+    return events, res["metrics"]["face_detail"], res
+
+
+def test_an_upload_that_lines_up_is_painted_with_nothing_drawn_or_claimed(tmp_path, stubbed, monkeypatch):
+    events, r, res = _upload(tmp_path, stubbed, monkeypatch, lines_up=True)
+    assert events == ["line up"]
+    c = r["closeup"]
+    assert r["source"] == "closeup" and r["method"] == fd.METHOD_OWN and c["own"] and c["used"] and not c.get("guided")
+    assert res["files"]["face_closeup"].name == fd.OWN_FILE and "face_guide" not in res["files"]
+    assert fd.source_words(r).startswith("your own close-up")
+
+
+def test_an_upload_that_cannot_be_lined_up_then_guides_a_drawn_one(tmp_path, stubbed, monkeypatch):
+    events, r, res = _upload(tmp_path, stubbed, monkeypatch, lines_up=False, guided_ok=True)
+    assert events == ["line up", "claim", "borrow", "face_closeup_guided"]
+    c = r["closeup"]
+    assert r["method"] == fd.METHOD_GUIDED and c["guided"] and c["guide"] == "own" and c["used"] and c["reason"] is None
+    assert not c.get("own") and c["own_refused"] == "moved" and "notes" not in c
+    assert res["files"]["face_closeup"].name == "painted_head_closeup_guided.png"
+
+
+def test_an_upload_refused_both_ways_ends_in_the_sharpening_redraw(tmp_path, stubbed, monkeypatch):
+    events, r, res = _upload(tmp_path, stubbed, monkeypatch, lines_up=False)
+    assert events == ["line up", "claim", "borrow", "face_closeup_guided", "face_closeup_guided_2", "face_redraw"]
+    c = r["closeup"]
+    assert r["source"] == "painting" and c["own"] and c["used"] is False and c["reason"] == "moved" and "face_closeup" not in res["files"]
+    assert [t["prompt"] for t in c["tries"]] == ["guided", "guided"]
+
+
+def test_a_form_photo_is_handled_in_the_order_it_always_was(tmp_path, stubbed, monkeypatch):
+    events, r, _ = _upload(tmp_path, stubbed, monkeypatch, lines_up=False, origin="form")
+    assert events == ["claim", "borrow", "face_closeup_guided", "face_closeup_guided_2", "line up", "face_redraw"]
+    assert r["closeup"]["own"] and r["closeup"]["reason"] == "moved" and "own_refused" not in r["closeup"]
+
+
+@pytest.mark.parametrize("origin", ["upload", "form"])
+@pytest.mark.parametrize("params,card", [({"face_closeup_guided": False}, True), ({"face_closeup": False}, True), ({}, False)])
+def test_with_the_guide_off_or_no_card_either_picture_is_only_lined_up(tmp_path, stubbed, monkeypatch, origin, params, card):
+    events, r, _ = _upload(tmp_path, stubbed, monkeypatch, lines_up=True, params=params, origin=origin, card=card)
+    assert events == ["line up"] and r["method"] == fd.METHOD_OWN
+    again, r, _ = _upload(tmp_path, stubbed, monkeypatch, lines_up=False, params=params, origin=origin, card=card)
+    assert again == ["line up", "face_redraw"] and r["source"] == "painting"
+
+
+# --- where the kept picture was given -----------------------------------------------------------------------------
+
+
+def _origin(client, a) -> str | None:
+    return client.get(f"/api/assets/{a['id']}/face-closeup").json().get("origin")
+
+
+def _record(settings, p, a) -> Path:
+    return library.own_face_closeup_origin(p["id"], a["id"], settings)
+
+
+def _form_asset(client, size=(256, 256), picture=True):
+    p = client.post("/api/projects", json={"name": "P"}).json()
+    body = {"name": "knight", "category": "humanoid", "style_preset": "painted", "prompt": "a knight",
+            "features": [{"role": "face", "image": _png_b64(size)}]}
+    if picture:
+        body["image"] = _png_b64((600, 800))
+    r = client.post(f"/api/projects/{p['id']}/assets", json=body)
+    assert r.status_code == 201, r.text
+    return p, r.json()
+
+
+def test_the_step_4_button_records_an_upload_and_the_model_file_route_a_form_photo(client):
+    _, a = _project_asset(client)
+    url = f"/api/assets/{a['id']}/face-closeup"
+    assert client.post(url, json={"image": _png_b64()}).json()["origin"] == "upload"
+    assert client.post(url, json={"image": _png_b64(), "from_form": True}).json()["origin"] == "form"
+
+
+@pytest.mark.parametrize("picture", [True, False])
+def test_the_new_asset_form_records_a_form_photo(client, picture):
+    _, a = _form_asset(client, picture=picture)
+    assert a["face_closeup"] and _origin(client, a) == "form"
+
+
+def test_replacing_a_form_photo_in_step_4_makes_it_an_upload_even_with_the_same_picture(client):
+    _, a = _form_asset(client, picture=False)
+    client.post(f"/api/assets/{a['id']}/face-closeup", json={"image": _png_b64()})
+    assert _origin(client, a) == "upload"
+
+
+def test_removing_the_close_up_removes_its_record(client, settings):
+    p, a = _form_asset(client)
+    assert _record(settings, p, a).is_file()
+    assert client.delete(f"/api/assets/{a['id']}/face-closeup").json() == {"image": None, "updated": None}
+    assert not _record(settings, p, a).is_file()
+
+
+def test_a_picture_with_no_record_is_a_form_photo_when_step_1_was_combined_from_it(client, settings):
+    p, a = _form_asset(client, picture=False)  # drawn from the description: the face photo is kept on the step 1 version
+    _record(settings, p, a).unlink()
+    assert _origin(client, a) == "form"
+    Image.new("RGB", (256, 256), (20, 30, 40)).save(library.own_face_closeup(p["id"], a["id"], settings))
+    assert _origin(client, a) == "upload"  # another picture
+
+
+def test_a_picture_with_no_record_and_no_combined_photo_is_an_upload(client, settings):
+    p, a = _project_asset(client)
+    client.post(f"/api/assets/{a['id']}/face-closeup", json={"image": _png_b64()})
+    _record(settings, p, a).unlink()
+    assert _origin(client, a) == "upload"
+
+
+def test_a_picture_replaced_by_hand_in_the_library_counts_as_an_upload(client, settings):
+    p, a = _form_asset(client)
+    assert _origin(client, a) == "form"
+    Image.new("RGB", (256, 256), (20, 30, 40)).save(library.own_face_closeup(p["id"], a["id"], settings))
+    assert _record(settings, p, a).is_file() and _origin(client, a) == "upload"  # the record is of another file
+
+
+def test_the_face_check_offers_no_new_face_while_the_picture_itself_is_painted():
+    ran = {"ran": True, "source": "closeup", "sharpness_after": 0.4, "feature_match_after": 0.9}
+    own = fd.face_checks({"face_detail": {**ran, "closeup": {"own": True, "used": True}}})[0]
+    assert "same face" in own["help"] and own["fix"]["label"] == "Clean up again (same face)"
+    for closeup in ({"own": True, "used": True, "tries": [{}]}, {"guided": True, "guide": "own", "used": True, "tries": [{}]}, {}):
+        other = fd.face_checks({"face_detail": {**ran, "closeup": closeup}})[0]
+        assert "same face" not in other["help"] and other["fix"]["label"] == "Paint the face again"
+
+
+def test_a_face_photo_too_small_to_keep_is_reported(client):
+    _, a = _form_asset(client, size=(100, 200), picture=False)
+    assert a["face_closeup_too_small"] and "face_closeup" not in a and _origin(client, a) is None
+    _, b = _form_asset(client)
+    assert "face_closeup_too_small" not in b
 
 
 def test_a_guided_close_up_may_differ_more_in_hair_colour():
@@ -191,8 +368,6 @@ def test_face_closeup_own_false_ignores_the_picture(tmp_path, stubbed, monkeypat
 
 
 def test_own_closeup_file_reads_the_assets_picture(tmp_path, monkeypatch, settings):
-    from vgac import library
-
     a = SimpleNamespace(project_id="p1", id="a1")
     sc = SimpleNamespace(asset=a, settings=settings)
     assert fd.own_closeup_file(sc, {}) is None

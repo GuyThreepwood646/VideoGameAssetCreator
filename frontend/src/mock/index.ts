@@ -605,7 +605,7 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
   // ONE picture combined from all of them (the person's own picture first), unless the only ones are faces.
   const face = a.category === 'humanoid' ? features.find((f) => f.role === 'face') : undefined
   const extra = face ? { face_closeup: true } : {}
-  if (face) faceCloseups.set(a.id, { image: face.image, updated: Math.floor(Date.now() / 1000) })
+  if (face) faceCloseups.set(a.id, { image: face.image, updated: Math.floor(Date.now() / 1000), origin: 'form' })
   const own = typeof body.image === 'string' ? body.image : null
   if (features.length && (!own || features.some((f) => f.role !== 'face'))) return { ...a, ...extra, compose: composeConcept(a, features, own, body.edit_addons as Record<string, string> | undefined) }
   if (own) return { ...a, ...extra, upload: uploadConcept(a, own, null) }
@@ -886,20 +886,20 @@ function mockEditRecord(choices: Record<string, string> | null | undefined): Rec
 }
 
 // Your own close-up of the face (backend own_images.py), kept per asset.
-const faceCloseups = new Map<string, { image: string; updated: number }>()
+const faceCloseups = new Map<string, { image: string; updated: number; origin?: 'upload' | 'form' }>()
 const closeupState = (aid: string) => {
   const c = faceCloseups.get(aid)
   if (!c) return { image: null, updated: null }
   const path = `projects/mock/assets/${aid}/own/face_closeup.png`
   files.set(path, c.image)
-  return { image: path, updated: c.updated }
+  return { image: path, updated: c.updated, origin: c.origin ?? 'upload' }
 }
 on('GET', '/api/assets/:id/face-closeup', (m) => closeupState(findAsset(m.groups!.id).id))
 on('POST', '/api/assets/:id/face-closeup', (m, body) => {
   const a = findAsset(m.groups!.id)
   if (a.category !== 'humanoid') throw new HttpError(400, 'A face close-up is used only for human characters.')
   checkPicture(body.image, 'close-up')
-  faceCloseups.set(a.id, { image: String(body.image), updated: Math.floor(Date.now() / 1000) })
+  faceCloseups.set(a.id, { image: String(body.image), updated: Math.floor(Date.now() / 1000), origin: body.from_form ? 'form' : 'upload' })
   return closeupState(a.id)
 })
 on('DELETE', '/api/assets/:id/face-closeup', (m) => {

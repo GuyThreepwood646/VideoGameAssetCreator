@@ -251,8 +251,8 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "source_project": {"simple": False, "help": {"meaning": "Paints your own picture's colours and detail onto the side of the model it shows, and the drawn views onto the other sides, so the model looks like the picture; adds about 2 minutes. Automatic does it for characters and creatures on smooth looks; turn it on to try it on other models, or off if it leaves patches.",
                                                  "why": "The 3D builder makes up its colours and they come out soft. Your own picture is used first, then the views drawn from it.",
                                                  "technical": "Picture fitted to a render by outline and optical flow, projected through the UVs with depth, edge and stretch limits (vgac/srcproject.py)"}},
-    "face_closeup_guided": {"simple": False, "help": {"meaning": "With a picture of the real face (your own close-up in this step, or the face picture given with the new asset), the close-up is drawn with that face's features.",
-                                                      "why": "The close-up keeps the painting's pose, expression and light and takes the eyes, nose, mouth, skin and hair from your picture, so the model looks more like the person. Without a face picture this changes nothing.",
+    "face_closeup_guided": {"simple": False, "help": {"meaning": "With a face photo given with the new asset, the close-up is drawn with that face's features. A close-up added in step 4 is painted as it is, and guides a drawn one only when it cannot be lined up.",
+                                                      "why": "A drawn close-up keeps the painting's pose, expression and light and takes the eyes, nose, mouth, skin and hair from your picture. Off draws no close-up from your picture: it is only lined up with the painted face. Without a face picture this changes nothing.",
                                                       "technical": "Qwen-Image-Edit with the painted crop as Picture 1 and the face picture as Picture 2; two tries, each checked like any close-up"}},
     "quarter_pictures": {"simple": False, "help": {"meaning": "Whether the two three-quarter pictures from step 2 are painted onto the model, the head included.",
                                                     "why": "They fill in the cheeks and the sides of the head. If the head shows a second ear or a seam on the cheek, try it off: the front, side and back pictures still paint the model.",
@@ -1091,7 +1091,7 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                          + (" Your close-up differs from the painting: {closeup_notes}." if _var(c, "closeup_notes") else "")
                          + (" {texels:n} texels (texture pixels) across the face." if _var(c, "texels") else "")
                          + (" {density_note}" if _var(c, "density_note") else "")),
-        "fail": lambda c: {
+        "fail": lambda c: ({
             "no_card": "The face was not painted from the picture: no graphics card that draws pictures was free.",
             "not_lined_up": "The face was not painted from the picture: the picture's face could not be lined up with the model's.",
             "poor_fit": ("The face was left as it was, not painted from the picture, because the picture could not be lined up with "
@@ -1109,10 +1109,14 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
             "eye_under_hair": ("The face was painted, but {eye_words} {eye_verb} not: the model's hair covers that eye, although the picture shows it. "
                                "Painting the face again cannot change that; building the 3D model again can give hair that leaves the eye free."),
             "eye_blurry": "The face was painted, but {eye_words} came out blurry, much softer than the picture's.",
-        }.get(_var(c, "reason") or "", "The face does not match the picture yet."),
+        }.get(_var(c, "reason") or "", "The face does not match the picture yet.")
+            + (" It was painted from your own close-up, so cleaning up again gives the same face: replace or remove your "
+               "close-up in step 4 to get a different one." if _var(c, "closeup_same") and _var(c, "reason") not in
+               ("eye_under_hair", "misplaced", "poor_fit") else "")),
         "fix": lambda c: ({"stage": "mesh", "params": {}} if _var(c, "reason") in ("eye_under_hair", "misplaced", "poor_fit")
                           else {"stage": "prep", "params": {"face_detail": True, "face_seed": None, "face_closeup_seed": None, "face_closeup_seed_2": None}}),
-        "fix_label": lambda c: "Build the 3D model again" if _var(c, "reason") in ("eye_under_hair", "misplaced", "poor_fit") else "Paint the face again",
+        "fix_label": lambda c: ("Build the 3D model again" if _var(c, "reason") in ("eye_under_hair", "misplaced", "poor_fit")
+                                else "Clean up again (same face)" if _var(c, "closeup_same") else "Paint the face again"),
     },
     # The person's face LoRA (face_addons) could not be checked on the card twice, so the close-up was not drawn with it
     # (stages/face_detail.py face_lora_checks). A warning only: the model itself is fine.
