@@ -347,7 +347,9 @@ knee_R ankle_L ankle_R heel_L heel_R toe_L toe_R` and `tip_<thumb|index|middle|r
 found (`_L` is the character's own left).
 
 - `GET /api/versions/{vid}/marks`: `{version_id, state ("sure" | "check" | "edited"), pictures {view: {path, size, found}},
-  marks {view: {mark: {x, y, source ("app" | "you"), sure, guessed, stale, seen}}} (yours over the app's), automatic {view:
+  rev, rev_from, done (what the person did, in words), removed [{view, mark as `joint`, by (the version it was removed on)}],
+  marks {view: {mark: {x, y, source ("app" | "you"), sure, guessed, stale, seen, removed}}} (yours over the app's; a removed
+  mark has x and y null and is not sure), automatic {view:
   {mark: {x, y}}}, placeholders {view: {mark: {x, y}}} (where a not-seen mark goes when placed by hand), to_check [{view, joint, name, why, guessed, words}] (joint null for a test between pictures),
   stale [{view, joint, name}], tests {name: bool}, hands {view: {left|right: {found, score}}}, names {mark: plain name},
   required, accepted, stop}`. A version made before marks has them found on the first call. 400 not a character or not
@@ -356,11 +358,19 @@ found (`_L` is the character's own left).
 - `PUT /api/versions/{vid}/marks` `{moves?: [{view, joint, x, y}], accept?: bool}`: your moves go in their own layer
   (the app's marks are kept); `accept` says the marks look right as they stand. Same answer as GET. 400 for an unknown
   view or mark, a position off the picture, or nothing to change.
-- `POST /api/versions/{vid}/marks/reset` `{view?, joint?}`: your moves dropped (one mark, one picture, or all) and any
-  accept. Dropping a mark the app did not see takes it off the picture again. 400 for a `joint` without a `view`, for an
+- `POST /api/versions/{vid}/marks/remove` `{view?, joint?}`: takes marks off (one mark, one picture, or every picture).
+  Same 400s as reset. A removed mark is not asked about, and `body_marks` and the stop do not count it.
+- `PUT /api/versions/{vid}/marks/state` `{rev, moves [{view, joint, x, y, stale}], removed [{view, joint, by}], accepted}`:
+  undo and redo; your moves, removals and accept for this version's pictures, put back whole. 409 when the marks are no
+  longer at `rev`; 400 as for moves, or for a mark both moved and removed.
+- `POST /api/versions/{vid}/marks/reset` `{view?, joint?, removed_only?}`: your moves and removals dropped (one mark, one
+  picture, or all) and any accept. Dropping a mark the app did not see takes it off the picture again. `removed_only` with
+  a `view`: only the marks removed from that picture come back, moves stay. 400 for a `joint` without a `view`, for an
   unknown mark, or for a `view` with no marks on this version.
 - A new step 2 version drawn from another (a redraw, your own view, an added view, Fine-tune) carries the marks: only the
-  views drawn again are found again; your moves on them are kept and marked `stale` until moved again or accepted.
+  views drawn again are found again; your moves on them are kept and marked `stale` until moved again or accepted,
+  and removed marks stay off. Removed marks also stay off when the step is run again (Try again, start over) for the same
+  step 1 picture.
 - `body_marks` is a warning. Autopilot stops on it only when `bodymarks.STOP_WHEN_UNSURE` is on or the version's
   params have `body_marks_stop: true` (both off now).
 
@@ -402,7 +412,7 @@ where a row is still in the old label form.
 Each route below is in the routers under `backend/vgac` (file and line in brackets). Bodies are plain JSON; the code is the reference for their fields.
 
 Versions and the picture steps
-- PUT /api/versions/{vid}/marks/accepted: sets or clears "These look right" on the body marks; used by undo and redo of that step [bodymarks_api.py].
+- PUT /api/versions/{vid}/marks/state: undo and redo of the body marks [bodymarks_api.py].
 - POST /api/versions/{vid}/upscale: a new concept version: the finished picture made bigger [own_images.py].
 - GET /api/versions/{vid}/zip: every file of a version in one .zip [main.py].
 - POST /api/assets/{aid}/open-folder: opens the asset's own folder in the library (every step's files) in the file explorer; -> {opened, folder, front} [main.py].

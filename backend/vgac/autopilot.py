@@ -109,7 +109,7 @@ FACE_HELD_STOP_REASON = (
     "press Resume to carry on as it is.")
 BODY_MARKS_STOP_REASON = (
     "Please check the marks on the body before the 3D steps: the app is not sure where some joints are. Look at Mark the "
-    "body in the side views step (step 2), drag any mark that is wrong or press These look right, then press Resume.")
+    "body in the side views step (step 2), drag any mark that is wrong, remove one whose joint you cannot see, or press These look right, then press Resume.")
 POSE_STOP_ASK_TAIL = (
     " Autopilot never redraws the pose on its own, because a redraw can change your character.")
 POSE_STOP_OFFER = (

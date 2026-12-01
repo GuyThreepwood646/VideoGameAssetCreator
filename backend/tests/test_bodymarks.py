@@ -221,7 +221,7 @@ def test_moves_on_the_new_pictures_work_like_the_others():
     doc = _doc(_all_views())
     BM.apply_moves(doc, [{"view": "back", "joint": "chin", "x": 512, "y": 200}, {"view": "quarter", "joint": "elbow_R", "x": 400, "y": 380}])
     eff = BM.effective(doc)
-    assert eff["back"]["chin"] == {"x": 512.0, "y": 200.0, "source": "you", "sure": True, "guessed": False, "stale": False, "seen": True}
+    assert eff["back"]["chin"] == {"x": 512.0, "y": 200.0, "source": "you", "sure": True, "guessed": False, "stale": False, "seen": True, "removed": False}
     assert "chin" not in BM.placeholders(doc).get("back", {})
     BM.reset(doc, "back")
     assert BM.effective(doc)["back"]["chin"]["x"] is None and BM.effective(doc)["quarter"]["elbow_R"]["source"] == "you"
@@ -274,7 +274,7 @@ def test_these_look_right_accepts_the_set():
     BM.accept(doc)
     assert BM.state(doc) == "edited" and BM.summary(doc)["accepted"]
     c = BM.check(doc, stop=False)
-    assert c["passed"] and "You moved or checked" in c["help"]
+    assert c["passed"] and c["help"] == "You checked marks on the body."
     BM.reset(doc)
     assert doc["accepted"] is None and BM.state(doc) == "check"
 
@@ -518,7 +518,7 @@ def test_put_moves_accept_and_reset(api):
     r = client.put(f"/api/versions/{vid}/marks", json={"moves": [{"view": "front", "joint": "knee_L", "x": 600, "y": 700}]})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["state"] == "edited" and body["marks"]["front"]["knee_L"] == {"x": 600.0, "y": 700.0, "source": "you", "sure": True, "guessed": False, "stale": False, "seen": True}
+    assert body["state"] == "edited" and body["marks"]["front"]["knee_L"] == {"x": 600.0, "y": 700.0, "source": "you", "sure": True, "guessed": False, "stale": False, "seen": True, "removed": False}
     assert body["automatic"]["front"]["knee_L"]["x"] != 600.0
     r = client.put(f"/api/versions/{vid}/marks", json={"accept": True})
     assert r.json()["accepted"] is True
@@ -648,15 +648,342 @@ def test_a_knee_is_guessed_when_its_own_row_shows_one_shape_and_the_three_quarte
     assert _doc(views)["rule"]["views"]["back"]["knee_R"]["guessed"]
 
 
-def test_put_accepted_sets_and_clears_the_flag_and_keeps_the_marks(api):
-    """Undo and redo of "These look right": the flag goes back and forth; the marks are not touched."""
+# --- removed marks -------------------------------------------------------------------------------------------------------
+
+
+def _robe():
+    """Knees and groin hidden: three marks to check."""
+    return _doc(_views(legs_split=0.09, groin_how="hips"))
+
+
+def test_a_removed_mark_has_no_place_is_not_sure_and_is_not_asked_about():
+    doc = _robe()
+    auto = copy.deepcopy((doc["views"], doc["rule"]))
+    for j in ("knee_L", "knee_R", "groin"):
+        BM.remove(doc, "front", j, "v1")
+    assert (doc["views"], doc["rule"]) == auto, "the app's layer and its rule are untouched"
+    assert BM.effective(doc)["front"]["knee_L"] == {"x": None, "y": None, "source": "app", "sure": False, "guessed": False,
+                                                    "stale": False, "seen": False, "removed": True}
+    assert BM.to_check(doc) == [] and BM.state(doc) == "edited" and doc["edited"] == {} and doc["accepted"] is None
+    assert BM.summary(doc)["removed"] == 3 and BM.summary(doc)["edited"] == 0
+    c = BM.check(doc, stop=True)
+    assert c["passed"] and c["help"] == "You removed marks on the body."
+
+
+def test_a_removed_mark_never_reaches_a_camera_or_the_finger_file():
+    doc = _doc({"front": _front()})
+    cam = face.Camera(target=np.array([0.0, 0.9, 0.0]), yaw_deg=0.0, scale=2.0, size=1024)
+    BM.remove(doc, "front", "tip_index_L")
+    BM.remove(doc, "front", "knee_L")
+    seen = []
+
+    def to_camera(view, x, y):
+        seen.append((x, y))
+        return cam, x, y
+
+    got = BM.lift(doc, to_camera)
+    assert "knee_L" not in got and "knee_R" in got and (None, None) not in seen and (0, 0) not in seen
+    out = BM.finger_build_marks(got)
+    assert "Left" not in out and "Left" in out["missing"] and "Right" in out
+
+
+def test_lift_never_passes_on_a_mark_with_no_place(monkeypatch):
+    doc = _doc({"front": _front()})
+    eff = BM.effective(doc)
+    eff["front"]["knee_L"].update(x=None, y=None)
+    monkeypatch.setattr(BM, "effective", lambda d: eff)
+    BM.lift(doc, lambda v, x, y: pytest.fail("a mark with no place") if x is None else None)
+
+
+def test_a_removed_chin_is_not_asked_about_through_the_face_test():
+    doc = _doc(_views(chin_how="mouth"))
+    assert any(c["why"] == ["front_face"] for c in BM.to_check(doc))
+    BM.remove(doc, "front", "chin")
+    assert BM.to_check(doc) == []
+
+
+def test_a_stale_move_that_is_removed_is_no_longer_to_check():
+    doc = _doc(_views())
+    BM.apply_moves(doc, [{"view": "front", "joint": "knee_L", "x": 600, "y": 700}])
+    doc["edited"]["front"]["knee_L"]["stale"] = True
+    BM.remove(doc, "front", "knee_L")
+    assert BM.stale(doc) == [] and BM.state(doc) == "edited"
+
+
+def _stop_version(doc):
+    return SimpleNamespace(stage="turnaround", params={"body_marks_stop": True}, metrics={"checks": [BM.check(doc, stop=True)]})
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_the_stop_never_fires_on_a_picture_with_every_mark_removed(accepted):
+    views = _views(found=False)
+    views["front"]["marks"] = BM.template("front", SIZE, [TOP, BOTTOM])
+    doc = _doc(views)
+    assert autopilot.attention_reason(_stop_version(doc), "block"), "a front picture where no body was found stops"
+    BM.remove(doc, "front")
+    if accepted:
+        BM.accept(doc)
+    v = _stop_version(doc)
+    for stop_on in ("block", "warn"):
+        assert autopilot.attention_reason(v, stop_on) is None and autopilot._passes(v, stop_on)[0]
+    said = v.metrics["checks"][0]["help"]
+    assert said.startswith("You removed every mark from the front picture.")
+    assert ("other pictures" in said) is accepted, "only the other pictures can have been checked"
+
+
+def test_the_stop_still_fires_on_the_other_pictures_tests():
+    views = _all_views()
+    views["back"] = BM.hide_unseen("back", _back(swap=True))
+    doc = BM.remove(_doc(views), "front")
+    assert autopilot.attention_reason(_stop_version(doc), "block")
+    BM.remove(doc, "back")
+    assert autopilot.attention_reason(_stop_version(doc), "block") is None
+
+
+def test_no_sentence_says_checked_when_every_mark_is_removed():
+    doc = BM.accept(BM.remove(_robe()))
+    c = BM.check(doc, stop=True)
+    assert c["passed"] and c["help"] == "You removed every mark on the body." == BM.done_words(doc)
+    assert set(BM.cleared(doc)) == {"front", "left", "right"}
+
+
+def test_moving_or_putting_back_brings_a_removed_mark_back():
+    doc = _robe()
+    BM.remove(doc, "front", "knee_L")
+    BM.remove(doc, "front", "knee_R")
+    BM.apply_moves(doc, [{"view": "front", "joint": "knee_L", "x": 600, "y": 700}])
+    assert BM.effective(doc)["front"]["knee_L"]["source"] == "you" and list(doc["removed"]["front"]) == ["knee_R"]
+    BM.reset(doc, "front", "knee_R")
+    m = BM.effective(doc)["front"]["knee_R"]
+    assert m["source"] == "app" and not m["sure"] and doc["removed"] == {}, "the app's guess is the app's again"
+    assert "knee_R" in [c["joint"] for c in BM.to_check(doc)]
+    BM.remove(doc)
+    BM.accept(doc)
+    BM.unremove(doc, "front")
+    assert BM.cleared(doc) == ["left", "right"] and doc["accepted"] is None
+    BM.reset(doc)
+    assert doc["removed"] == {} and BM.state(doc) == "check"
+
+
+def test_only_a_mark_the_app_has_no_place_for_gets_a_placeholder():
+    doc = _doc(_all_views())
+    BM.apply_moves(doc, [{"view": "back", "joint": "chin", "x": 512, "y": 200}])
+    BM.remove(doc, "back", "chin")
+    BM.remove(doc, "back", "knee_L")
+    assert list(BM.placeholders(doc)["back"]) == ["chin"]
+    assert BM.removed_count(doc) == 1
+
+
+def test_removing_leaves_these_look_right_alone_and_confirms_nothing():
+    doc = BM.accept(_robe())
+    BM.remove(doc, "front", "knee_L")
+    assert doc["accepted"] and doc["edited"] == {}
+
+
+def test_removals_stay_through_a_redraw_also_for_marks_found_later(tmp_path):
+    files = {v: tmp_path / f"{v}.png" for v in BM.MARK_VIEWS}
+    parent = _doc(_views())
+    for v in parent["views"].values():   # no hand was seen on the parent's pictures
+        v["marks"] = {j: m for j, m in v["marks"].items() if j not in BM.TIPS}
+    BM.remove(parent, "left", None, "v1")
+    BM.remove(parent, "front", "knee_L", "v1")
+    doc = BM.carry(parent, files, ["left", "front"], "v2", _counting_finder([]))
+    eff = BM.effective(doc)
+    assert "tip_index_L" in eff["left"] and all(m["x"] is None for m in eff["left"].values())
+    assert eff["front"]["knee_L"]["removed"] and eff["front"]["knee_R"]["x"] is not None
+    assert doc["removed"]["left"]["knee_L"] == "v1", "the version it was removed on is kept"
+    assert eff["back"]["shoulder_L"]["seen"], "a picture the parent did not have is marked afresh"
+    doc["removed"]["left"].pop("knee_L")
+    assert "knee_L" in parent["removed"]["left"], "the parent's own document is not changed"
+
+
+def test_a_document_from_before_removals_reads_the_same_and_is_not_rewritten(tmp_path):
+    p = BM.write(_doc(_views()), tmp_path / "marks.json")
+    raw = p.read_bytes()
+    d = BM.read(p)
+    assert BM.state(d) == "sure" and BM.cleared(d) == [] and BM.done_words(d) == "" and BM.summary(d)["removed"] == 0
+    assert "removed" not in d and p.read_bytes() == raw
+
+
+@pytest.fixture
+def redo_step(tmp_path, fake_finder, monkeypatch):
+    """Step 2 run again for a step 1 picture: `old` is the version it replaces, with its marks file."""
+    concept = SimpleNamespace(id="c" * 32, parent_version_id=None, stage="concept", params={}, metrics={})
+    old = SimpleNamespace(id="o" * 32, parent_version_id=concept.id, stage="turnaround", params={}, metrics={})
+    path = tmp_path / "old_marks.json"
+    pdoc = BM.remove(_doc(_all_views()), "front", "knee_L", old.id)
+    BM.apply_moves(pdoc, [{"view": "front", "joint": "elbow_L", "x": 640, "y": 360}])
+    BM.write(pdoc, path)
+    monkeypatch.setattr(turnaround.library, "version_file", lambda ver, key, settings: path if (ver is old and key == "marks") else None)
+    monkeypatch.setattr(turnaround.handwork, "previous", lambda db, aid, stage: old)
+
+    def run(parent=concept, **params):
+        v = SimpleNamespace(id="n" * 32, parent_version_id=parent.id, stage="turnaround", params=params, metrics={})
+        sc = _sc(tmp_path, v, concept, old, parent)
+        sc.asset.id = "a"
+        turnaround.body_marks(sc, list(BM.MARK_VIEWS))
+        assert "error" not in v.metrics["body_marks"], v.metrics["body_marks"]
+        return BM.read(sc.files["marks"])
+
+    run.path = path
+    return run
+
+
+def test_start_over_for_the_same_picture_keeps_a_removed_mark_off_and_takes_no_moves(redo_step):
+    doc = redo_step()
+    assert doc["removed"] == {"front": {"knee_L": "o" * 32}} and doc["edited"] == {}
+
+
+def test_try_again_keeps_the_marks_removed_on_the_version_it_repeats(redo_step, monkeypatch):
+    monkeypatch.setattr(turnaround.handwork, "previous", lambda *a: None)
+    assert redo_step(again_of="o" * 32)["removed"] == {"front": {"knee_L": "o" * 32}}
+
+
+def test_another_step_1_picture_is_marked_afresh(redo_step):
+    other = SimpleNamespace(id="d" * 32, parent_version_id=None, stage="concept", params={}, metrics={})
+    assert redo_step(parent=other)["removed"] == {}
+
+
+@pytest.mark.parametrize("bad", ["", "{", "[]", '{"format": 1, "removed": ["front"]}', '{"format": 1, "removed": {"front": ["knee_L"]}}'])
+def test_an_unreadable_earlier_marks_file_never_fails_the_step_or_the_marks(redo_step, bad):
+    redo_step.path.write_text(bad, encoding="utf-8")
+    doc = redo_step()
+    assert doc["removed"] == {} and BM.state(doc) == "sure"
+
+
+def test_an_earlier_version_that_cannot_be_looked_up_never_fails_the_step_or_the_marks(redo_step, monkeypatch):
+    def boom(*a):
+        raise RuntimeError("gone")
+    monkeypatch.setattr(turnaround.handwork, "previous", boom)
+    assert redo_step()["removed"] == {}
+
+
+def _marks(client, vid):
+    return client.get(f"/api/versions/{vid}/marks").json()
+
+
+def _state_of(body):
+    """What the panel sends to put the marks back as `body` has them."""
+    return {"moves": [{"view": v, "joint": j, "x": m["x"], "y": m["y"], "stale": m["stale"]} for v, js in body["marks"].items()
+                      for j, m in js.items() if m["source"] == "you"], "removed": body["removed"], "accepted": body["accepted"]}
+
+
+def test_remove_one_one_picture_and_all_then_put_back(api):
     client, ids, _ = api
     vid = ids[("humanoid", "done")]
-    client.put(f"/api/versions/{vid}/marks", json={"moves": [{"view": "front", "joint": "knee_L", "x": 600, "y": 700}]})
-    r = client.put(f"/api/versions/{vid}/marks/accepted", json={"accepted": True})
+    url = f"/api/versions/{vid}/marks"
+    r = client.post(f"{url}/remove", json={"view": "front", "joint": "knee_L"})
     assert r.status_code == 200, r.text
-    assert r.json()["accepted"] is True and r.json()["marks"]["front"]["knee_L"]["x"] == 600.0
-    r = client.put(f"/api/versions/{vid}/marks/accepted", json={"accepted": False})
-    assert r.json()["accepted"] is False and r.json()["marks"]["front"]["knee_L"] == {"x": 600.0, "y": 700.0, "source": "you", "sure": True, "guessed": False, "stale": False, "seen": True}
-    assert client.put(f"/api/versions/{vid}/marks/accepted", json={"accepted": "yes please"}).status_code == 422
-    assert client.put(f"/api/versions/nope/marks/accepted", json={"accepted": True}).status_code == 404
+    body = r.json()
+    assert body["marks"]["front"]["knee_L"]["x"] is None and body["marks"]["front"]["knee_R"]["x"] is not None
+    assert body["removed"] == [{"view": "front", "joint": "knee_L", "by": vid}] and body["done"] == "You removed marks on the body."
+    body = client.post(f"{url}/remove", json={"view": "left"}).json()
+    assert all(m["x"] is None for m in body["marks"]["left"].values()) and body["marks"]["right"]["knee_R"]["x"] is not None
+    body = client.post(f"{url}/remove").json()
+    assert all(m["x"] is None for js in body["marks"].values() for m in js.values()) and body["state"] == "edited"
+    body = client.post(f"{url}/reset", json={"view": "front", "removed_only": True}).json()
+    assert body["marks"]["front"]["knee_L"]["x"] is not None and body["marks"]["left"]["knee_L"]["x"] is None
+    client.put(url, json={"moves": [{"view": "front", "joint": "knee_R", "x": 420, "y": 700}]})
+    client.post(f"{url}/remove", json={"view": "front", "joint": "chin"})
+    body = client.post(f"{url}/reset", json={"view": "front", "removed_only": True}).json()
+    assert body["marks"]["front"]["knee_R"]["source"] == "you", "only the removed marks come back"
+    v = client.get(f"/api/versions/{vid}").json()
+    assert v["metrics"]["body_marks"]["removed"] > 0 and v["metrics"]["body_marks"]["edited"] == 1
+
+
+@pytest.mark.parametrize("call, body", [
+    ("remove", {"view": "top"}), ("remove", {"joint": "knee_L"}), ("remove", {"view": "front", "joint": "liver"}),
+    ("remove", {"view": "front", "joint": "nose"}), ("reset", {"removed_only": True}),
+    ("reset", {"view": "front", "joint": "chin", "removed_only": True}),
+])
+def test_remove_and_reset_refuse_an_unknown_mark(api, call, body):
+    client, ids, _ = api
+    assert client.post(f"/api/versions/{ids[('humanoid', 'done')]}/marks/{call}", json=body).status_code == 400
+
+
+def test_a_whole_removal_is_undone_in_one_call_with_moves_and_stale_marks_as_they_were(api, settings):
+    client, ids, _ = api
+    vid = ids[("humanoid", "done")]
+    url = f"/api/versions/{vid}/marks"
+    from vgac.db import Asset, Version, session_factory
+
+    before = _marks(client, vid)
+    moves = [{"view": v, "joint": j, "x": 500, "y": 500} for v, js in before["marks"].items() for j, m in js.items() if m["x"] is not None]
+    assert len(moves) > 64
+    with session_factory()() as db:
+        v = db.get(Version, vid)
+        p = library.version_dir(db.get(Asset, v.asset_id), v, settings) / "marks.json"
+    doc = BM.apply_moves(BM.read(p), moves)
+    doc["edited"]["front"]["knee_L"]["stale"] = True
+    doc["accepted"] = {"at": "then"}
+    doc["edited"]["top"] = {"chin": {"x": 1, "y": 2, "at": "", "stale": True}}   # held for a picture this version lacks
+    BM.write(doc, p)
+    before = _marks(client, vid)
+    gone = client.post(f"{url}/remove").json()
+    r = client.put(f"{url}/state", json={"rev": gone["rev"], **_state_of(before)})
+    assert r.status_code == 200, r.text
+    after = r.json()
+    assert after["marks"] == before["marks"] and after["removed"] == [] and after["accepted"]
+    assert {(s["view"], s["joint"]) for s in after["stale"]} == {(s["view"], s["joint"]) for s in before["stale"]}
+    assert BM.read(p)["edited"]["top"], "moves held for another picture are left alone"
+    r = client.put(f"{url}/state", json={"rev": after["rev"], **_state_of(gone)})
+    assert r.json()["marks"] == gone["marks"] and r.json()["removed"] == gone["removed"]
+
+
+def test_an_old_undo_never_writes_over_marks_changed_since(api):
+    client, ids, _ = api
+    vid = ids[("humanoid", "done")]
+    url = f"/api/versions/{vid}/marks"
+    old = client.post(f"{url}/remove", json={"view": "front", "joint": "knee_L"}).json()
+    new = client.put(url, json={"moves": [{"view": "front", "joint": "elbow_L", "x": 640, "y": 360}]}).json()
+    assert new["rev_from"] == old["rev"] != new["rev"], "a change says which revision it started from"
+    r = client.put(f"{url}/state", json={"rev": old["rev"], "moves": [], "removed": [], "accepted": False})
+    assert r.status_code == 409 and "changed somewhere else" in r.json()["detail"]
+    assert _marks(client, vid) == {**new, "rev_from": None}
+    assert client.put(f"{url}/state", json={"rev": new["rev"], "moves": [], "removed": [], "accepted": False}).status_code == 200
+
+
+@pytest.mark.parametrize("bad", [
+    '"moves": [{"view": "top", "joint": "knee_L", "x": 1, "y": 1}], "removed": []',
+    '"moves": [{"view": "front", "joint": "nose", "x": 1, "y": 1}], "removed": []',
+    '"moves": [{"view": "front", "joint": "knee_L", "x": 1025, "y": 1}], "removed": []',
+    '"moves": [{"view": "front", "joint": "knee_L", "x": -1, "y": 1}], "removed": []',
+    '"moves": [{"view": "front", "joint": "knee_L", "x": NaN, "y": 1}], "removed": []',
+    '"moves": [{"view": "front", "joint": "knee_L", "x": Infinity, "y": 1}], "removed": []',
+    '"moves": [], "removed": [{"view": "top", "joint": "knee_L"}]',
+    '"moves": [], "removed": [{"view": "front", "joint": "liver"}]',
+    '"moves": [{"view": "front", "joint": "knee_L", "x": 1, "y": 1}], "removed": [{"view": "front", "joint": "knee_L"}]',
+])
+def test_a_bad_state_is_refused_and_changes_nothing(api, bad):
+    client, ids, _ = api
+    vid = ids[("humanoid", "done")]
+    before = _marks(client, vid)
+    r = client.put(f"/api/versions/{vid}/marks/state", headers={"content-type": "application/json"},
+                   content='{"rev": "%s", "accepted": false, %s}' % (before["rev"], bad))
+    assert r.status_code == 400, r.text
+    assert _marks(client, vid) == before
+
+
+def test_undo_of_these_look_right_keeps_the_marks(api):
+    client, ids, _ = api
+    vid = ids[("humanoid", "done")]
+    url = f"/api/versions/{vid}/marks"
+    moved = client.put(url, json={"moves": [{"view": "front", "joint": "knee_L", "x": 600, "y": 700}]}).json()
+    ok = client.put(url, json={"accept": True}).json()
+    r = client.put(f"{url}/state", json={"rev": ok["rev"], **_state_of(moved)}).json()
+    assert r["accepted"] is False and r["marks"] == moved["marks"]
+    r = client.put(f"{url}/state", json={"rev": r["rev"], **_state_of(ok)}).json()
+    assert r["accepted"] is True and r["marks"] == ok["marks"]
+    assert client.put("/api/versions/nope/marks/state", json={"rev": "", "moves": [], "removed": [], "accepted": True}).status_code == 404
+
+
+@pytest.mark.parametrize("call", ["remove", "reset"])
+def test_there_are_no_marks_to_remove_on_other_categories(api, call):
+    client, ids, _ = api
+    r = client.post(f"/api/versions/{ids[('quadruped', 'done')]}/marks/{call}")
+    assert r.status_code == 400 and "human body" in r.json()["detail"]
+
+
+def test_what_to_do_mentions_removing():
+    c = BM.check(_robe(), stop=False)
+    assert "remove it" in c["fix_note"] and "remove" in autopilot.BODY_MARKS_STOP_REASON

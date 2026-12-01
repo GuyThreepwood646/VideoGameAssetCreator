@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { api, libraryUrl, type BodyMarks as Marks, type Mark, type MarkView } from '../../api'
+import { api, libraryUrl, type BodyMarks as Marks, type Mark, type MarkView, ApiError } from '../../api'
 import { Info } from '../../components/Info'
 import { oneSentence } from '../../help'
 import { PictureViewer, Zoomable, type PictureItem } from '../../components/PictureViewer'
 import { useEditHistory } from '../../editHistory'
 import { UndoRedoButtons } from '../../components/UndoRedo'
-import { snapshotState, stateRestorePlan, type MarkState } from './marksHistory'
+import { changedElsewhere, snapshotState, type MarkState } from './marksHistory'
+import { isDrag, nearestMark } from './marksPress'
 
 // Mark the body (step 2): the app's marks on the front picture and one other picture (a three-quarter, side or back
-// view), each draggable; all six open enlarged. The marks are a note on this version's pictures (marks.json): moving one,
-// placing one the app could not see, pressing These look right or putting the app's marks back changes this version only,
-// and the app's own marks are always kept. One mark of yours can be taken back (Remove, or Delete on the mark): a placed
-// one comes off the picture again, a moved one goes back to where the app put it. Joint names are the person's own left and right on every picture.
+// view), each draggable; all six open enlarged. The marks are a note on this version's pictures (marks.json): moving,
+// placing or removing one, pressing These look right or putting the app's marks back changes this version only, and the
+// app's own marks are always kept. Any mark can be removed (tap it, then Remove, or Delete on the mark), or all of a
+// picture's or every picture's; a removed mark stays off, also when its picture is drawn again, until it is put back,
+// moved or placed. Joint names are the person's own left and right on every picture.
 
 const BONES: [string, string][] = [
   ['head_top', 'chin'],
@@ -41,59 +43,120 @@ function shown(view: MarkView, joint: string, m: Mark): boolean {
   return !(joint.endsWith('_L') || joint.endsWith('_R')) || joint.endsWith(own)
 }
 
-// The marks the app could not see on this picture and that can be placed by hand, in the panel's order.
-function unseen(data: Marks, view: MarkView): string[] {
-  const ph = data.placeholders?.[view] ?? {}
+// The marks with no place on this picture that the app has none for either: placed by hand, in the panel's order.
+export function unseen(data: Marks, view: MarkView): string[] {
   const marks = data.marks[view] ?? {}
-  return Object.keys(ph).filter((j) => marks[j] && (marks[j].x === null || marks[j].y === null))
+  return Object.keys(data.placeholders?.[view] ?? {}).filter((j) => marks[j] && marks[j].x === null)
 }
 
-// The marks the app could not see on this picture that you placed, which can be taken off again.
-function placed(data: Marks, view: MarkView): string[] {
-  const auto = data.automatic[view] ?? {}
+// The app's marks the person took off this picture, each of which can be put back where the app had it.
+export function taken(data: Marks, view: MarkView): string[] {
   const marks = data.marks[view] ?? {}
-  return Object.keys(marks).filter((j) => marks[j].source === 'you' && auto[j] && (auto[j].x === null || auto[j].y === null))
+  return Object.keys(marks).filter((j) => marks[j].removed && (data.automatic[view]?.[j]?.x ?? null) !== null)
 }
 
-type MoveFn = (view: MarkView, joint: string, x: number, y: number) => void
-type DropFn = (view: MarkView, joint: string) => void
+// What the panel says about the marks removed from a picture, or null. A removal from an earlier version is named, so a
+// picture drawn again without marks never looks as if the app found nothing.
+export function removedWords(data: Marks, view: MarkView): string | null {
+  const list = taken(data, view)
+  if (!list.length) return null
+  const empty = Object.values(data.marks[view] ?? {}).every((m) => m.x === null)
+  const by = new Map(data.removed.filter((r) => r.view === view).map((r) => [r.joint, r.by]))
+  const earlier = list.filter((j) => by.get(j) !== data.version_id).length
+  const when = earlier === 0 ? '' : earlier === list.length ? ' on an earlier version' : ` (${earlier} of them on an earlier version)`
+  const what = empty ? 'Every mark on this picture was removed' : list.length === 1 ? '1 mark was removed from this picture' : `${list.length} marks were removed from this picture`
+  return `${what}${when}.`
+}
 
-function NotSeen({ data, view, busy, onMove, onDrop }: { data: Marks; view: MarkView; busy: boolean; onMove: MoveFn; onDrop: DropFn }) {
+// The words over each picture: only what can be seen is marked.
+export const ONLY_SEEN = 'Only mark what you can see in this picture. Leave a hidden joint without a mark, or remove its mark.'
+
+export function pictureWords(view: MarkView, found: boolean): string {
+  if (found) return ONLY_SEEN
+  return view === 'front'
+    ? 'The app could not find the body here, so these marks are guesses. Drag the ones you can see into place and remove the rest.'
+    : 'The app could not find the body here. Place only the marks you can see and leave the rest.'
+}
+
+const capital = (t: string) => t.charAt(0).toUpperCase() + t.slice(1)
+
+type MarkFn = (view: MarkView, joint: string) => void
+type Actions = {
+  onMove: (view: MarkView, joint: string, x: number, y: number) => void
+  onRemove: MarkFn
+  onRemoveAll: (view: MarkView) => void
+  onBack: MarkFn
+  onBackAll: (view: MarkView) => void
+  onPick: MarkFn
+}
+type Picked = { view: MarkView; joint: string } | null
+
+// Under a picture: the selected mark with Remove, the marks that can be placed, the removed ones to put back, and Remove
+// all. Nothing here on a version whose marks cannot be changed, except what was removed.
+function MarkTools({ data, view, busy, locked, picked, actions }: { data: Marks; view: MarkView; busy: boolean; locked: boolean; picked: Picked; actions: Actions }) {
+  const marks = data.marks[view] ?? {}
+  const name = (j: string) => data.names[j] ?? j
+  const said = removedWords(data, view)
+  if (locked) return said ? <div className="body-marks-tools small muted">{said}</div> : null
+  const joint = picked?.view === view && marks[picked.joint] && shown(view, picked.joint, marks[picked.joint]) ? picked.joint : null
   const list = unseen(data, view)
-  const yours = placed(data, view)
-  if (!list.length && !yours.length) return null
+  const off = taken(data, view)
+  const any = Object.values(marks).some((m) => m.x !== null)
+  const moved = joint !== null && marks[joint].source === 'you' && (data.automatic[view]?.[joint]?.x ?? null) !== null
   return (
-    <div className="body-marks-unseen small">
+    <div className="body-marks-tools small">
+      {any && (
+        <div className="body-marks-picked" aria-live="polite">
+          <span>{joint ? <strong>{capital(markTitle(name(joint), marks[joint]))}</strong> : <span className="muted">Tap a mark to select it.</span>}</span>
+          {joint && (
+            <button type="button" disabled={busy} onClick={() => actions.onRemove(view, joint)}>
+              Remove the {name(joint)}
+            </button>
+          )}
+          {joint && moved && (
+            <button type="button" className="link" disabled={busy} onClick={() => actions.onBack(view, joint)}>
+              Back to the app's place
+            </button>
+          )}
+          <button type="button" className="link" disabled={busy} onClick={() => actions.onRemoveAll(view)}>
+            Remove all marks on this picture
+          </button>
+        </div>
+      )}
+      {said && (
+        <div>
+          <span>{said}</span>{' '}
+          <button type="button" className="chip" disabled={busy} onClick={() => actions.onBackAll(view)}>
+            Put back {off.length === 1 ? `the ${name(off[0])}` : `all ${off.length}`}
+          </button>
+          {off.length > 1 && (
+            <details>
+              <summary>Put back one</summary>
+              {off.map((j) => (
+                <button key={j} type="button" className="chip" disabled={busy} onClick={() => actions.onBack(view, j)} title={`Puts the ${name(j)} back where the app had it`}>
+                  Put back the {name(j)}
+                </button>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
       {list.length > 0 && (
         <div>
-          <span className="muted">Not seen in this picture{busy ? '' : ' (place one if you can see it, then drag it into place)'}:</span>{' '}
+          <span className="muted">Not seen by the app in this picture (place one only if you can see it, then drag it into place):</span>{' '}
           {list.map((j) => (
             <button
               key={j}
               type="button"
               className="chip"
               disabled={busy}
-              onClick={() => onMove(view, j, data.placeholders![view]![j].x, data.placeholders![view]![j].y)}
-              title={`Puts the ${data.names[j] ?? j} where it usually is, for you to drag into place`}
+              onClick={() => {
+                actions.onMove(view, j, data.placeholders![view]![j].x, data.placeholders![view]![j].y)
+                actions.onPick(view, j)
+              }}
+              title={`Puts the ${name(j)} where it usually is, for you to drag into place`}
             >
-              Place the {data.names[j] ?? j}
-            </button>
-          ))}
-        </div>
-      )}
-      {yours.length > 0 && (
-        <div>
-          <span className="muted">Placed by you{busy ? '' : ' (remove one you placed by mistake)'}:</span>{' '}
-          {yours.map((j) => (
-            <button
-              key={j}
-              type="button"
-              className="chip"
-              disabled={busy}
-              onClick={() => onDrop(view, j)}
-              title={`Takes the ${data.names[j] ?? j} off this picture again`}
-            >
-              Remove the {data.names[j] ?? j}
+              Place the {name(j)}
             </button>
           ))}
         </div>
@@ -120,8 +183,9 @@ type PictureProps = {
   data: Marks
   view: MarkView
   busy: boolean
-  onMove: MoveFn
-  onDrop: DropFn
+  locked: boolean
+  picked: Picked
+  actions: Actions
   // Opens this picture enlarged (the small one on the card).
   onOpen?: () => void
   // Drawn in the picture viewer: fills its stage (Fit), or at the picture's own pixels (Actual size).
@@ -129,17 +193,24 @@ type PictureProps = {
   actual?: boolean
 }
 
+function onScreen(ctm: DOMMatrix, p: { x: number; y: number }): { x: number; y: number } {
+  const s = new DOMPoint(p.x, p.y).matrixTransform(ctm)
+  return { x: s.x, y: s.y }
+}
+
 // The marks are drawn in the picture's own pixels (the svg's viewBox) and a drag is turned back into them through the
 // svg's on-screen transform, so a mark lands on the same picture point at any displayed size, small or enlarged.
-function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false, actual = false }: PictureProps) {
+function MarkedPicture({ data, view, busy: saving, locked, picked, actions, onOpen, large = false, actual = false }: PictureProps) {
   const pic = data.pictures[view]
   const marks = data.marks[view] ?? {}
   const svg = useRef<SVGSVGElement>(null)
-  const [drag, setDrag] = useState<{ joint: string; x: number; y: number } | null>(null)
+  // A press on a mark: where it began on screen, and, once it has travelled far enough to be a drag, where the mark is.
+  const [press, setPress] = useState<{ joint: string; id: number; from: { x: number; y: number }; at: { x: number; y: number } | null } | null>(null)
+  const busy = saving || locked
   if (!pic?.path) return null
   const [w, h] = pic.size
   const r = Math.max(4, Math.round(w / 110))
-  const at = (joint: string) => (drag && drag.joint === joint ? drag : (marks[joint] as { x: number; y: number }))
+  const at = (joint: string) => (press?.at && press.joint === joint ? press.at : (marks[joint] as { x: number; y: number }))
   const toPicture = (ev: PointerEvent) => {
     const el = svg.current
     const ctm = el?.getScreenCTM()
@@ -147,40 +218,51 @@ function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false
     const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse())
     return { x: Math.min(w, Math.max(0, p.x)), y: Math.min(h, Math.max(0, p.y)) }
   }
-  const down = (joint: string) => (ev: PointerEvent<SVGCircleElement>) => {
-    if (busy) return
-    ev.preventDefault()
-    ev.currentTarget.focus({ preventScroll: true })
-    try {
-      ;(ev.target as Element).setPointerCapture(ev.pointerId)
-    } catch {
-      // no capture (a pointer the browser no longer tracks): the drag still follows moves over the mark
+  const joints = Object.keys(marks).filter((j) => shown(view, j, marks[j]))
+  // Every press on the picture comes here: on a mark, or, for a finger, near one (a mark is smaller than a fingertip).
+  const down = (ev: PointerEvent<SVGSVGElement>) => {
+    if (busy || press || ev.button !== 0) return
+    let joint = (ev.target as Element).getAttribute('data-joint')
+    const ctm = svg.current?.getScreenCTM()
+    if (!joint && ev.pointerType === 'touch' && ctm) {
+      const spots = joints.map((j) => ({ joint: j, ...onScreen(ctm, marks[j] as { x: number; y: number }) }))
+      joint = nearestMark(spots, { x: ev.clientX, y: ev.clientY })
     }
-    const p = toPicture(ev)
-    if (p) setDrag({ joint, ...p })
+    if (!joint) return
+    ev.preventDefault()
+    svg.current?.querySelector<SVGCircleElement>(`[data-joint="${joint}"]`)?.focus({ preventScroll: true })
+    actions.onPick(view, joint)
+    try {
+      ev.currentTarget.setPointerCapture(ev.pointerId)
+    } catch {
+      // no capture (a pointer the browser no longer tracks): the drag still follows moves over the picture
+    }
+    setPress({ joint, id: ev.pointerId, from: { x: ev.clientX, y: ev.clientY }, at: null })
   }
-  const move = (ev: PointerEvent<SVGCircleElement>) => {
-    if (!drag) return
+  const move = (ev: PointerEvent<SVGSVGElement>) => {
+    if (!press || ev.pointerId !== press.id) return
+    if (!press.at && !isDrag(press.from, { x: ev.clientX, y: ev.clientY })) return
     const p = toPicture(ev)
-    if (p) setDrag({ ...drag, ...p })
+    if (p) setPress({ ...press, at: p })
   }
-  const up = (ev: PointerEvent<SVGCircleElement>) => {
-    if (!drag) return
-    const d = drag
-    setDrag(null)
+  const up = (ev: PointerEvent<SVGSVGElement>) => {
+    if (!press || ev.pointerId !== press.id) return
+    const d = press
+    setPress(null)
+    if (!d.at) return
     const m = marks[d.joint]
-    if (!m || m.x === null || m.y === null || Math.hypot(m.x - d.x, m.y - d.y) >= 0.5) {
+    if (!m || m.x === null || m.y === null || Math.hypot(m.x - d.at.x, m.y - d.at.y) >= 0.5) {
       // A drag that moved the mark: let go of its focus, so the arrow keys change picture in the enlarged viewer
       // instead of nudging the mark.
-      ev.currentTarget.blur()
-      onMove(view, d.joint, d.x, d.y)
+      svg.current?.querySelector<SVGCircleElement>(`[data-joint="${d.joint}"]`)?.blur()
+      actions.onMove(view, d.joint, d.at.x, d.at.y)
     }
   }
   const key = (joint: string) => (ev: KeyboardEvent<SVGCircleElement>) => {
-    if (drag) return // a drag in progress: its release saves the position, so no key acts on it mid-drag
-    if ((ev.key === 'Delete' || ev.key === 'Backspace') && marks[joint]?.source === 'you' && !busy) {
+    if (press) return // a press in progress: its release saves the position, so no key acts on it mid-drag
+    if ((ev.key === 'Delete' || ev.key === 'Backspace') && !busy) {
       ev.preventDefault()
-      onDrop(view, joint)
+      actions.onRemove(view, joint)
       return
     }
     const step = ev.shiftKey ? 10 : 2
@@ -188,15 +270,23 @@ function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false
     const m = marks[joint]
     if (!d || !m || m.x === null || m.y === null || busy) return
     ev.preventDefault()
-    onMove(view, joint, Math.min(w, Math.max(0, m.x + d[0])), Math.min(h, Math.max(0, m.y + d[1])))
+    actions.onMove(view, joint, Math.min(w, Math.max(0, m.x + d[0])), Math.min(h, Math.max(0, m.y + d[1])))
   }
-  const joints = Object.keys(marks).filter((j) => shown(view, j, marks[j]))
   const stageClass = 'body-marks-stage checker' + (large ? ' large' : '') + (large && actual ? ' actual' : '')
   const stageStyle = large ? (actual ? { width: w, height: h } : undefined) : { aspectRatio: `${w} / ${h}` }
   const marked = (
       <div className={stageClass} style={stageStyle}>
         <img src={libraryUrl(pic.path)} alt={`${SIDE_NAMES[view].toLowerCase()} picture with the body marks`} draggable={false} />
-        <svg ref={svg} viewBox={`0 0 ${w} ${h}`} role="group" aria-label={`Marks on the ${SIDE_NAMES[view].toLowerCase()} picture`}>
+        <svg
+          ref={svg}
+          viewBox={`0 0 ${w} ${h}`}
+          role="group"
+          aria-label={`Marks on the ${SIDE_NAMES[view].toLowerCase()} picture`}
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={() => setPress(null)}
+        >
           {BONES.filter(([a, b]) => joints.includes(a) && joints.includes(b)).map(([a, b]) => {
             const p = at(a)!
             const q = at(b)!
@@ -211,17 +301,15 @@ function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false
             return (
               <circle
                 key={joint}
-                className={markClass(joint, m) + (drag?.joint === joint ? ' dragging' : '')}
+                data-joint={joint}
+                className={markClass(joint, m) + (picked?.view === view && picked.joint === joint ? ' mark-picked' : '') + (press?.at && press.joint === joint ? ' dragging' : '')}
                 cx={p.x}
                 cy={p.y}
                 r={small ? r * 0.55 : big ? r * 1.5 : r}
                 strokeWidth={r / 3}
                 tabIndex={busy ? -1 : 0}
-                aria-label={markTitle(name, m) + '. Drag it, or use the arrow keys.' + (m.source === 'you' ? ' Delete takes it back.' : '')}
-                onPointerDown={down(joint)}
-                onPointerMove={move}
-                onPointerUp={up}
-                onPointerCancel={() => setDrag(null)}
+                aria-label={markTitle(name, m) + '. Drag it, or use the arrow keys. Delete removes it.'}
+                onFocus={() => !busy && actions.onPick(view, joint)}
                 onKeyDown={key(joint)}
               >
                 <title>{markTitle(name, m)}</title>
@@ -236,8 +324,8 @@ function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false
     <figure className="body-marks-picture">
       <figcaption className="row-between small">
         <strong>{SIDE_NAMES[view]}</strong>
-        {!pic.found && <span className="muted">The app could not find the body here: drag every mark into place.</span>}
       </figcaption>
+      {!locked && <p className="body-marks-words small">{pictureWords(view, pic.found)}</p>}
       {onOpen ? (
         <Zoomable className="body-marks-zoom" label={`the ${SIDE_NAMES[view].toLowerCase()} picture with its marks`} onOpen={onOpen}>
           {marked}
@@ -245,7 +333,7 @@ function MarkedPicture({ data, view, busy, onMove, onDrop, onOpen, large = false
       ) : (
         marked
       )}
-      <NotSeen data={data} view={view} busy={busy} onMove={onMove} onDrop={onDrop} />
+      <MarkTools data={data} view={view} busy={busy} locked={locked} picked={picked} actions={actions} />
     </figure>
   )
 }
@@ -297,6 +385,7 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
   const [busy, setBusy] = useState(false)
   const [side, setSide] = useState<MarkView>('left')
   const [open, setOpen] = useState<number | null>(null)
+  const [picked, setPicked] = useState<Picked>(null)
 
   useEffect(() => {
     // The card keys this panel on the version, so a new version starts with fresh state.
@@ -330,28 +419,34 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
   useEffect(() => {
     dataRef.current = data
   }, [data])
-  // Puts the marks back to a snapshot with the existing PUT (moves) and reset calls: only what differs is sent.
   const putBack = useCallback(
     async (target: MarkState) => {
       const cur = dataRef.current
       if (!cur) return
-      const plan = stateRestorePlan(snapshotState(cur), target)
-      if (plan.moves.length) show(await api.moveMarks(versionId, plan.moves))
-      for (const r of plan.resets) show(await api.resetMarks(versionId, r.view, r.joint))
-      if (plan.accepted !== null) show(await api.setMarksAccepted(versionId, plan.accepted))
+      try {
+        show(await api.setMarksState(versionId, cur.rev, target))
+      } catch (e: unknown) {
+        if (e instanceof ApiError && e.status === 409) {
+          show(await api.getMarks(versionId))
+          history.clear()
+        }
+        throw e
+      }
     },
-    [show, versionId],
+    [history, show, versionId],
   )
   const change = useCallback(
     async (label: string, key: string | undefined, p: Promise<Marks>) => {
       const cur = dataRef.current
-      const before = cur ? snapshotState(cur) : null
       setBusy(true)
       setError(null)
       try {
         const next = await p
         show(next)
-        if (before) {
+        if (cur && changedElsewhere(cur, next)) {
+          history.clear()
+        } else if (cur) {
+          const before = snapshotState(cur)
           const after = snapshotState(next)
           history.record({ label, key, undo: () => putBack(before), redo: () => putBack(after) })
         }
@@ -369,10 +464,15 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
       void change(`move the ${nameOf(joint)}`, `move:${view}:${joint}`, api.moveMarks(versionId, [{ view, joint, x, y }])),
     [change, versionId],
   )
-  const onDrop = useCallback(
-    (view: MarkView, joint: string) => void change(`remove the ${nameOf(joint)}`, undefined, api.resetMarks(versionId, view, joint)),
-    [change, versionId],
-  )
+  const actions: Actions = {
+    onMove,
+    onPick: (view, joint) => setPicked({ view, joint }),
+    onRemove: (view, joint) => void change(`remove the ${nameOf(joint)}`, undefined, api.removeMarks(versionId, view, joint)),
+    onRemoveAll: (view) => void change(`remove all marks on the ${SIDE_NAMES[view].toLowerCase()} picture`, undefined, api.removeMarks(versionId, view)),
+    onBack: (view, joint) => void change(`put back the ${nameOf(joint)}`, undefined, api.resetMarks(versionId, view, joint)),
+    onBackAll: (view) => void change(`put back the removed marks on the ${SIDE_NAMES[view].toLowerCase()} picture`, undefined, api.resetMarks(versionId, view, undefined, true)),
+  }
+  const removeAll = () => void change('remove all marks on every picture', undefined, api.removeMarks(versionId))
   const sayAccepted = () => void change('say these look right', undefined, api.acceptMarks(versionId))
   const putBackAll = () => void change("put back the app's marks", undefined, api.resetMarks(versionId))
   const historyError = history.lastError ? (history.lastError instanceof Error ? history.lastError.message : String(history.lastError)) : null
@@ -383,21 +483,22 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
   const pair = data ? (['front', side] as MarkView[]).filter((v) => data.pictures[v]?.path) : []
   const notes = data ? handNotes(data, pair) : []
   const yours = !!data && Object.values(data.marks).some((v) => Object.values(v ?? {}).some((m) => m.source === 'you'))
+  const anyMark = !!data && Object.values(data.marks).some((v) => Object.values(v ?? {}).some((m) => m.x !== null))
   // The front and the chosen picture, small on the card; either opens enlarged in the app's picture viewer, which steps
   // through all of this version's pictures (left and right arrows, unless a mark has the focus) with the marks still
-  // drawn and draggable and the marks it did not see ready to place.
+  // drawn, draggable and removable.
   const all = data ? VIEW_ORDER.filter((v) => data.pictures[v]?.path) : []
   const enlarged: PictureItem[] = data
     ? all.map((v) => ({
         src: libraryUrl(data.pictures[v]!.path)!,
         label: `${SIDE_NAMES[v]} picture, body marks`,
         size: data.pictures[v]!.size,
-        render: (actual: boolean) => <MarkedPicture data={data} view={v} busy={busy || !!locked} onMove={onMove} onDrop={onDrop} large actual={actual} />,
+        render: (actual: boolean) => <MarkedPicture data={data} view={v} busy={busy} locked={!!locked} picked={picked} actions={actions} large actual={actual} />,
         footer: (
           <div className="row-between small">
-            <span className="muted">{locked ? 'The marks of this version cannot be changed.' : 'Drag a mark to move it, or select it and use the arrow keys (Shift for bigger steps). Delete takes back one of yours.'}</span>
+            <span className="muted">{locked ? 'The marks of this version cannot be changed.' : `${pictureWords(v, data.pictures[v]!.found)} Drag a mark to move it, or use the arrow keys (Shift for bigger steps). Delete removes it.`}</span>
             <Legend />
-            <NotSeen data={data} view={v} busy={busy || !!locked} onMove={onMove} onDrop={onDrop} />
+            <MarkTools data={data} view={v} busy={busy} locked={!!locked} picked={picked} actions={actions} />
           </div>
         ),
       }))
@@ -406,15 +507,15 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
     <section className={'body-marks' + (data ? ` body-marks-${data.state}` : '')} aria-busy={busy || !data} onPointerDownCapture={activate} onFocusCapture={activate}>
       <div className="view-intro view-intro-flush muted small">
         <strong>Mark the body</strong> <Info term="term.body_marks" /> Where the joints are on each picture. Left and right are always the person's own, so on the back their left is on your left.
-        {locked ? '' : ' Drag a mark to move it.'}
+        {locked ? '' : ' Drag a mark to move it, or tap it and press Remove.'}
       </div>
       {!data && !error && <div className="muted small">Finding the marks...</div>}
-      {(error || historyError) && <div className="body-marks-error small">{oneSentence(`The marks could not be shown: ${error ?? historyError}`)}</div>}
+      {(error || historyError) && <div className="body-marks-error small">{error ? oneSentence(`The marks could not be ${data ? 'changed' : 'shown'}: ${error}`) : historyError}</div>}
       {data && (
         <>
           <div className="body-marks-state small" aria-live="polite">
             {data.state === 'sure' && <span>The app placed these marks and is confident.</span>}
-            {data.state === 'edited' && <span>{yours ? 'You moved these marks.' : 'You checked these marks.'}</span>}
+            {data.state === 'edited' && <span>{data.done || 'You changed these marks.'}</span>}
             {data.state === 'check' && (
               <>
                 <strong>Please check these marks.</strong>
@@ -443,7 +544,7 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
           </div>
           <div className="body-marks-pictures">
             {pair.map((v) => (
-              <MarkedPicture key={v} data={data} view={v} busy={busy || !!locked} onMove={onMove} onDrop={onDrop} onOpen={() => setOpen(all.indexOf(v))} />
+              <MarkedPicture key={v} data={data} view={v} busy={busy} locked={!!locked} picked={picked} actions={actions} onOpen={() => setOpen(all.indexOf(v))} />
             ))}
           </div>
           {open !== null && <PictureViewer items={enlarged} start={open} checker onClose={() => setOpen(null)} />}
@@ -462,7 +563,12 @@ export function BodyMarksPanel({ versionId, locked }: { versionId: string; locke
                   These look right
                 </button>
               )}
-              {(yours || data.accepted) && (
+              {anyMark && (
+                <button type="button" disabled={busy} onClick={removeAll}>
+                  Remove all marks on every picture
+                </button>
+              )}
+              {(yours || data.accepted || data.removed.length > 0) && (
                 <button type="button" className="link" disabled={busy} onClick={putBackAll}>
                   Put back the app's marks
                 </button>
