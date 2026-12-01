@@ -344,7 +344,7 @@ export type Job = {
 export type Swatch = { hex: string; share: number }
 export type PaletteResult = { palette: string[]; swatches: Swatch[]; background: string | null; pixels: number }
 // GET/POST/DELETE /api/assets/{aid}/face-closeup: image is a library path (null when none was added).
-export type FaceCloseup = { image: string | null; updated: number | null; size?: [number, number] }
+export type FaceCloseup = { image: string | null; updated: number | null; size?: [number, number]; origin?: 'upload' | 'form' }
 // Mark the body (step 2): GET/PUT /api/versions/{id}/marks, POST .../marks/remove and /reset, PUT .../marks/state. Positions are pixels of
 // the cut-out picture of that view (x right, y down); joint names are the person's own left and right (on the back their
 // left is on the picture's left). A mark the app could not see on a picture other than the front has x and y null (seen
@@ -1094,7 +1094,7 @@ export const api = {
     // image: start from a picture (a data: URL); the prompt may then be empty. features: feature photos; step 1 is
     // then one picture combined from them (compose), and a human's face photo is kept as the face close-up.
     body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize },
-  ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean }>(`/api/projects/${pid}/assets`, body),
+  ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean; face_closeup_too_small?: boolean }>(`/api/projects/${pid}/assets`, body),
 
   // The people in a feature photo, for the suggested box (backend vgac/people.py). Never blocks the form: a failure is a status.
   findPeople: (image: string) => post<PeopleResult>(`/api/people`, { image }),
@@ -1117,7 +1117,8 @@ export const api = {
   turnModel: (vid: string, turn: 90 | 180 | 270) => post<RunResult>(`/api/versions/${vid}/turn-model`, { turn }),
   // Your own close-up of the face (humanoids): the clean-up step's face pass paints from it instead of drawing one.
   getFaceCloseup: (aid: string) => get<FaceCloseup>(`/api/assets/${aid}/face-closeup`),
-  setFaceCloseup: (aid: string, image: string) => post<FaceCloseup>(`/api/assets/${aid}/face-closeup`, { image }),
+  setFaceCloseup: (aid: string, image: string, fromForm?: boolean) =>
+    post<FaceCloseup>(`/api/assets/${aid}/face-closeup`, { image, ...(fromForm ? { from_form: true } : {}) }),
   removeFaceCloseup: (aid: string) => del<FaceCloseup>(`/api/assets/${aid}/face-closeup`),
   // Mark the body on a step 2 version
   getMarks: (vid: string) => get<BodyMarks>(`/api/versions/${vid}/marks`),

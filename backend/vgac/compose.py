@@ -35,7 +35,7 @@ from . import library, people, pipeline, redo, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
 from .graphs.qwen_edit import COMPOSE_MAX, compose_graph
-from .own_images import FACE_CLOSEUP_CATEGORIES, decode_or_400, image_field
+from .own_images import FACE_CLOSEUP_CATEGORIES, FORM, decode_or_400, image_field, save_face_closeup
 
 # The roles a feature photo can have; "character" is only the main picture of "A picture I have".
 FEATURE_ROLES = ("face", "body", "outfit", "other")
@@ -232,11 +232,15 @@ def keep_face_closeup(a: Asset, features: Checked) -> bool:
         return False
     for role, img in features:
         if role["role"] == "face" and min(img.size) >= CLOSEUP_MIN:
-            dest = library.own_face_closeup(a.project_id, a.id, get_settings())
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            uploads.save_png(uploads.flatten(img, (64, 64, 64)), dest.parent, dest.name)  # the painted crop's grey
+            save_face_closeup(a, img, FORM)
             return True
     return False
+
+
+def face_closeup_too_small(a: Asset, features: Checked) -> bool:
+    """Whether a human character's face photos are all too small to be kept for the step 4 face pass."""
+    faces = [img for role, img in features if role["role"] == "face"]
+    return a.category in FACE_CLOSEUP_CATEGORIES and bool(faces) and all(min(img.size) < CLOSEUP_MIN for img in faces)
 
 
 def needs_drawing(features: Checked, picture: Image.Image | None) -> bool:

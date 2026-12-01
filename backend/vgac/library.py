@@ -29,9 +29,14 @@ def asset_dir(project_id: str, asset_id: str, settings: Settings | None = None) 
 
 
 def own_face_closeup(project_id: str, asset_id: str, settings: Settings | None = None) -> Path:
-    """Where the person's own close-up of the character's face is kept (own_images: POST /api/assets/{aid}/face-closeup).
-    The clean-up step's face pass paints from it instead of drawing a close-up (stages/face_detail.py)."""
+    """Where the person's own close-up of the character's face is kept (own_images: POST /api/assets/{aid}/face-closeup,
+    and the face feature photo of the New asset form). The clean-up step's face pass paints from it (stages/face_detail.py)."""
     return asset_dir(project_id, asset_id, settings) / "own" / "face_closeup.png"
+
+
+def own_face_closeup_origin(project_id: str, asset_id: str, settings: Settings | None = None) -> Path:
+    """Beside the close-up: where it was given, "upload" or "form", and the picture's hash (own_images.face_closeup_origin)."""
+    return own_face_closeup(project_id, asset_id, settings).with_name("face_closeup_origin.txt")
 
 
 def version_dir(asset: Asset, version: Version, settings: Settings | None = None, create: bool = True) -> Path:

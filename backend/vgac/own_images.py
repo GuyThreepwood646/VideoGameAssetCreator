@@ -17,16 +17,19 @@ main.py calls start_concept_from_picture (POST /api/projects/{pid}/assets with `
 
 from __future__ import annotations
 
+import hashlib
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException
 from PIL import Image
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import library, pipeline, readiness, redo, reference, uploads
-from .config import get_settings
+from .config import Settings, get_settings
 from .db import Asset, Project, Version, get_session, job_to_dict, version_to_dict
 from .jobs import JUDGE, active_queue
 
@@ -175,14 +178,62 @@ def upload_view(vid: str, view: str, body: ViewUploadIn, db: Session = Depends(g
 FACE_CLOSEUP_CATEGORIES = ("humanoid",)
 
 
-def _face_closeup_state(a: Asset) -> dict[str, Any]:
+# Where the kept close-up was given. The face pass paints an "upload" (added in step 4) as it is when it can be lined up;
+# a "form" picture (a photo of the New asset form) guides a drawn close-up first (stages/face_detail.py).
+UPLOAD, FORM = "upload", "form"
+CLOSEUP_BACKGROUND = (64, 64, 64)  # the painted crop's grey
+
+
+def save_face_closeup(a: Asset, img: Image.Image, origin: str) -> None:
+    """Keep img as the asset's own close-up and record where it was given."""
+    dest = library.own_face_closeup(a.project_id, a.id, get_settings())
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    uploads.save_png(uploads.flatten(img, CLOSEUP_BACKGROUND), dest.parent, dest.name)
+    record = library.own_face_closeup_origin(a.project_id, a.id, get_settings())
+    record.write_text(f"{origin} {_digest(dest)}", encoding="utf-8")
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _same_picture(kept: Path, photo: Path) -> bool:
+    with Image.open(kept) as x, Image.open(photo) as y:
+        return x.size == y.size and x.convert("RGB").tobytes() == uploads.flatten(y, CLOSEUP_BACKGROUND).tobytes()
+
+
+def face_closeup_origin(db: Session | None, a: Any, settings: Settings | None = None) -> str:
+    """UPLOAD or FORM for the asset's kept close-up: as recorded when it was saved. With no record of this very file
+    (none, or the picture has been replaced in the library since), FORM when it is the same picture as a face photo the
+    asset's step 1 picture was combined from, else UPLOAD."""
+    own = library.own_face_closeup(a.project_id, a.id, settings)
+    if not own.is_file():
+        return UPLOAD
+    record = library.own_face_closeup_origin(a.project_id, a.id, settings)
+    if record.is_file():
+        origin, _, digest = record.read_text(encoding="utf-8").partition(" ")
+        if digest == _digest(own):
+            return FORM if origin == FORM else UPLOAD
+    if db is None:
+        return UPLOAD
+    for v in db.scalars(select(Version).where(Version.asset_id == a.id, Version.stage == "concept")).all():
+        for i, role in enumerate((v.params or {}).get("compose_roles") or [], start=1):
+            if (role or {}).get("role") == "face":
+                photo = library.version_file(v, f"compose_{i}", settings)
+                if photo is not None and _same_picture(own, photo):
+                    return FORM
+    return UPLOAD
+
+
+def _face_closeup_state(db: Session, a: Asset) -> dict[str, Any]:
     p = library.own_face_closeup(a.project_id, a.id, get_settings())
     if not p.is_file():
         return {"image": None, "updated": None}
     st = p.stat()
     with Image.open(p) as im:
         size = list(im.size)
-    return {"image": library.rel_path(p, get_settings()), "updated": int(st.st_mtime), "size": size}
+    return {"image": library.rel_path(p, get_settings()), "updated": int(st.st_mtime), "size": size,
+            "origin": face_closeup_origin(db, a, get_settings())}
 
 
 def _asset_or_404(db: Session, aid: str) -> Asset:
@@ -194,39 +245,38 @@ def _asset_or_404(db: Session, aid: str) -> Asset:
 
 @router.get("/api/assets/{aid}/face-closeup")
 def get_face_closeup(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """{image: library path or null, updated, size}: the person's own close-up of the character's face."""
-    return _face_closeup_state(_asset_or_404(db, aid))
+    """{image: library path or null, updated, size, origin}: the person's own close-up of the character's face."""
+    return _face_closeup_state(db, _asset_or_404(db, aid))
 
 
 class FaceCloseupIn(BaseModel):
     image: str = image_field(min_length=1)
+    from_form: bool = False  # sent by the New asset form for a model the person already has, not added in step 4
 
 
 @router.post("/api/assets/{aid}/face-closeup")
 def upload_face_closeup(aid: str, body: FaceCloseupIn, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Keep the person's own close-up of the face for this asset. Every later clean-up step paints the face from it
-    instead of drawing a close-up (it is lined up with the painting first). Nothing is run here; the caller starts the
-    clean-up step or changes the kept one."""
+    """Keep the person's own close-up of the face for this asset. Every later clean-up step uses it: an upload is
+    lined up with the painting and painted, and a close-up is drawn from it only when it cannot be lined up; with
+    from_form it guides a drawn close-up first. Nothing is run here; the caller starts the clean-up step or changes
+    the kept one."""
     a = _asset_or_404(db, aid)
     if a.category not in FACE_CLOSEUP_CATEGORIES:
         raise HTTPException(400, "A face close-up is used only for human characters.")
     img = decode_or_400(body.image, "close-up")
     if min(img.size) < 128:
         raise HTTPException(400, "That close-up is too small: use a picture at least 128 pixels on each side.")
-    dest = library.own_face_closeup(a.project_id, a.id, get_settings())
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    uploads.save_png(uploads.flatten(img, (64, 64, 64)), dest.parent, dest.name)  # the painted crop's grey
-    return _face_closeup_state(a)
+    save_face_closeup(a, img, FORM if body.from_form else UPLOAD)
+    return _face_closeup_state(db, a)
 
 
 @router.delete("/api/assets/{aid}/face-closeup")
 def delete_face_closeup(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
     """Stop using the person's own close-up (the versions made from it keep their copy)."""
     a = _asset_or_404(db, aid)
-    p = library.own_face_closeup(a.project_id, a.id, get_settings())
-    if p.is_file():
-        p.unlink()
-    return _face_closeup_state(a)
+    library.own_face_closeup(a.project_id, a.id, get_settings()).unlink(missing_ok=True)
+    library.own_face_closeup_origin(a.project_id, a.id, get_settings()).unlink(missing_ok=True)
+    return _face_closeup_state(db, a)
 
 
 # --- refine with a reference picture (experimental) -------------------------------------------------------------------

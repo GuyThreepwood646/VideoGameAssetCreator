@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clampPersonBox, cropsFace, featureCrop, featureEffect, featureRoles, foundPeople, looksForPeople, peopleLine, slot, usedFeatures, wholeWithOthers, type FeatureSlot } from '../src/featurePhotos'
+import { clampPersonBox, cropsFace, featureCrop, featureEffect, featureRoles, foundPeople, looksForPeople, peopleLine, slot, tooSmallForCloseup, usedFeatures, wholeWithOthers, type FeatureSlot } from '../src/featurePhotos'
 
 const pic = { dataUrl: 'data:image/png;base64,AAAA', name: 'p.png', bytes: 3, width: 512, height: 512 }
 const slots: FeatureSlot[] = [
@@ -73,4 +73,13 @@ test('the crop sent is the box when one is used, and nothing when the whole phot
 test('the plain line says how many people were found', () => {
   assert.equal(peopleLine(ok(1).people), 'We found one person in this photo. The box round them is suggested: check it, or change it.')
   assert.match(peopleLine(ok(3).people), /^We found 3 people in this photo\./)
+})
+
+test('a face photo under 128 pixels on a side is said to be too small for step 4', () => {
+  const small = slot('face', { ...pic, height: 127 })
+  assert.equal(tooSmallForCloseup(small, 'humanoid'), true)
+  assert.equal(tooSmallForCloseup(slot('face', { ...pic, width: 128, height: 128 }), 'humanoid'), false)
+  assert.equal(tooSmallForCloseup(small, 'quadruped'), false)
+  assert.doesNotMatch(featureEffect([small], 'picture', 'humanoid'), /step 4/)
+  assert.doesNotMatch(featureEffect([small], 'model', 'humanoid'), /step 4/)
 })
