@@ -924,3 +924,48 @@ def test_shape_routes_refuse_bad_parameters_before_any_work(client):
     assert client.post("/api/versions/none/shape/preview", json={"start": 0.9}).status_code == 422
     assert client.post("/api/versions/none/shape", json={"operation": "delete"}).status_code == 422
 
+
+
+def test_put_asset_with_hover_answers_200(client):
+    p = client.post("/api/projects", json={"name": "Hover"}).json()
+    a = client.post(f"/api/projects/{p['id']}/assets", json={"name": "lamp", "category": "prop_articulated", "style_preset": "painted", "prompt": "a lamp"}).json()
+    r = client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0.5, "bob_y": 0.5, "bob_z": 0, "tilt": 0, "circle": False}})
+    assert r.status_code == 200, r.text
+    assert r.json()["make_it_move"] is True
+    assert client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0, "bob_y": 0, "bob_z": 0, "tilt": 0, "circle": False}}).status_code == 200
+
+
+def test_library_file_answers_304_only_while_unchanged(client, settings):
+    import os
+
+    f = settings.library_path / "lib304" / "pic.png"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"first")
+    first = client.get("/api/library/lib304/pic.png")
+    assert first.status_code == 200 and first.content == b"first"
+    etag, lm = first.headers["etag"], first.headers["last-modified"]
+    again = client.get("/api/library/lib304/pic.png", headers={"If-None-Match": etag})
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == etag
+    weak = client.get("/api/library/lib304/pic.png", headers={"If-None-Match": "W/" + etag})
+    assert weak.status_code == 304
+    f.write_bytes(b"second, longer")
+    os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 5_000_000_000))
+    changed = client.get("/api/library/lib304/pic.png", headers={"If-None-Match": etag})
+    assert changed.status_code == 200 and changed.content == b"second, longer"
+    assert client.get("/api/library/lib304/pic.png", headers={"If-Modified-Since": lm}).status_code == 200
+
+
+def test_if_modified_since_alone_never_answers_304(client, settings):
+    import os
+
+    f = settings.library_path / "lib304" / "same.png"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"aaaa")
+    os.utime(f, ns=(f.stat().st_atime_ns, 1_700_000_000_000_000_000))
+    first = client.get("/api/library/lib304/same.png")
+    lm = first.headers["last-modified"]
+    f.write_bytes(b"bbbb")  # same size, same whole second as the browser's copy
+    os.utime(f, ns=(f.stat().st_atime_ns, 1_700_000_000_000_000_000))
+    again = client.get("/api/library/lib304/same.png", headers={"If-Modified-Since": lm})
+    assert again.status_code == 200 and again.content == b"bbbb"
