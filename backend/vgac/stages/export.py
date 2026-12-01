@@ -52,6 +52,7 @@ from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
 from ..imaging import contact_sheet, image_size
 from ..sprites import pack_sprites
+from ..tools import in_thread
 from .base import StageContext, manifest_provenance, slug
 
 TEXTURE_KEYS = ("base_color", "normal", "metallic", "roughness", "ao", "emission")
@@ -858,13 +859,14 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
         sc.register("springs", sc.copy_in(sp, "springs.json"))
     elif (sc.dir / "springs.json").is_file():
         (sc.dir / "springs.json").unlink()
-    packs = pack_texture_maps(textures, sc.dir, name)
-    for key, p in packs.items():
-        sc.register(key, p)
-    # Hair as its own material: its maps and layout from the clean-up step, and its own packs.
     for stale in sc.dir.glob("hair_*.png"):
         stale.unlink()
+    # Hair as its own material: its maps and layout from the clean-up step, resolved before the texture packs await, so
+    # the body maps and the hair come from one state of the version.
     hair_in = hair_inputs(sc, keep_normal)
+    packs = await in_thread(pack_texture_maps, textures, sc.dir, name)
+    for key, p in packs.items():
+        sc.register(key, p)
     no_rig_hair = library_hair(sc) is not None and sc.stage_version("rig") is None
     if no_rig_hair and not hair_in:
         raise ValueError(NO_HAIR_FILES)
@@ -872,7 +874,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     if hair_in:
         for key, p in hair_in.items():
             sc.register(key, p)
-        hp = pack_texture_maps({k[5:]: hair_in.get(k) for k in ("hair_roughness", "hair_ao")}, sc.dir, name + "_Hair")
+        hp = await in_thread(pack_texture_maps, {k[5:]: hair_in.get(k) for k in ("hair_roughness", "hair_ao")}, sc.dir, name + "_Hair")
         hair_packs = {f"hair_{k}": p for k, p in hp.items()}
         for key, p in hair_packs.items():
             sc.register(key, p)
@@ -903,7 +905,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     hr = report.get("hair_material") or None
     if hair_in:
         glbs = [sc.dir / f"{name}.glb", sc.dir / f"{name}_godot.glb"] + [Path(p) for p in (report.get("glb_lods") or {}).values()]
-        aniso = hair_glb_finish(glbs, hair_in.get("hair_flow"), sc.dir) if hr and hr.get("ok") else []
+        aniso = await in_thread(hair_glb_finish, glbs, hair_in.get("hair_flow"), sc.dir) if hr and hr.get("ok") else []
         block = {"planned": True, "ok": bool(hr and hr.get("ok")), "faces": (hr or {}).get("faces"),
                  "lod_triangles": (hr or {}).get("lod_triangles"), "slots": (hr or {}).get("slots"),
                  "anisotropy_glbs": aniso, "draws_added": hairmat.DRAWS_ADDED,
@@ -1144,7 +1146,7 @@ async def _unity_snapshot(sc: StageContext, params: dict[str, Any], name: str) -
         files = [Path(f) for f in rep.get("files") or [] if Path(f).is_file()]
         if files:
             # Four frames per clip, then the loop probe at 1.5 times the clip's length.
-            strip = contact_sheet(files, sc.dir / "unity_strip.png", cell=256, columns=5, labels=[f.stem for f in files])
+            strip = await in_thread(contact_sheet, files, sc.dir / "unity_strip.png", cell=256, columns=5, labels=[f.stem for f in files])
             sc.register("unity_strip", strip)
             sc.set_metrics(unity_snapshot_frames=len(files), unity_loop_probes=list(rep.get("loopProbes") or []))
 

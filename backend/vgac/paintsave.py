@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from . import glow, imaging, library
 from .db import Version
+from .tools import in_thread
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PICTURE_B64 = 40_000_000  # characters of base64; a 4096 px picture is well under this
@@ -322,34 +323,41 @@ async def paint(sc: Any, params: dict[str, Any], *, keep: bool = True) -> None:
         raise ValueError("the painted picture was not received")
 
     _copy_parent_files(sc, parent)
-    base_img = Image.open(parent_base)
-    base_mode = base_img.mode
-    base_arr = np.asarray(base_img.convert("RGBA"))
+    parent_files = {key: library.version_file(parent, key, sc.settings) for key in ("emission", "roughness", "metallic")}
+
+    def load() -> tuple[str, np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray], Any]:
+        base_img = Image.open(parent_base)
+        base_mode = base_img.mode
+        base_arr = np.asarray(base_img.convert("RGBA"))
+        size = base_arr.shape[0]
+        edits: dict[str, np.ndarray] = {}
+        painted_px: dict[str, np.ndarray] = {}
+        if has_colour:
+            painted = Image.open(inputs["picture"]).convert("RGBA")
+            if painted.size != (base_arr.shape[1], base_arr.shape[0]):
+                raise ValueError(f"the painted picture is {painted.size[0]} by {painted.size[1]}, the picture is "
+                                 f"{base_arr.shape[1]} by {base_arr.shape[0]}")
+            painted_px["colour"] = np.asarray(painted)
+            edits["colour"] = _edit_of(inputs["mask"], painted.size)
+        for key in maps:
+            painted_map = Image.open(inputs[key]).convert("RGBA")
+            if painted_map.size != (size, size):
+                raise ValueError(f"the painted {key} picture is {painted_map.size[0]} by {painted_map.size[1]}, the picture is {size} by {size}")
+            painted_px[key] = np.asarray(painted_map)
+            edits[key] = _edit_of(inputs[f"{key}_mask"], painted_map.size)
+        glow_strength = None
+        if has_glow:
+            painted_glow = Image.open(inputs["glow"]).convert("RGBA")
+            if painted_glow.size != (size, size):
+                raise ValueError(f"the painted glow picture is {painted_glow.size[0]} by {painted_glow.size[1]}, the picture is {size} by {size}")
+            glow_strength = glow_strength_of(np.asarray(painted_glow))
+            edits["glow"] = _edit_of(inputs["glow_mask"], painted_glow.size)
+        if not any(e.any() for e in edits.values()):
+            raise ValueError("nothing was painted")
+        return base_mode, base_arr, edits, painted_px, glow_strength
+
+    base_mode, base_arr, edits, painted_px, glow_strength = await in_thread(load)
     size = base_arr.shape[0]
-    edits: dict[str, np.ndarray] = {}
-    painted_px: dict[str, np.ndarray] = {}
-    if has_colour:
-        painted = Image.open(inputs["picture"]).convert("RGBA")
-        if painted.size != (base_arr.shape[1], base_arr.shape[0]):
-            raise ValueError(f"the painted picture is {painted.size[0]} by {painted.size[1]}, the picture is "
-                             f"{base_arr.shape[1]} by {base_arr.shape[0]}")
-        painted_px["colour"] = np.asarray(painted)
-        edits["colour"] = _edit_of(inputs["mask"], painted.size)
-    for key in maps:
-        painted_map = Image.open(inputs[key]).convert("RGBA")
-        if painted_map.size != (size, size):
-            raise ValueError(f"the painted {key} picture is {painted_map.size[0]} by {painted_map.size[1]}, the picture is {size} by {size}")
-        painted_px[key] = np.asarray(painted_map)
-        edits[key] = _edit_of(inputs[f"{key}_mask"], painted_map.size)
-    glow_strength = None
-    if has_glow:
-        painted_glow = Image.open(inputs["glow"]).convert("RGBA")
-        if painted_glow.size != (size, size):
-            raise ValueError(f"the painted glow picture is {painted_glow.size[0]} by {painted_glow.size[1]}, the picture is {size} by {size}")
-        glow_strength = glow_strength_of(np.asarray(painted_glow))
-        edits["glow"] = _edit_of(inputs["glow_mask"], painted_glow.size)
-    if not any(e.any() for e in edits.values()):
-        raise ValueError("nothing was painted")
 
     sc.progress(0.1, "padding the paint onto the picture edges")
 
@@ -364,7 +372,7 @@ async def paint(sc: Any, params: dict[str, Any], *, keep: bool = True) -> None:
             Image.fromarray(merged if mode == "RGBA" else merged[..., :3], mode).save(new_base)
             out.update(base=new_base, counts=counts)
             new_colour = merged
-        parent_em_file = library.version_file(parent, "emission", sc.settings)
+        parent_em_file = parent_files["emission"]
         parent_em = None
         if parent_em_file is not None:
             with Image.open(parent_em_file) as em_img:
@@ -377,7 +385,7 @@ async def paint(sc: Any, params: dict[str, Any], *, keep: bool = True) -> None:
         for key, file_name in (("shine", "roughness"), ("metal", "metallic")):
             if key not in maps:
                 continue
-            parent_file = library.version_file(parent, file_name, sc.settings)
+            parent_file = parent_files[file_name]
             if parent_file is None:
                 raise ValueError(f"the clean-up has no {key} picture to paint on")
             parent_map = np.asarray(Image.open(parent_file).convert("RGBA"))
@@ -396,18 +404,24 @@ async def paint(sc: Any, params: dict[str, Any], *, keep: bool = True) -> None:
         out["glb"] = new_glb
         return out
 
-    done = await asyncio.to_thread(work)
+    done = await in_thread(work)
     counts = done["counts"]
+    masks = {key: sc.dir / ("paint_mask.png" if key == "colour" else f"paint_{key}_mask.png") for key in (["colour"] if has_colour else []) + maps}
+    em_out = sc.dir / "emission.png"
+
+    def write() -> None:
+        for key, dest in masks.items():
+            Image.fromarray((edits[key] * 255).astype(np.uint8), "L").save(dest)
+        if done.get("emission") is not None:
+            Image.fromarray(done["emission"], "RGB").save(em_out)
+
+    await in_thread(write)
     if has_colour:
-        mask_out = sc.dir / "paint_mask.png"
-        Image.fromarray((edits["colour"] * 255).astype(np.uint8), "L").save(mask_out)
         sc.register("base_color", done["base"])
-        sc.register("paint_mask", mask_out)
+        sc.register("paint_mask", masks["colour"])
     sc.register("glb", done["glb"])
     if has_colour or has_glow:  # the glow keeps its strength under a colour repaint; the Glow brush and eraser change it
-        em_out = sc.dir / "emission.png"
         if done["emission"] is not None:
-            Image.fromarray(done["emission"], "RGB").save(em_out)
             sc.register("emission", em_out)
         elif parent.files.get("emission"):
             em_out.unlink(missing_ok=True)
@@ -419,9 +433,7 @@ async def paint(sc: Any, params: dict[str, Any], *, keep: bool = True) -> None:
         if key not in maps:
             continue
         sc.register(file_name, done[key])
-        mask_file = sc.dir / f"paint_{key}_mask.png"
-        Image.fromarray((edits[key] * 255).astype(np.uint8), "L").save(mask_file)
-        sc.register(f"paint_{key}_mask", mask_file)
+        sc.register(f"paint_{key}_mask", masks[key])
     strokes_out = sc.dir / "paint_strokes.json"
     shutil.copyfile(inputs["strokes"], strokes_out)
     sc.register("paint_strokes", strokes_out)

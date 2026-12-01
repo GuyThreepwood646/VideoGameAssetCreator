@@ -72,7 +72,7 @@ def test_rig_takes_the_clean_up_glow(tmp_path, version_file):
     sc, version = _sc(tmp_path, glow)
     glb = _picture_glb(sc.dir / "rig.glb")
     version.files["glb"] = str(glb)
-    rig._carry_glow(sc, [glb])
+    asyncio.run(rig._carry_glow(sc, [glb]))
     assert version.files["emission"] and Path(version.files["emission"]).is_file()
     assert _emissive(glb)
 
@@ -83,7 +83,7 @@ def test_rig_from_a_clean_up_without_glow_has_none(tmp_path, version_file):
     stale = sc.dir / "emission.png"
     Image.new("RGB", (8, 8), (1, 2, 3)).save(stale)  # a glow copied in from an earlier rig
     version.files["emission"] = str(stale)
-    rig._carry_glow(sc, [glb])
+    asyncio.run(rig._carry_glow(sc, [glb]))
     assert "emission" not in version.files
     assert not stale.exists()
     assert not _emissive(glb)

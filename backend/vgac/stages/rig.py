@@ -40,6 +40,7 @@ from ..comfy import ComfyClient, ComfyError
 from ..moves import move_label
 from ..graphs.skintoken import TEMPLATES, rig_graph
 from ..imaging import contact_sheet
+from ..tools import in_thread
 from .base import StageContext
 
 log = logging.getLogger(__name__)
@@ -192,7 +193,7 @@ async def _skip(sc: StageContext, reason: str, src: Path | None) -> None:
     if cut is not None:
         checks.extend(cut)
     # after the cut, which replaces rig.glb and writes anim.glb
-    _carry_glow(sc, [sc.file("glb"), sc.file("anim_glb")])
+    await _carry_glow(sc, [sc.file("glb"), sc.file("anim_glb")])
     sc.set_metrics(**quality.summarise(checks))
 
 
@@ -423,7 +424,13 @@ def _embeds_picture(path: Path | str) -> bool:
     return bool(gltf.get("materials")) and bool(gltf.get("images"))
 
 
-def _carry_glow(sc: StageContext, glbs: list[Path | None]) -> None:
+def _write_pictures(path: Path, **pictures: Any) -> bool:
+    """imaging.glb_replace_images on a GLB that embeds a picture; any other GLB is left as it is. False when the pictures
+    could not be written."""
+    return not _embeds_picture(path) or imaging.glb_replace_images(path, **pictures)
+
+
+async def _carry_glow(sc: StageContext, glbs: list[Path | None]) -> None:
     """The rig takes the nearest clean-up's glow map, by the rule stages/export.py uses (so an older clean-up's glow is
     never picked): it is registered as the version's `emission` file and written as the emissive texture of each GLB
     that embeds a picture. A clean-up with no glow gives a rig with none: a glow file copied in from an earlier rig is
@@ -439,9 +446,8 @@ def _carry_glow(sc: StageContext, glbs: list[Path | None]) -> None:
     picture = sc.copy_in(glow, "emission.png")
     sc.register("emission", picture)
     for p in glbs:
-        if p is not None and Path(p).is_file() and _embeds_picture(p):
-            if not imaging.glb_replace_images(p, emission=picture):
-                raise ValueError(f"the glow map could not be written into the rig ({Path(p).name})")
+        if p is not None and Path(p).is_file() and not await in_thread(_write_pictures, p, emission=picture):
+            raise ValueError(f"the glow map could not be written into the rig ({Path(p).name})")
 
 
 def _clean_up_shine_metal(sc: StageContext) -> dict[str, Path]:
@@ -497,10 +503,10 @@ async def retexture(sc: StageContext, template: str, gpv: int, params: dict[str,
             # A rig GLB that carries a material and picture of its own gets the new picture; the rig's own picture
             # (the base_color file, linked below) is what the viewer and the export use for the rest. A painted shine
             # or metal picture goes into the GLB's metallic-roughness channels the same way (WP-32).
-            if path is not None and Path(path).is_file() and _embeds_picture(path):
-                if not imaging.glb_replace_images(path, base_color=picture, roughness=maps.get("roughness"), metallic=maps.get("metallic")):
-                    raise ValueError(f"the new picture could not be written into the rig ({key})")
-        _carry_glow(sc, [sc.file("glb"), sc.file("anim_glb"), sc.file("anim_body")])
+            if path is not None and Path(path).is_file() and not await in_thread(
+                    _write_pictures, path, base_color=picture, roughness=maps.get("roughness"), metallic=maps.get("metallic")):
+                raise ValueError(f"the new picture could not be written into the rig ({key})")
+        await _carry_glow(sc, [sc.file("glb"), sc.file("anim_glb"), sc.file("anim_body")])
         link_textures(sc)
         if recoloured is not None:
             sc.register("base_color", recoloured)
@@ -599,9 +605,9 @@ async def carry(sc: StageContext, template: str, gpv: int, params: dict[str, Any
 
     if paintsave.is_painted(prep):  # painted after the shape: the rig takes the new picture, as rig.retexture does
         picture = sc.lineage_file("base_color", ("prep",))
-        if picture is not None and _embeds_picture(rig_glb):
+        if picture is not None:
             maps = _clean_up_shine_metal(sc)
-            imaging.glb_replace_images(rig_glb, base_color=picture, roughness=maps.get("roughness"), metallic=maps.get("metallic"))
+            await in_thread(_write_pictures, rig_glb, base_color=picture, roughness=maps.get("roughness"), metallic=maps.get("metallic"))
     link_textures(sc)
     sc.set_metrics(carried_of=donor.id, carry_from=prep.id, rig_method="carry", carry_why=None, rigid=False, refit_of=None)
     await _limb_joins(sc, rig_glb)
@@ -822,12 +828,13 @@ async def _inspect(sc: StageContext, rig_glb: Path, bend_test: bool) -> None:
         sc.register("rig_info", info_dir / "rig_info.json")
         for key, fname in (info.get("renders") or {}).items():
             sc.register(key, info_dir / fname)
-        bones_png = overlay_bones(info_dir)
+        bones_png = await in_thread(overlay_bones, info_dir)
         if bones_png:
             sc.register("bones", bones_png)
         strip_paths = [info_dir / f for f in [bones_png.name if bones_png else "rest.png"] + [fn for k, fn in (info.get("renders") or {}).items() if k != "rest"] if (info_dir / f).is_file()]
         if strip_paths:
-            sc.register("bend_strip", contact_sheet(strip_paths, sc.dir / "bend_strip.png", cell=384, columns=len(strip_paths), labels=[_bend_label(p.stem) for p in strip_paths]))
+            sc.register("bend_strip", await in_thread(contact_sheet, strip_paths, sc.dir / "bend_strip.png", cell=384, columns=len(strip_paths),
+                                                      labels=[_bend_label(p.stem) for p in strip_paths]))
         sc.set_metrics(bones=info.get("bones"), bone_names=info.get("bone_names"), roots=info.get("roots"),
                        weight_coverage=round(float(info.get("weight_coverage", 0.0)), 4), max_influences=info.get("max_influences"),
                        unnormalised_verts=info.get("unnormalised_verts"), bent=info.get("bent"))
@@ -1206,7 +1213,7 @@ async def _animate(sc: StageContext, rig_glb: Path, params: dict[str, Any] | Non
 
     params["idle_source"] = moves_mod.resolve_idle_source(params, getattr(getattr(sc, "parent", None), "stage", None))
     anim_glb = sc.dir / "anim.glb"
-    _carry_glow(sc, [rig_glb])  # before the moves are made, so anim.glb is built from the rig with its glow
+    await _carry_glow(sc, [rig_glb])  # before the moves are made, so anim.glb is built from the rig with its glow
     motion = params.get("motion") or sc.category.get("motion")
     chosen_moves = chosen_moves_of(sc.category, params)
     moves = chosen_moves if chosen_moves is not None else sc.category.get("clips")
@@ -1246,7 +1253,7 @@ async def _animate(sc: StageContext, rig_glb: Path, params: dict[str, Any] | Non
             raise RuntimeError("the moves script stopped before writing anim.glb: " + _log_error(sc.dir / "procanim.log"))
         await _grip_guard(sc, anim_glb, moves, params, chosen_moves, build_args)
         sc.register("anim_glb", anim_glb)
-        _carry_glow(sc, [anim_glb])
+        await _carry_glow(sc, [anim_glb])
         if clips_path.is_file():
             sc.register("anim_clips", clips_path)
         if report_path.is_file():
@@ -1304,7 +1311,7 @@ async def _strip(sc: StageContext, anim_glb: Path) -> None:
             paths.append(frames_dir / f)
             labels.append(f"{move_label(clip)}, frame {i + 1}")
     if paths:
-        strip = contact_sheet(paths, sc.dir / "anim_strip.png", cell=256, columns=frames.get("frames", 6), labels=labels)
+        strip = await in_thread(contact_sheet, paths, sc.dir / "anim_strip.png", cell=256, columns=frames.get("frames", 6), labels=labels)
         sc.register("anim_strip", strip)
 
 
@@ -1688,7 +1695,7 @@ async def _springs(sc: StageContext, anim_glb: Path, params: dict[str, Any]) -> 
         await sc.blender("springs.py", args, log_name="springs.log", timeout=sc.settings.blender_timeout_seconds)
         rep = json.loads((work / "springs_report.json").read_text(encoding="utf-8"))
         family = ((lib or {}).get("metrics") or {}).get("family")  # library hair: the hairstyle's family words
-        sheet = springs_mod.found_sheet(rep, work / "springs_pictures", sc.dir / "springs_found.png", family=family)
+        sheet = await in_thread(springs_mod.found_sheet, rep, work / "springs_pictures", sc.dir / "springs_found.png", family=family)
         if sheet is not None:
             sc.register("springs_found", sheet)
         sc.register("springs_report", work / "springs_report.json")
