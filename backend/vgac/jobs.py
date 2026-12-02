@@ -1245,6 +1245,7 @@ class JobQueue:
         self.supervisor = Supervisor(self.settings, self.clients, on_change=lambda _n: self.publish_gpus())
         self.supervisor.busy = self.card_in_use
         self.supervisor.keep_loaded = lambda n: self.keep_loaded.get(n, True)
+        self.supervisor.off = lambda n: n in self.disabled
         # Cards turned off (and kinds of work forbidden) before the restart stay so, applied before any worker can
         # pick a job; queued jobs parked on them move now where another card can take them.
         self._load_prefs()
@@ -2192,6 +2193,8 @@ class JobQueue:
             if sup.state(instance) != "running":
                 sup.mark_running(instance)
             return True
+        if instance in self.disabled:  # turned off while the question above was asked
+            return False
         self._set_job_message(job_id, instance, starting_message(instance, self.settings))
         try:
             await sup.ensure_running(instance)
@@ -2246,6 +2249,10 @@ class JobQueue:
             raise KeyError(instance)
         sup = self.supervisor
         gpu = gpu_name(instance, self.settings)
+        if sup is not None and sup.starting(instance) and not sup.owned(instance):
+            sup.abort_start(instance)  # nothing launched yet: the start ends without launching
+            self.publish_gpus()
+            return
         if sup is None or not sup.owned(instance):
             raise ValueError(f"The graphics engine on {gpu} was not started by the app, so the app will not stop it. "
                              f"{OWNER_NOTE}")

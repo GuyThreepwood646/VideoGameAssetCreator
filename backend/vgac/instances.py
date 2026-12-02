@@ -35,6 +35,7 @@ queue publishes the "gpus" event). The operating-system calls are in ProcessOps,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -44,7 +45,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 from urllib.parse import urlparse, urlunparse
 
 from .config import PROJECT_DIR, InstanceConfig, Settings
@@ -387,6 +388,10 @@ class Supervisor:
         self.busy: Callable[[str], bool] | None = None
         # Set by the job queue: whether the person wants this card's engine started with its models kept loaded.
         self.keep_loaded: Callable[[str], bool] | None = None
+        # Set by the job queue: whether the person turned this card off. A start never launches an engine on a card that is off.
+        self.off: Callable[[str], bool] | None = None
+        # Cards whose engine must not be started now (its folder is being removed). Changed from any thread.
+        self.held: set[str] = set()
         self._busy_noted: set[str] = set()
         self._load_owned()
 
@@ -575,11 +580,45 @@ class Supervisor:
         one start."""
         if name not in self.settings.instances:
             raise StartFailed(f"there is no graphics card called {name!r}")
+        if name in self.held:
+            raise StartAborted("its engine is being removed")
         task = self._tasks.get(name)
+        if task is not None and not task.done() and self.engines[name].abort:
+            # A start that was given up is still ending: let it end, then start afresh, so this call is not lost with it.
+            await asyncio.wait([task])
+            task = self._tasks.get(name)
         if task is None or task.done():
             self.engines[name].abort = False
             task = self._tasks[name] = asyncio.ensure_future(self._start(name))
         await asyncio.shield(task)
+
+    def barred(self, name: str) -> bool:
+        """Whether a start of this engine must not go on: it was given up, its folder is being removed, or the card is off."""
+        if name in self.held or (name in self.engines and self.engines[name].abort):
+            return True
+        try:
+            return bool(self.off is not None and self.off(name))
+        except Exception:  # noqa: BLE001
+            return False
+
+    @contextlib.contextmanager
+    def hold(self, names: list[str]) -> Iterator[None]:
+        """No engine in `names` is started, and a start under way is given up, while the block runs."""
+        mine = [n for n in names if n not in self.held]
+        self.held.update(mine)
+        try:
+            for n in mine:
+                self.abort_start(n)
+            yield
+        finally:
+            self.held.difference_update(mine)
+
+    async def end_start(self, name: str) -> None:
+        """Give up a start under way and wait until it has ended."""
+        task = self._tasks.get(name)
+        if task is not None and not task.done():
+            self.abort_start(name)
+            await asyncio.wait([task])
 
     def abort_start(self, name: str) -> None:
         if name in self.engines and self.starting(name):
@@ -610,6 +649,8 @@ class Supervisor:
                 return
             if self.conflict(name):
                 raise StartFailed(self.conflict(name))
+            if self.barred(name):  # the card was turned off while the first question was asked
+                raise StartAborted("the start was stopped")
             self._set(name, "starting", "")
             # The process this start launched. Kept here, not read back from the engine's record: asking whether
             # the engine is the app's (owned()) forgets a process that has gone, and the wait below must still see it.
@@ -618,7 +659,7 @@ class Supervisor:
                 log.info("graphics engine %s: the copy the app started (pid %s) is still loading; waiting", name, e.owned_pid)
             else:
                 others, listening = await self._started_elsewhere(name)
-                if e.abort:  # the card was turned off during that wait
+                if self.barred(name):  # the card was turned off, or the start given up, during that wait
                     raise StartAborted("the start was stopped")
                 if others or listening:
                     log.info("graphics engine %s: already being started outside the app (%s); waiting for it", name,
@@ -692,6 +733,11 @@ class Supervisor:
             if e.state == "starting":
                 self._set(name, "stopped")
             raise
+        except Exception as err:  # noqa: BLE001  (anything unforeseen: the card must not stay on "starting")
+            log.exception("graphics engine %s: the start went wrong", name)
+            reason = f"something unexpected went wrong ({type(err).__name__}); see backend.log in runtime/logs"
+            self._set(name, "failed", reason)
+            raise StartFailed(reason) from err
 
     def stop(self, name: str) -> None:
         """Stop the instance's process tree, only if the backend started it. Raises NotOwned otherwise."""

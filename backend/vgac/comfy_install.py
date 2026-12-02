@@ -1244,7 +1244,22 @@ def _user_work(root: Path) -> list[str]:
     return out
 
 
+def _engines_inside(root: Path, saved: config.Settings) -> list[str]:
+    """The engines (by card name) that run out of the ComfyUI folder `root`."""
+    r = _real(root)
+    return [n for n, i in saved.instances.items() if i.engine is not None and _within(_real(Path(i.engine.comfy_dir)), r)]
+
+
 def remove(also_models: bool = False, ops: Ops | None = None, supervisor: Any = None) -> dict[str, Any]:
+    """Remove VGAC's own ComfyUI (see _remove). While it runs no engine of that folder can be started, so a job that
+    is waiting for the card cannot launch one out of the folder being deleted."""
+    if supervisor is None:
+        return _remove(also_models, ops, supervisor)
+    with supervisor.hold(_engines_inside(install_root(), config.load_settings(create_library=False))):
+        return _remove(also_models, ops, supervisor)
+
+
+def _remove(also_models: bool = False, ops: Ops | None = None, supervisor: Any = None) -> dict[str, Any]:
     """Delete VGAC's own ComfyUI: only when its marker and the ledger both say VGAC made it, and only once none of its
     engines runs (the app stops the ones it started; any other is the person's to close). The files go first, then the
     settings that point at them; the models are kept unless asked."""
@@ -1259,7 +1274,7 @@ def remove(also_models: bool = False, ops: Ops | None = None, supervisor: Any = 
         fence = fence_for(ops)
         saved = config.load_settings(create_library=False)
         r = _real(root)
-        mine = [n for n, i in saved.instances.items() if i.engine is not None and _within(_real(Path(i.engine.comfy_dir)), r)]
+        mine = _engines_inside(root, saved)
         for n in mine:
             if supervisor is not None:
                 supervisor.stop_if_owned(n)
@@ -1537,6 +1552,11 @@ async def start_engines(supervisor: Any, saved: config.Settings | None = None) -
         if live is None or supervisor.in_use(name):
             out.append({"name": name, "state": "restart", "text": "It starts the next time the app starts."})
             continue
+        if (live.url, live.engine) != (inst.url, inst.engine):
+            # The card runs, or is loading, another ComfyUI that the app started: end it (and any start of it) first,
+            # or the start below would wait for its port and never launch the new one.
+            supervisor.stop_if_owned(name)
+            await supervisor.end_start(name)
         live.url, live.engine, live.discover = inst.url, inst.engine, inst.discover
         live.process_match, live.start_script = None, None
         client = supervisor.clients.get(name)

@@ -119,3 +119,25 @@ def test_health_names_the_backend_and_the_request_that_started_it(client, monkey
     monkeypatch.setenv("VGAC_RESTART_ID", "abc123")
     b = client.get("/api/health").json()["backend"]
     assert b["restart_id"] == "abc123" and b["started_at"] and b["pid"]
+
+
+def test_an_engine_that_is_being_started_is_listed_for_a_restart_that_starts_engines_again(root):
+    r = restart.write_request("restart", False, 0, {"a": 4001}, project_dir=root, starting=["b"])
+    assert r["restart_engines"] == ["a", "b"]
+
+
+def test_a_restart_that_keeps_engines_waits_for_an_engine_that_is_being_started(root):
+    with pytest.raises(restart.RestartRefused, match="still starting"):
+        restart.write_request("keep", False, 0, {}, project_dir=root, starting=["b"])
+    assert not (root / "local" / "restart-request.json").exists()
+    # closing the app does not wait for it
+    assert restart.write_request("keep", False, 0, {"a": 4001}, project_dir=root, kind="quit", starting=["b"])["engines"] == "keep"
+
+
+def test_the_request_names_a_card_whose_engine_is_being_started(client, root):
+    from vgac import jobs
+
+    sup = jobs.active_queue().supervisor
+    sup.starting = lambda n: n == "b"
+    r = client.post("/api/restart", json={"engines": "restart"})
+    assert r.status_code == 200 and r.json()["restart_engines"] == ["b"]

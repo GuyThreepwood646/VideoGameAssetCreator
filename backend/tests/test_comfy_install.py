@@ -6,6 +6,7 @@ beside it, and every test that installs checks that not one byte of it changed."
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -935,6 +936,9 @@ def test_f7_remove_stops_its_own_engine_then_deletes_then_clears_settings(box):
         def __init__(self):
             self.stopped: list[str] = []
 
+        def hold(self, names):
+            return contextlib.nullcontext()
+
         def stop_if_owned(self, name):
             self.stopped.append(name)
             running.discard({"a": 8288, "b": 8289}[name])
@@ -1694,3 +1698,59 @@ def test_the_update_button_is_refused_while_an_install_is_running(box, monkeypat
     monkeypatch.setattr(ci, "_current", ci.Install(state="working"))
     with pytest.raises(DownloadError):
         ci.update_packs(box["ops"])
+
+
+# --- engines and the supervisor: edges ----------------------------------------------------------------------------------
+
+
+def test_an_install_finishing_replaces_the_engine_the_app_started_for_that_card(box):
+    install(box)
+    saved = config.load_settings(create_library=False)
+    old = box["tmp"] / "old"
+    (old / "py").mkdir(parents=True)
+    (old / "py" / "python.exe").write_text("", encoding="utf-8")
+    live = saved.model_copy(deep=True)  # the app as it was started: card a runs a ComfyUI the person chose
+    live.instances["a"].engine = saved.instances["a"].engine.model_copy(update={"comfy_dir": old, "python": old / "py" / "python.exe", "port": 8188})
+    live.instances["a"].url = "http://127.0.0.1:8188"
+    live.instances["a"].start_timeout_seconds = 0.5
+    live.instances["b"].engine = None
+    procs = StubProcs()
+    clients = {"a": StubClient(live.instances["a"].url, procs, "RTX 3060"), "b": StubClient(live.instances["b"].url, procs, "RTX 3080")}
+
+    async def no_probe(url):
+        return None
+
+    sup = instances.Supervisor(live, clients, ops=procs, poll_seconds=0, project_dir=box["tmp"], probe=no_probe)
+    asyncio.run(sup.ensure_running("a"))
+    old_pid = sup.engines["a"].owned_pid
+    assert sup.owned("a") and procs.launched[0][1] == old
+    out = asyncio.run(ci.start_engines(sup, saved))
+    assert [o["state"] for o in out if o["name"] == "a"] == ["running"], out
+    assert old_pid in procs.killed
+    new = [argv for argv, _, _ in procs.launched if argv[argv.index("--port") + 1] == "8288"]
+    assert len(new) == 1 and sup.owned("a") and sup.engines["a"].owned_pid != old_pid
+
+
+def test_remove_lets_no_engine_start_out_of_the_folder_while_it_deletes(box):
+    install(box)
+    saved = config.load_settings(create_library=False)
+    procs = StubProcs()
+    clients = {n: StubClient(saved.instances[n].url, procs, "RTX") for n in saved.instances}
+    sup = instances.Supervisor(saved, clients, ops=procs, poll_seconds=0, project_dir=box["tmp"])
+    tried: list[object] = []
+
+    def port_in_use(port):
+        # a job that waits for the card asks for its engine in the middle of the removal
+        if not tried:
+            try:
+                asyncio.run(sup.ensure_running("a"))
+                tried.append("started")
+            except instances.StartAborted as err:
+                tried.append(err)
+        return False
+
+    box["ops"].port_in_use = port_in_use
+    ci.remove(False, box["ops"], sup)
+    assert len(tried) == 1 and isinstance(tried[0], instances.StartAborted)
+    assert procs.launched == [] and not box["root"].exists()
+    assert not sup.held  # released afterwards
