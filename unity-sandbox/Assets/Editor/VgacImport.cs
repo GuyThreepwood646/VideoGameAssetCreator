@@ -131,8 +131,12 @@
 // body's shapes are made convex, and its controller has no wheel layers: the script turns the wheels. The normal prefab, its
 // controller and the preview scene are the same with or without it. A drive prefab from an earlier import is never removed;
 // when none can be built now, the report says that one is out of date. Since Version 31 what the clip import reverts on the
-// instance is set again after it, beside the collision meshes of Version 30: the platform's LOD switch heights, foliage cross-fade, scenery static flags and root motion off. A character's reset to its bind pose is also
-// reverted by that import and is not yet made again.
+// instance is set again after it, beside the collision meshes of Version 30: the platform's LOD switch heights, foliage
+// cross-fade, scenery static flags and root motion off.
+//
+// Version 32: a rigged character is saved in its bind pose with its sockets as placed. The clip import puts the model's
+// default pose and the FBX's own socket rotations back on the instance, and building a Humanoid's controller puts its
+// bones back in the default pose, so the bind pose and the sockets are set again as the last thing before the save.
 //
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
@@ -149,7 +153,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "31";
+    public const string Version = "32";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -819,6 +823,13 @@ public static class VgacImport
             // puts the import's default materials back on the instance: the materials are assigned once more here.
             AssignMaterials(false);
             HideColliderMeshes(instance);  // the same import switches the hidden collision meshes back on
+            if (rigged)
+            {
+                // Last: the clip import and the controller both move the bones, and the import turns the FBX's own sockets
+                // back. The report already holds what the first placement measured and warned about.
+                ResetToBindPose(instance);
+                PlaceSockets(instance, a.sockets, a.scale, new Report());
+            }
             PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
             UnityEngine.Object.DestroyImmediate(instance);
             built = null;

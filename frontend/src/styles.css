@@ -2009,9 +2009,9 @@ button.btn-lg {
 .info-tip {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: var(--tip-left, 0);
   z-index: var(--z-pop);
-  width: 280px;
+  width: var(--tip-width, 280px);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2029,10 +2029,6 @@ button.btn-lg {
   text-align: left;
   white-space: normal;
   cursor: default;
-}
-.info-tip-right {
-  left: auto;
-  right: 0;
 }
 .info-title {
   font-weight: 600;
@@ -2229,7 +2225,7 @@ button.btn-lg {
 }
 .traffic-none {
   background: transparent;
-  border: 1px solid var(--border-strong);
+  border: 2px solid var(--muted);
 }
 .traffic-line {
   display: inline-flex;
@@ -5328,8 +5324,7 @@ textarea::placeholder {
     max-width: calc(100vw - 2 * var(--s3));
   }
   /* An info tip has no room beside its button, so it opens as a full-width sheet at the bottom of the window. */
-  .info-tip,
-  .info-tip-right {
+  .info-tip {
     position: fixed;
     top: auto;
     bottom: var(--s3);
@@ -5723,4 +5718,99 @@ textarea::placeholder {
 }
 .busy-actions button {
   min-height: 44px;
+}
+
+/* Phone and tablet windows on the step pages: the facts under the viewer take as many columns as fit at a readable
+   width, and the before and after pictures sit side by side across the whole row. */
+@media (max-width: 900px) {
+  .mesh-side,
+  .rig-side {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  }
+  .mesh-side > div,
+  .rig-side > div {
+    min-width: 0;
+  }
+  .mesh-side > .shadows-compare {
+    grid-column: 1 / -1;
+  }
+  .before-after {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 440px;
+  }
+  .before-after .texture-thumb {
+    justify-content: flex-start;
+    text-align: center;
+  }
+  .before-after .texture-thumb img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+  }
+}
+
+/* A finger needs 44 px: the buttons of a check line, and the area around each info icon that takes the tap. */
+@media (max-width: 700px), (pointer: coarse) {
+  .tier-check-row {
+    align-items: center;
+  }
+  .tier-check-row .traffic {
+    margin-top: 0;
+  }
+  .tier-check-acts {
+    align-items: center;
+  }
+  .tier-check-acts > button,
+  .plain-checks > button.link {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .plain-checks > button.link {
+    align-self: flex-start;
+  }
+  .checks .plain-check {
+    min-height: 44px;
+  }
+  .info-btn {
+    position: relative;
+  }
+  .info-btn::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Without a mouse there is no hover to light the info icon up, so it is always drawn lit and a little larger. */
+@media (hover: none) {
+  .info-btn {
+    width: 18px;
+    height: 18px;
+    border-color: var(--accent);
+    background: var(--accent-tint);
+    color: var(--accent);
+  }
+}
+
+/* On a touch screen of any width, a step page's buttons and drop-downs are tall enough for a finger. Links inside text
+   and the info icons keep their size. */
+@media (pointer: coarse) {
+  .stage-main button:not(.link, .info-btn),
+  .stage-main .btn,
+  .stage-main select {
+    min-height: 44px;
+  }
+  /* The "..." and "Show" menus open from a summary, which needs a box of its own to take the height. */
+  .stage-main :is(.more-menu, .viewer-show) > summary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

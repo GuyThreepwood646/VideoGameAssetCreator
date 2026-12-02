@@ -431,7 +431,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
           </div>
         )}
         {version.stage === 'prep' && version.files.base_color && (evened || version.files.base_color_original) && (
-          <div>
+          <div className="shadows-compare">
             <div className="field-label">
               Painted-on shadows
               <Info term="term.baked_light" />

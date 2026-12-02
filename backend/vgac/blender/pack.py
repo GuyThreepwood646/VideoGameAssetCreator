@@ -68,6 +68,7 @@ import sys
 
 import bmesh
 import bpy
+from mathutils import Matrix
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
@@ -740,7 +741,7 @@ if arm is not None and socket_category not in ("", "none"):
             remap[used] = np.arange(len(used))
             V, owner, tri = V[used], owner[used], remap[tri]
         result = sockets_mod.compute(bone_list, V, owner, tri, socket_category)
-        from mathutils import Matrix, Vector
+        from mathutils import Vector
         for s in result["sockets"]:
             e = bpy.data.objects.new(s["name"], None)
             e.empty_display_type = "ARROWS"
@@ -854,11 +855,23 @@ if "fbx" in formats:
         frame_range = (scene_.frame_start, scene_.frame_end)
         scene_.frame_start = 0
         scene_.frame_end = max(v[1] for v in report["fbx_clip_frames"].values())
-    bpy.ops.export_scene.fbx(filepath=fbx, use_selection=True, apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
-                             axis_forward="-Z", axis_up="Y", object_types={"ARMATURE", "MESH", "EMPTY"},
-                             use_mesh_modifiers=True, mesh_smooth_type="FACE", use_tspace=True,
-                             add_leaf_bones=False, bake_anim=True, bake_anim_use_nla_strips=not pieces, bake_anim_use_all_actions=False,
-                             bake_anim_simplify_factor=0.0, path_mode="COPY", embed_textures=True)
+    # Through the FBX an engine reads another of a socket's own axes as forward than through the GLB, so the sockets stand
+    # a quarter turn about their own X for this file: the node and the socket curves baked into every clip then agree with
+    # sockets.json. They are turned back whatever happens, as the GLB files are written from the same objects.
+    socket_turns = [(e, e.rotation_euler.copy()) for e in socket_objs]
+    try:
+        for e, own in socket_turns:
+            e.rotation_euler = (own.to_matrix() @ Matrix.Rotation(math.pi / 2, 3, "X")).to_euler(own.order, own)
+        bpy.context.view_layer.update()
+        bpy.ops.export_scene.fbx(filepath=fbx, use_selection=True, apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
+                                 axis_forward="-Z", axis_up="Y", object_types={"ARMATURE", "MESH", "EMPTY"},
+                                 use_mesh_modifiers=True, mesh_smooth_type="FACE", use_tspace=True,
+                                 add_leaf_bones=False, bake_anim=True, bake_anim_use_nla_strips=not pieces, bake_anim_use_all_actions=False,
+                                 bake_anim_simplify_factor=0.0, path_mode="COPY", embed_textures=True)
+    finally:
+        for e, own in socket_turns:
+            e.rotation_euler = own
+        bpy.context.view_layer.update()
     if takes_before is not None:  # the GLB files keep one animation per clip, each from time 0
         for st, start, end in takes_before:
             st.frame_start_ui = start
