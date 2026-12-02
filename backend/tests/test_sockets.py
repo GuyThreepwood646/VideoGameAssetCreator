@@ -317,3 +317,16 @@ def test_importer_handles_sockets():
     assert "Socket_Forearm_L" in src
     assert '"-vgacSockets"' in src and "PlaceSockets" in src
     assert "bones.RemoveWhere(t => IsSocketName(t.name))" in src  # a socket is never mapped as a human bone
+
+
+def test_sockets_are_turned_for_the_fbx_alone_and_always_turned_back():
+    """The FBX carries its sockets a quarter turn about their own X, node and baked clips alike; the GLB files are written
+    from the same objects afterwards, so the turn is undone even when the FBX export fails."""
+    src = (Path(export.__file__).resolve().parents[1] / "blender" / "pack.py").read_text(encoding="utf-8")
+    block = src[src.index("socket_turns = [("):]
+    turn = block.index('Matrix.Rotation(math.pi / 2, 3, "X")')
+    fbx = block.index("bpy.ops.export_scene.fbx(")
+    done = block.index("finally:")
+    back = block.index("e.rotation_euler = own", done)
+    assert block.index("try:") < turn < fbx < done < back
+    assert src.count("bpy.ops.export_scene.fbx(") == 1

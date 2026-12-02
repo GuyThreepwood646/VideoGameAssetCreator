@@ -35,4 +35,3 @@ def test_a_rig_is_put_back_in_its_bind_pose_after_everything_that_moves_it():
               "animator.runtimeAnimatorController =")
     after = body[max(body.rfind(call, 0, saved) for call in movers):saved]
     assert after.index("ResetToBindPose(instance);") < after.index("PlaceSockets(instance, a.sockets, a.scale, new Report());")
-
