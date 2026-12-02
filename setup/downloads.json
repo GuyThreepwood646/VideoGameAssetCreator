@@ -1,6 +1,6 @@
 {
- "_comment": "Download sources for setup/Setup-Extras.ps1. Each url, size and sha256 was read from the Hugging Face file list on 2026-11-06 (companion files, the two Qwen LoRAs, the upscalers, the SkinToken VAE, the face models and Anima on 2026-11-13, the two Z-Image files on 2026-11-14). 'publisher' is true when the repository belongs to the model's own publisher (or ComfyUI's Comfy-Org for ComfyUI-format files); false means a community upload. Edit a link here when it changes; no code change needed. Your own additions go in setup/downloads.local.json (same shape).",
- "verified": "2026-11-14",
+ "_comment": "Download sources for setup/Setup-Extras.ps1. Each url, size and sha256 was read from the Hugging Face file list on 2026-11-06 (companion files, the two Qwen LoRAs, the upscalers, the SkinToken VAE, the face models and Anima on 2026-11-13, the two Z-Image files on 2026-11-14). 'publisher' is true when the repository belongs to the model's own publisher (or ComfyUI's Comfy-Org for ComfyUI-format files); false means a community upload. Edit a link here when it changes; no code change needed. Your own additions go in setup/downloads.local.json (same shape). The three Marigold V2 albedo files (Comfy-Org/marigold-v2-0) were read on 2026-12-01.",
+ "verified": "2026-12-01",
  "models": {
   "zturbo": {
    "name": "Z-Image Turbo (the first picture)",
@@ -37,6 +37,45 @@
    "dest": "diffusion_models/Flux2",
    "save_as": "flux-2-klein-4b-fp8.safetensors",
    "publisher": true
+  },
+  "marigold_albedo": {
+   "name": "Marigold V2 albedo LoRA (evens out the light in the pictures)",
+   "url": "https://huggingface.co/Comfy-Org/marigold-v2-0/resolve/main/loras/marigold_v2_albedo.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/marigold-v2-0",
+   "size": 1703764632,
+   "sha256": "263ec11bb29625c5ec7b145ea2fbc9e8e7854ad4a229031e020e55d614e8e919",
+   "dest": "loras/Qwen",
+   "save_as": "marigold_v2_albedo.safetensors",
+   "publisher": true,
+   "required": false,
+   "licence": "Apache-2.0",
+   "note": "Marigold V2 albedo by Huawei Bayer Lab, as ComfyUI packages it (Apache-2.0). Runs on the Qwen edit model the app already has; in no set yet."
+  },
+  "marigold_albedo_vae": {
+   "name": "Marigold V2 albedo VAE",
+   "url": "https://huggingface.co/Comfy-Org/marigold-v2-0/resolve/main/vae/marigold_v2_albedo_vae.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/marigold-v2-0",
+   "size": 253806278,
+   "sha256": "91524d3ecafcbb25ceea3d7a76b09581eb27664fb1ba09996db3da2b1f91563f",
+   "dest": "vae/Qwen",
+   "save_as": "marigold_v2_albedo_vae.safetensors",
+   "publisher": true,
+   "required": false,
+   "licence": "Apache-2.0",
+   "note": "Not the Qwen image VAE (qwen_vae): this file is 32 bytes larger. Loaded next to marigold_albedo."
+  },
+  "marigold_albedo_conditioning": {
+   "name": "Marigold V2 albedo conditioning",
+   "url": "https://huggingface.co/Comfy-Org/marigold-v2-0/resolve/main/embeddings/marigold_v2_albedo_conditioning.safetensors",
+   "page": "https://huggingface.co/Comfy-Org/marigold-v2-0",
+   "size": 2573432,
+   "sha256": "f3d70cc7d4d37743e3f4da197b97a2d2847a8a172a50f86112642ecfa99834fd",
+   "dest": "embeddings",
+   "save_as": "marigold_v2_albedo_conditioning.safetensors",
+   "publisher": true,
+   "required": false,
+   "licence": "Apache-2.0",
+   "note": "Loaded next to marigold_albedo by the ConditioningLoader node."
   },
   "chroma": {
    "name": "Chroma1-HD",

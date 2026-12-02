@@ -78,10 +78,13 @@ def work_in_flight(status: dict[str, Any]) -> int:
 
 
 def write_request(engines: str, force: bool, in_flight: int, owned_engines: dict[str, int | None],
-                  project_dir: Path | None = None, now: float | None = None, kind: str = "restart") -> dict[str, Any]:
+                  project_dir: Path | None = None, now: float | None = None, kind: str = "restart",
+                  starting: list[str] | None = None) -> dict[str, Any]:
     """Check the call and write the request file. `owned_engines`: engine name -> pid, for the engines this backend
     started and that are running now. `kind` "quit" asks the launcher to stop the backend, the engines it started and
-    itself, as its Quit does. Returns {id, engines, restart_engines}."""
+    itself, as its Quit does. `starting`: engines being started whose process is not launched yet, so there is no pid to
+    keep: "restart" lists them to be started again, "keep" cannot protect them and is refused until they are up.
+    Returns {id, engines, restart_engines}."""
     if kind not in KIND_CHOICES:
         raise RestartRefused(f"kind must be one of {', '.join(KIND_CHOICES)}.", 422)
     verb = "Closing" if kind == "quit" else "Restarting"
@@ -93,6 +96,9 @@ def write_request(engines: str, force: bool, in_flight: int, owned_engines: dict
     if in_flight and not force:
         raise RestartRefused(f"The app is working on {in_flight} step{'s' if in_flight != 1 else ''} (running or waiting). "
                              f"{verb} now would stop them. Wait for them to finish, or go ahead anyway.")
+    if starting and kind == "restart" and engines == "keep":
+        raise RestartRefused(f"The graphics engine {', '.join(starting)} is still starting, and a restart now would close it. "
+                             "Wait until it is running, or restart with the engines started again.")
     root = Path(project_dir) if project_dir is not None else PROJECT_DIR
     when = int(now if now is not None else time.time())
     try:
@@ -109,7 +115,7 @@ def write_request(engines: str, force: bool, in_flight: int, owned_engines: dict
         "engines": engines,
         "force": force,
         # engines to bring back after the tree is stopped; for "keep" the pids the launcher must leave running
-        "restart_engines": sorted(owned_engines) if engines == "restart" else [],
+        "restart_engines": sorted({*owned_engines, *(starting or [])}) if engines == "restart" else [],
         "keep_pids": sorted(p for p in owned_engines.values() if isinstance(p, int)) if engines == "keep" else [],
     }
     path = root / REQUEST_FILE

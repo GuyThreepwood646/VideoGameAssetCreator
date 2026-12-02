@@ -23,14 +23,14 @@ import { builtFromNumber,
   type Version,
   settingsOf } from '../api'
 import { Info } from '../components/Info'
-import { firstStaleStage, isRemovable, isSetAside, isStopped, removeVersionQuestion, STAGES as STAGE_LIST } from '../api'
+import { firstStaleStage, holdsYourPictures, isRemovable, isSetAside, isStopped, removeVersionQuestion, STAGES as STAGE_LIST } from '../api'
 import { ResumeButton } from '../components/ui'
 import { ChecksList, Disclosure, isCheckList, MetricChips, PlainChecks, StatusBadge, SubmitTextarea, duration, madeAt, timeAgo, type FixRequest } from '../components/ui'
 import { conceptCountDefault, conceptCountLabel, preferredConceptModel, rememberConceptCount } from '../guide'
-import { fmtDuration, COMBINE_AGAIN, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
+import { fmtDuration, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
-import { isFinished, type AutopilotActions } from './AutopilotPanel'
+import { autopilotKeep, isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
 import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
@@ -56,6 +56,7 @@ import { MeshView } from './views/MeshView'
 import { RigView } from './views/RigView'
 import { ShapeTab } from './views/ShapeTab'
 import { TurnaroundView } from './views/TurnaroundView'
+import { lightTestNote } from '../lightTest'
 
 type Props = {
   asset: Asset
@@ -215,7 +216,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
     })
     if (!ok) return
     void act(async () => {
-      await api.startAutopilot(asset.id, { from_stage: stage, stage_params: { [stage]: formSettings(changes) ?? {} } })
+      await api.startAutopilot(asset.id, { ...autopilotKeep(autopilot), from_stage: stage, stage_params: { [stage]: formSettings(changes) ?? {} } })
       setActiveId(null)
       setFollowLatest(true)
       setOverOpen(false)
@@ -240,6 +241,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const run = () => act(() => api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), params: runParams(stage) }))
   // Delete the stopped or failed version(s), then make this step again from the start with its usual settings.
   const startAgain = async (gone: Version[]) => {
+    if (gone.some(holdsYourPictures)) return  // the app's copy of the person's pictures is never deleted by this button
     const ok = await confirm.ask({
       title: 'Delete and start again?',
       body: `${gone.length > 1 ? 'These versions are' : 'This version is'} deleted, with its files. This cannot be undone. The step is then made again from the start.`,
@@ -346,7 +348,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
 
   // Remove versions that failed, were stopped or were rejected (their files go too; this cannot be undone).
   const removable = versions.filter((v) => isRemovable(asset, v))
-  const failedRemovable = removable.filter((v) => v.status === 'error')
+  const failedRemovable = removable.filter((v) => v.status === 'error' && !holdsYourPictures(v))
   const removeVersions = async (list: Version[], question: string) => {
     if (!list.length) return
     const ok = await confirm.ask({ title: list.length === 1 ? 'Remove this version?' : `Remove ${list.length} versions?`, body: question, confirmLabel: 'Remove', danger: true })
@@ -356,7 +358,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       for (const v of list) await api.deleteVersion(v.id)
     })
   }
-  const removeQuestion = (v: Version) => removeVersionQuestion(versions.indexOf(v) + 1, v.status === 'error')
+  const removeQuestion = (v: Version) => removeVersionQuestion(versions.indexOf(v) + 1, v.status === 'error', holdsYourPictures(v))
 
   const fix = (f: FixRequest) => {
     if (f.ui) {
@@ -697,6 +699,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 onKeep={() => keepVersion(active.id)}
                 saving={keepingId === active.id}
                 tryLabel={tryLabel}
+                combined={picture === 'combined'}
                 onTryAgain={() => tryAgain(active)}
                 onReject={() => act(() => api.reject(active.id))}
                 onFeedbackSaved={onChanged}
@@ -768,6 +771,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 </div>
                 <MetricChips metrics={active.metrics} max={24} />
                 <BuiltOnLine metrics={active.metrics} />
+                {stage === 'prep' && lightTestNote(active.metrics) && <div className="muted small">{lightTestNote(active.metrics)}</div>}
                 {/* Your own LoRAs this version used, per use (face close-up included), and any it could not use. */}
                 {[...editLoraApplied(active), ...editLoraNotes(active)].map((line) => (
                   <div key={line} className="muted small edit-lora-line">
@@ -962,6 +966,7 @@ function HappyBlock({
   onKeep,
   saving,
   tryLabel,
+  combined,
   onTryAgain,
   onReject,
   onFeedbackSaved,
@@ -979,6 +984,7 @@ function HappyBlock({
   onKeep: () => void
   saving: boolean
   tryLabel: string | null
+  combined: boolean
   onTryAgain: () => void
   onReject: () => void
   onFeedbackSaved: () => void
@@ -998,7 +1004,7 @@ function HappyBlock({
               {tryLabel}
             </button>
           )}
-          {stage === 'concept' && tryLabel && tryLabel !== COMBINE_AGAIN && (
+          {stage === 'concept' && tryLabel && !combined && (
             <select value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="How many new pictures" disabled={busy}>
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>

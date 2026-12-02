@@ -7,7 +7,7 @@ import { JobLog } from '../components/JobLog'
 import { Disclosure, ErrorText, Field, SubmitTextarea, type FixRequest, PanelClose } from '../components/ui'
 import { useEvents } from '../events'
 import { autopilotLine, autopilotSecondsLeft, fmtDuration, humanError, MODEL_IMPORT_SECONDS, plainJargon, platformPlain, stageEstimate, stageGerund, stagePlain, stagePlainFor, stageTech, suggestFallback, VARIANT_EXAMPLES } from '../help'
-import { autopilotStage, isAutopilotActive, type AutopilotActions } from '../pipeline/AutopilotPanel'
+import { autopilotKeep, autopilotStage, continueKeepsPaused, isAutopilotActive, type AutopilotActions } from '../pipeline/AutopilotPanel'
 import { ItemsPanel } from '../pipeline/ItemsPanel'
 import { HairRailLine, HairRebuildNote, HairSettingPanel, useHairPanel } from '../pipeline/HairSetting'
 import { StagePanel } from '../pipeline/StagePanel'
@@ -313,29 +313,26 @@ export default function AssetPage() {
     }
   }
   const autopilotActions: AutopilotActions = {
-    start: (body?: AutopilotBody) => void apCall(() => api.startAutopilot(aid, body ?? {})),
+    start: (body?: AutopilotBody) => void apCall(() => api.startAutopilot(aid, body ?? autopilotKeep(autopilot))),
     // Stop acts now: the autopilot pauses and the step in progress stops. Resume carries on from that step.
     stop: () => void apCall(async () => (await api.stopAsset(aid)).autopilot),
     resume: () => void apCall(async () => (await api.resumeAsset(aid)).autopilot),
     resumeFrom: (from: StageId) =>
       void apCall(() => {
-        const keep = autopilot && autopilot.status !== 'idle' ? { stop_on: autopilot.stop_on as AutopilotBody['stop_on'], until_stage: autopilot.until_stage as StageId } : {}
-        return api.startAutopilot(aid, { ...keep, from_stage: from })
+        return api.startAutopilot(aid, { ...autopilotKeep(autopilot), from_stage: from })
       }),
     startAgain: (from: StageId) =>
       void apCall(async () => {
         for (const v of asset ? stoppedVersions(asset, from) : []) await api.deleteVersion(v.id)
-        const keep = autopilot && autopilot.status !== 'idle' ? { stop_on: autopilot.stop_on as AutopilotBody['stop_on'], until_stage: autopilot.until_stage as StageId } : {}
-        return api.startAutopilot(aid, { ...keep, from_stage: from })
+        return api.startAutopilot(aid, { ...autopilotKeep(autopilot), from_stage: from })
       }),
     // Proposed contract: POST autopilot {fix: {stage, params}} re-runs that stage with the fix, then continues.
-    fixAndContinue: (fix: FixRequest) => void apCall(() => api.startAutopilot(aid, { fix: { stage: fix.stage, params: fix.params, ...(fix.op === 'refine' && fix.instruction ? { op: fix.op, instruction: fix.instruction } : {}) } })),
+    fixAndContinue: (fix: FixRequest) => void apCall(() => api.startAutopilot(aid, { ...autopilotKeep(autopilot), fix: { stage: fix.stage, params: fix.params, ...(fix.op === 'refine' && fix.instruction ? { op: fix.op, instruction: fix.instruction } : {}) } })),
     continueAnyway: () =>
       void apCall(async () => {
         const vid = autopilot?.version_id
-        const s = autopilotStage(autopilot)
-        if (vid && s && asset && asset.selected?.[s] !== vid) await api.select(vid)
-        return api.startAutopilot(aid, {})
+        if (vid && asset && continueKeepsPaused(asset, autopilot)) await api.select(vid)
+        return api.startAutopilot(aid, autopilotKeep(autopilot))
       }),
     // Steer by hand: stored on the asset, so coming back later shows no autopilot card and no old Resume.
     // An older backend without the call still hides the card for this visit.

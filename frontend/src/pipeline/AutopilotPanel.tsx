@@ -2,7 +2,7 @@
 // guide while the autopilot owns the asset, and the finishing moment card.
 import { Fragment, useContext, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { api, firstStaleStage, libraryUrl, selectedVersion, stepsFor, stoppedVersions, STAGES, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Check, type Job, type StageId, type StageInfo, type StopOn, type Version } from '../api'
+import { api, firstStaleStage, holdsYourPictures, libraryUrl, selectedVersion, stepsFor, stoppedVersions, STAGES, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Check, type Job, type StageId, type StageInfo, type StopOn, type Version } from '../api'
 import { BeautyPicture } from '../components/BeautyPicture'
 import { Info } from '../components/Info'
 import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
@@ -32,6 +32,26 @@ export type AutopilotActions = {
   fixAndContinue: (fix: FixRequest) => void
   continueAnyway: () => void
   dismiss: () => void
+}
+
+// The end and the stopping rule the person chose, sent again by every start of a running or paused build, so a start never
+// falls back to the defaults ("block", up to the last step).
+export function autopilotKeep(ap: AutopilotState | null | undefined): Pick<AutopilotBody, 'stop_on' | 'until_stage'> {
+  return ap && ap.status !== 'idle' ? { stop_on: ap.stop_on as StopOn, until_stage: ap.until_stage as StageId } : {}
+}
+
+// Steps 5 and 6 are made again beside the old result, which stays kept until the new one passes (autopilot.stale), so an
+// older kept version there never means the person chose it over the paused one.
+const KEPT_UNTIL_NEW_PASSES: StageId[] = ['rig', 'export']
+
+// Whether Continue keeps the paused version first: only when no other finished version of its step is kept.
+export function continueKeepsPaused(asset: Asset, ap: AutopilotState | null | undefined): boolean {
+  const vid = ap?.version_id
+  const s = autopilotStage(ap)
+  if (!vid || !s) return false
+  const kept = selectedVersion(asset, s)
+  if (kept?.id === vid) return false
+  return !kept || kept.status !== 'done' || KEPT_UNTIL_NEW_PASSES.includes(s)
 }
 
 export function isAutopilotActive(ap: AutopilotState | null | undefined): boolean {
@@ -269,6 +289,11 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
   const versionFailed = version?.status === 'error'
   const paused = ap.status === 'paused'
   const idx = version && apStage ? versionsOf(asset, apStage).indexOf(version) + 1 : 0
+  // Another version of this step is the kept one: Continue builds from it, not from the one the build paused on.
+  const keptHere = apStage ? selectedVersion(asset, apStage) : undefined
+  const keptInstead = !!version && !!keptHere && keptHere.id !== version.id && keptHere.status === 'done' && !continueKeepsPaused(asset, ap)
+  const stepVersions = apStage ? versionsOf(asset, apStage) : []
+  const waiting = !!version && !keptInstead && version.status === 'done' && stepVersions.some((x) => x.status === 'done' && !x.selected && stepVersions.indexOf(x) > stepVersions.indexOf(version))
 
   // Stopped by the person: one clear way on.
   if (paused && ap.stopped_by_user) {
@@ -299,7 +324,7 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
           <button type="button" className="link small" disabled={busy} onClick={actions.dismiss} title="Hide this card and steer by hand">
             Steer by hand instead
           </button>
-          {apStage && stoppedVersions(asset, apStage).length > 0 && (
+          {apStage && stoppedVersions(asset, apStage).length > 0 && !stoppedVersions(asset, apStage).some(holdsYourPictures) && (
             <button
               type="button"
               className="link small"
@@ -364,6 +389,14 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
             : 'Start again to continue from where it stopped.'}{' '}
           {elsewhere}
         </div>
+        {paused && keptInstead && keptHere && (
+          <div className="guide-now muted small">
+            Version {stepVersions.indexOf(keptHere) + 1} of this step is the kept one. Continue builds from it.
+          </div>
+        )}
+        {paused && waiting && (
+          <div className="guide-now muted small">A new version is waiting. Keep it first, then continue; or continue with this one.</div>
+        )}
       </div>
       <div className="guide-action guide-action-col">
         {paused && !versionFailed && firstFix && (
@@ -372,7 +405,7 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
           </button>
         )}
         {paused && !versionFailed && version?.status === 'done' && (
-          <button type="button" className={firstFix ? 'link small' : 'primary'} disabled={busy} onClick={actions.continueAnyway} title="Keeps this result and runs the remaining steps">
+          <button type="button" className={firstFix ? 'link small' : 'primary'} disabled={busy} onClick={actions.continueAnyway} title={keptInstead ? 'Runs the remaining steps from the kept version' : 'Keeps this result and runs the remaining steps'}>
             {ap.reason?.startsWith('Step 2 redrew') ? 'Looks right, continue' : 'Continue anyway'}
           </button>
         )}

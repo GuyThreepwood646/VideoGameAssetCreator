@@ -441,6 +441,7 @@ namespace Vgac.Starter
         public const int MissesToCountDown = 2;
         public bool Up = true;   // the supervisor starts after the backend answered
         int misses;
+        string known = "";       // the backend identity (BackendIdentity) from the last answer
 
         public bool Observe(bool answered)
         {
@@ -454,6 +455,55 @@ namespace Vgac.Starter
             misses++;
             if (misses >= MissesToCountDown) Up = false;
             return false;
+        }
+
+        // Like Observe, with the identity the backend reported. The page reloads only when the answering backend is a
+        // different process from the one the page was loaded from: a slow spell (no answer, then answers again) is the
+        // same backend and keeps the 3D view and unsaved text. A backend that changed while up (a quick restart) reloads too.
+        public bool ObserveBackend(bool answered, string identity)
+        {
+            bool cameBack = Observe(answered);
+            if (!answered) return false;
+            string before = known;
+            known = identity ?? "";
+            if (cameBack) return BackendIdentity.Differs(before, known);
+            return before.Length > 0 && known.Length > 0 && before != known;
+        }
+    }
+
+    public static class BackendIdentity
+    {
+        // True unless both identities are known and equal. An unknown identity (a backend that does not report one) is
+        // taken as a new backend, which is the older behaviour.
+        public static bool Differs(string before, string now)
+        {
+            return string.IsNullOrEmpty(before) || string.IsNullOrEmpty(now) || before != now;
+        }
+    }
+
+    // Keeps the setup log from growing without limit: a log over the size limit is renamed at start, and a new one is
+    // written from empty. The old file keeps its content under a name with the time it was moved.
+    public static class LogRoll
+    {
+        public const long MaxBytes = 20L * 1024 * 1024;
+
+        // The new name when the file was moved, null when it was small enough, missing, or could not be moved (a locked
+        // file stays where it is and the log goes on in it).
+        public static string RollIfLarge(string path, long maxBytes, DateTime now)
+        {
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length <= maxBytes) return null;
+                string dir = Path.GetDirectoryName(path);
+                string name = Path.GetFileNameWithoutExtension(path) + "-" + now.ToString("yyyyMMdd-HHmmss") + Path.GetExtension(path);
+                string target = Path.Combine(dir, name);
+                for (int n = 2; File.Exists(target); n++)
+                    target = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + "-" + n + Path.GetExtension(name));
+                File.Move(path, target);
+                return target;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
     }
 
@@ -815,6 +865,25 @@ namespace Vgac.Starter
 
     public static class HealthReader
     {
+        // "pid|started_at" of the backend that answered, from the "backend" part of GET /api/health; "" when the answer
+        // has none (a backend that predates it) or cannot be read.
+        public static string Identity(string healthJson)
+        {
+            try
+            {
+                var d = Json.ParseObject(healthJson);
+                object b;
+                if (!d.TryGetValue("backend", out b)) return "";
+                var bd = b as Dictionary<string, object>;
+                if (bd == null) return "";
+                object pid, started;
+                if (!bd.TryGetValue("pid", out pid) || !bd.TryGetValue("started_at", out started)) return "";
+                if (pid == null || started == null) return "";
+                return Convert.ToString(pid) + "|" + Convert.ToString(started);
+            }
+            catch (Exception) { return ""; }
+        }
+
         // Jobs running or waiting, from GET /api/health: for each card { current_job_id, queued, lent_to }, and for the host
         // also quick_job_id and helper_job_ids. Running jobs are counted once by id (a card lent to a job shows that job's
         // id again on the card that runs it), waiting jobs by number.

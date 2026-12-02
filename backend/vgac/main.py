@@ -1409,6 +1409,8 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
+    if parent.stage == "concept" and (parent.params or {}).get("source") in ("compose", "compose_edit") and aparams.get("prompt_override"):
+        raise HTTPException(409, compose.YOUR_OWN)  # other words would paint over the person's pictures
     _remember_size(db, a, parent.stage, aparams)
     v = pipeline.new_version(db, a, parent.stage, parent, {**redo.carried(db, parent, "tune")[0], **redo.mark_own(parent.stage, aparams)})
     job = pipeline.submit(db, a, v, "adjust", {"params": aparams})
@@ -2043,8 +2045,10 @@ def _write_launcher_request(kind: str, engines: str, force: bool, request: Reque
     sup = q.supervisor
     owned = {n: sup.engines[n].owned_pid for n in q.settings.instances
              if sup is not None and n in sup.engines and sup.owned(n) and sup.engines[n].state in ("running", "starting")}
+    starting = [n for n in q.settings.instances if sup is not None and n not in owned and sup.starting(n)]
     try:
-        return restart_mod.write_request(engines, force, restart_mod.work_in_flight(q.status()), owned, kind=kind)
+        return restart_mod.write_request(engines, force, restart_mod.work_in_flight(q.status()), owned, kind=kind,
+                                         starting=starting)
     except restart_mod.RestartRefused as e:
         raise HTTPException(e.status, str(e))
 

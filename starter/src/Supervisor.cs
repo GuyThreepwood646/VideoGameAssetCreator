@@ -153,7 +153,8 @@ namespace Vgac.Starter
                 HttpAnswer h = Http.Get(backend.Url + "/api/health", 3000);
                 HttpAnswer u = Http.Get(backend.Url + "/", 3000);
                 bool answered = h.Ok && HealthReader.Ok(h.Text);
-                bool cameBack = liveness.Observe(answered);
+                // the page reloads only for a different backend process, not for one that answered late
+                bool newBackend = liveness.ObserveBackend(answered, answered ? HealthReader.Identity(h.Text) : null);
                 bool backendUp = liveness.Up;
                 if (answered)
                 {
@@ -189,7 +190,7 @@ namespace Vgac.Starter
                 var sb = new StringBuilder("|");
                 foreach (Row r in snap.Rows) sb.Append(r.Key + ": " + r.State + " - " + r.Message + "|");
                 lastLog = sb.ToString();
-                if (cameBack) { var cb = BackendCameUp; if (cb != null) cb(); }
+                if (newBackend) { var cb = BackendCameUp; if (cb != null) cb(); }
                 MaybeStartB(i, backendUp);
                 CheckRestartRequest();
                 var ch = Changed;

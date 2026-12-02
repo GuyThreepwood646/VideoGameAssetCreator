@@ -34,7 +34,8 @@ DEAD_REFERENCES = {
 }
 # models.yaml / companions that are deliberately not asked of an engine (comments in preflight.MODEL_LOADERS say why).
 NOT_ASKED = {"skintoken_vae", "face_model", "face_landmarker",  # face_landmarker has its own check (check_face_landmarker)
-             "pose_landmarker", "hand_landmarker"}  # optional: without them the pose check says what it did not measure
+             "pose_landmarker", "hand_landmarker",  # optional: without them the pose check says what it did not measure
+             "marigold_albedo_vae", "marigold_albedo_conditioning"}  # in no set and no setup row yet: no step offers the evening-out of the light
 # Companions whose file the graphs do not name directly (the node pack loads it).
 NODE_PACK_FILES = {"last.ckpt"}
 

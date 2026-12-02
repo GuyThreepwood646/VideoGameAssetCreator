@@ -282,7 +282,7 @@ def repeat(db: Session, a: Asset, v: Any) -> list[dict[str, Any]] | None:
     paths = [library.version_file(v, f"compose_{i}") for i in range(1, len((v.params or {}).get("compose_roles") or []) + 1)] if v else []
     if not paths or any(p is None for p in paths):
         raise pipeline.Conflict("The pictures this one was combined from are no longer in the library, so it cannot be combined again.")
-    again = {k: v.params[k] for k in ("source", "compose_roles", "words", "model", "readiness_block", "edit_addons",
+    again = {k: v.params[k] for k in ("source", "compose_roles", "words", "readiness_block", "edit_addons",
                                       "edit_addons_by_default") if k in v.params}
     new = pipeline.new_version(db, a, "concept", None, {**again, "seed": random_seed()})
     folder = library.version_dir(a, new, get_settings())
@@ -312,7 +312,7 @@ def start(db: Session, a: Asset, features: Checked, picture: Image.Image | None,
     words = (a.prompt or "").strip() or None
     v = pipeline.new_version(db, a, "concept", None, {"source": "compose", "compose_roles": roles, "words": words,
                                                        "seed": int(seed if seed is not None else random_seed()),
-                                                       "model": "qwen_edit", "readiness_block": True,
+                                                       "readiness_block": True,
                                                        **({"edit_addons": edit_addons} if edit_addons else {}),
                                                        **({"edit_addons_by_default": by_default} if by_default else {})})
     folder = library.version_dir(a, v, get_settings())

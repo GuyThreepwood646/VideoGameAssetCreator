@@ -15,7 +15,8 @@ from sqlalchemy import select as sql_select
 from sqlalchemy.orm import Session
 
 from . import firstrun, guidance, handwork, library, lora_defaults, redo, reference
-from .db import Asset, Job, Version, job_to_dict, version_to_dict
+from .db import SET_ASIDE_ERROR, Asset, Job, Version, is_stopped, job_to_dict, version_to_dict
+from .events import bus
 from . import jobs
 from .jobs import JobQueue, active_queue, job_kind
 from .reference import STAGE_ORDER
@@ -80,6 +81,38 @@ def select(db: Session, v: Version) -> None:
     for sib in db.scalars(sql_select(Version).where(Version.asset_id == v.asset_id, Version.stage == v.stage)).all():
         sib.selected = sib.id == v.id
     db.commit()
+
+
+def set_aside(db: Session, a: Asset, stages: list[str]) -> list[Version]:
+    """Take the results of these steps out of the build and leave them in the history: a finished version becomes
+    rejected, a stopped one gets SET_ASIDE_ERROR so Resume never brings it back, and a queued or running one is
+    rejected with SET_ASIDE_ERROR and its job cancelled, so nothing built on the old result finishes and is kept.
+    Nothing in these steps stays kept. Returns the versions that changed."""
+    changed: list[Version] = []
+    cancel: list[str] = []
+    for v in a.versions:
+        if v.stage not in stages:
+            continue
+        if v.status in ("queued", "running"):
+            if v.job_id:
+                cancel.append(v.job_id)
+            v.status, v.error = "rejected", SET_ASIDE_ERROR
+        elif v.status == "done":
+            v.status = "rejected"
+        elif is_stopped(v):
+            v.error = SET_ASIDE_ERROR
+        elif not v.selected:
+            continue
+        v.selected = False
+        changed.append(v)
+    db.commit()
+    for v in changed:
+        bus.publish_threadsafe({"type": "version", "version": version_to_dict(v)})
+    q = active_queue()
+    if q is not None:
+        for job_id in cancel:
+            q.cancel(job_id)
+    return changed
 
 
 def new_version(db: Session, asset: Asset, stage: str, parent: Version | None, params: dict[str, Any],

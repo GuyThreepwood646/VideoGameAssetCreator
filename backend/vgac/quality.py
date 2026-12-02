@@ -40,6 +40,11 @@ def check(id_: str, ok: bool, value: Any, limit: Any, vars: dict[str, Any] | Non
     return guidance.describe_check(c)
 
 
+# Checks that are a note, not a verdict: one that did not pass is not counted as failed, so it never turns gate_ok false
+# (autopilot and the pages read it) and the passed count stays the number of checks that passed.
+NOTE_CHECKS = ("views_even",)
+
+
 def not_measured(id_: str, what: str, why: str, vars: dict[str, Any] | None = None) -> Check:
     """A check that could not be measured. It fails (never passes), so a missing measure is not read as a good one: the
     sentence is "Not measured: {what} was not checked, because {why}." (guidance.describe_check), with no fix.
@@ -343,8 +348,9 @@ def rig_checks(info: dict[str, Any], rig_expected: bool, min_coverage: float = 0
 
 
 def summarise(checks: list[Check]) -> dict[str, Any]:
-    failed = [c["name"] for c in checks if not c["passed"]]
-    return {"checks": checks, "checks_passed": len(checks) - len(failed), "checks_failed": failed, "gate_ok": not failed}
+    failed = [c["name"] for c in checks if not c["passed"] and c["name"] not in NOTE_CHECKS]
+    passed = sum(1 for c in checks if c["passed"])
+    return {"checks": checks, "checks_passed": passed, "checks_failed": failed, "gate_ok": not failed}
 
 
 # --- WP-86 and WP-92: warnings for things that were measured but never judged. None blocks shipping, and each limit is wide

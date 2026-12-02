@@ -22,6 +22,7 @@ models:
   chroma: {name: Chroma1-HD, file: Chroma1-HD-fp8mixed.safetensors, licence: Apache-2.0, version: "1.0",
     concept: true, label: Chroma1-HD, description: loose painterly, default_steps: 30, builder: chroma_graph, save_node: "9", negative: true, source: "https://huggingface.co/Comfy-Org/Chroma1-HD"}
   qwen_edit: {name: Qwen-Image-Edit-2511, file: qwen_image_edit_2511_fp8mixed.safetensors, licence: Apache-2.0, version: "2511", source: "https://huggingface.co/Comfy-Org/Qwen-Image-Edit_ComfyUI"}
+  marigold_albedo: {name: Marigold V2 albedo LoRA, file: marigold_v2_albedo.safetensors, licence: Apache-2.0, version: "2.0", source: "https://huggingface.co/Comfy-Org/marigold-v2-0"}
   qwen_angles_lora: {name: Qwen-Image-Edit-2511 multiple-angles LoRA, file: qwen-image-edit-2511-multiple-angles-lora.safetensors, licence: Apache-2.0, version: "1.0", source: "https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA"}
   qwen_sheet_lora: {name: Qwen-Image-Edit-2511 character turnaround sheet LoRA (tarn59), file: qie2511_turnaround_sheet_tarn59.safetensors, licence: Apache-2.0, version: "1.0", source: "https://huggingface.co/tarn59/character_turnaround_sheet_qwen_edit_2511"}
   qwen_camera_lora: {name: Qwen-Image-Edit-2511 camera-angle LoRA (berkerdooo), file: qie2511_camera_angle_berkerdooo.safetensors, licence: Apache-2.0, version: "1.0", source: "https://huggingface.co/berkerdooo/qwen-image-edit-2511-camera-angle-lora"}
@@ -58,6 +59,8 @@ companions:
   zimage_te: {name: Qwen 3 4B text encoder, file: qwen_3_4b.safetensors, licence: Apache-2.0, version: "3", used_by: [zturbo, zbase, klein], source: "https://huggingface.co/Comfy-Org/z_image_turbo"}
   flux_ae: {name: FLUX autoencoder (ae), file: ae.safetensors, licence: Apache-2.0, version: "1.0", used_by: [zturbo, zbase, chroma], source: "https://huggingface.co/Comfy-Org/z_image_turbo"}
   flux2_vae: {name: FLUX.2 VAE, file: flux2-vae.safetensors, licence: Apache-2.0, version: "2", used_by: [klein], source: "https://huggingface.co/Comfy-Org/flux2-klein-4b"}
+  marigold_albedo_vae: {name: Marigold V2 albedo VAE, file: marigold_v2_albedo_vae.safetensors, licence: Apache-2.0, version: "2.0", used_by: [marigold_albedo], source: "https://huggingface.co/Comfy-Org/marigold-v2-0", note: "Not the Qwen image VAE: the file differs (32 bytes more)."}
+  marigold_albedo_conditioning: {name: Marigold V2 albedo conditioning, file: marigold_v2_albedo_conditioning.safetensors, licence: Apache-2.0, version: "2.0", used_by: [marigold_albedo], source: "https://huggingface.co/Comfy-Org/marigold-v2-0"}
   chroma_te: {name: T5-XXL text encoder (fp8 scaled), file: t5xxl_fp8_e4m3fn_scaled.safetensors, licence: Apache-2.0, version: "1.1", used_by: [chroma], source: "https://huggingface.co/comfyanonymous/flux_text_encoders"}
   anima_te: {name: Qwen 3 0.6B base text encoder, file: qwen_3_06b_base.safetensors, licence: "Non-commercial model, outputs usable commercially", version: "3", used_by: [anima], source: "https://huggingface.co/circlestone-labs/Anima"}
   skintoken_vae: {name: SkinToken skin VAE, file: last.ckpt, licence: MIT, version: skin_vae_2_10_32768, used_by: [skintoken], source: "https://huggingface.co/VAST-AI/SkinTokens"}

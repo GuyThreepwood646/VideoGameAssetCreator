@@ -16,6 +16,10 @@ A picture shows a lamp from one side. The finder's lights (not signs or windows,
 their part: the glow is carried along the surface into the texels no view saw, as far as the base colour stays the
 lamp's own (spread_lights). Not on buildings: what the light prompts find there is mostly lit windows, and the carry would
 light the wall round them.
+
+For a building, when a card could be asked, the picture editor has said which parts of the step 1 picture give off light (vgac/glow_edit.py).
+Its lit parts then glow as they are (project_lit), a finding it shows dark at night is dropped (keep_parts), and a
+building's other sides take the parts of the corner sheet that are lit and have a lit part's own colour.
 """
 from __future__ import annotations
 
@@ -55,6 +59,9 @@ GLOW_AT = 0.2
 SPREAD_CELL = 0.01
 SPREAD_STEPS = 12
 SPREAD_TOL = 12.0
+NIGHT_SHARE = 0.25      # a finding stays when at least this share of it is bright at night
+LIT_COS = 0.26          # a lit part is put on surface facing the picture within 75 degrees
+SHEET_COLOUR = 30.0     # Lab: a sheet's lit part has the base colour of some part the step 1 picture shows lit
 SPREAD_HOLE = 0.6       # a texel no view saw, of another colour, glows when this share of the surface round it glows
 
 
@@ -107,7 +114,7 @@ def mask_picture(img: np.ndarray, alpha: np.ndarray | None = None) -> tuple[np.n
 
 
 def finder_gains(settings: Any, kept: dict[str, Any], work: Path,
-                 windows: bool = True) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None, dict[str, Any]]:
+                 windows: bool = True, lights: bool = True) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None, dict[str, Any]]:
     """With the item finder installed (item_suggest.installed: Grounding DINO tiny and SAM 2.1 small, both Apache-2.0, in their own
     Python), the parts the pictures show lit are named by text prompts (neon signs, neon figures, lit windows when `windows`,
     lamps, flames, screens, energy and magic) and only those glow (finder_worker.py, glow mode): one gain picture per fitted
@@ -119,16 +126,16 @@ def finder_gains(settings: Any, kept: dict[str, Any], work: Path,
         return None, None, {"method": "colour rule", "finder": "not installed"}
     shapes = [np.asarray(im).shape[:2] for im in kept["images"]]
     t0 = time.time()
-    err = _run_finder(settings, kept["images"], Path(work), windows)
+    err = _run_finder(settings, kept["images"], Path(work), windows, lights)
     if err:
         return None, None, {"method": "colour rule", "finder": err}
     gains = [_load_gain(Path(work) / f"view_{i}_gain.npy", h, w) for i, (h, w) in enumerate(shapes)]
-    lights = [_load_gain(Path(work) / f"view_{i}_light.npy", h, w) for i, (h, w) in enumerate(shapes)]
-    return gains, lights, {"method": "finder", "finder_seconds": round(time.time() - t0, 1),
+    light = [_load_gain(Path(work) / f"view_{i}_light.npy", h, w) for i, (h, w) in enumerate(shapes)]
+    return gains, light, {"method": "finder", "finder_seconds": round(time.time() - t0, 1),
                            "detected": json.loads((Path(work) / "glow_report.json").read_text())}
 
 
-def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bool) -> str | None:
+def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bool, lights: bool = True) -> str | None:
     """finder_worker.py glow on the pictures (floats 0..1), saved into work as view_<i>.png. -> None, or why it failed."""
     import subprocess
 
@@ -137,13 +144,16 @@ def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bo
     from . import item_suggest
 
     work.mkdir(parents=True, exist_ok=True)
+    for old in work.glob("view_*_parts.npz"):   # findings of an earlier run never stand beside this run's gains
+        old.unlink()
     for i, im in enumerate(images):
         pic = Image.fromarray((np.clip(np.asarray(im), 0.0, 1.0) * 255).astype(np.uint8), "RGB")
         pic.thumbnail((FINDER_SIDE, FINDER_SIDE), Image.LANCZOS)
         pic.save(work / f"view_{i}.png")
     env = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}   # two cores, not all
     r = subprocess.run([str(item_suggest.finder_python(settings)), str(Path(__file__).with_name("finder_worker.py")), "glow", str(work),
-                        str(len(images)), str(item_suggest.finder_models(settings))] + ([] if windows else ["nowindows"]),
+                        str(len(images)), str(item_suggest.finder_models(settings))] + ([] if windows else ["nowindows"])
+                       + ([] if lights else ["nolights"]),
                        capture_output=True, text=True, timeout=1800, env=env)
     if r.returncode != 0 or "FINDER_OK" not in r.stdout:
         return "failed: " + (r.stderr or r.stdout)[-160:].strip()
@@ -269,12 +279,123 @@ def spread_lights(atlas: Atlas, glow: np.ndarray, seeds: np.ndarray, seen: np.nd
     return added
 
 
+def view_masks(kept: dict[str, Any], role: str, mask: np.ndarray) -> list[np.ndarray | None]:
+    """A mask on the step 1 picture read into each fitted view that shows that picture (None for the others), at the points
+    the aligned picture was read from (View.pic_uv)."""
+    roles, out = kept.get("roles") or {}, []
+    h, w = mask.shape
+    for v in kept["views"]:
+        uv = getattr(v, "pic_uv", None)
+        if roles.get(v.name, v.name) != role or uv is None:
+            out.append(None)
+            continue
+        inside = (uv[0] >= 0) & (uv[0] < 1) & (uv[1] >= 0) & (uv[1] < 1)
+        out.append((srcproject._sample(mask.astype(np.float32)[..., None], uv[0] * w, uv[1] * h)[..., 0] > 0.5) & inside)
+    return out
+
+
+def keep_parts(parts: Path, bright: np.ndarray | None, unlit: bool) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """A building's findings (view_<i>_parts.npz) the night drawings allow, as one gain picture, and the record. Lights go (the
+    editor answers for them). A lettered sign stays. Any other finding stays when it is bright at night. bright None (a view
+    of another picture): all stay, unless the picture is unlit."""
+    from PIL import Image
+
+    with np.load(parts) as z:
+        kinds, gains = [str(k) for k in z["kinds"]], z["gains"]
+    h, w = gains.shape[1:]
+    if bright is not None and bright.shape != (h, w):
+        bright = np.asarray(Image.fromarray(bright.astype(np.uint8) * 255).resize((w, h), Image.BILINEAR)) > 127
+    out, rec = np.zeros((h, w), np.float32), []
+    for kind, g in zip(kinds, gains):
+        on = g > 0
+        night = None if bright is None or not on.any() else float((bright & on).sum()) / int(on.sum())
+        if kind == "light":
+            keep = False
+        elif kind == "sign":
+            keep = True
+        elif unlit and night is None:
+            keep = False
+        else:
+            keep = night is None or night >= NIGHT_SHARE
+        if keep:
+            out = np.maximum(out, g)
+        rec.append({"kind": kind, "night": None if night is None else round(night, 3), "kept": keep})
+    return out, rec
+
+
+def seen_lit(kept: dict[str, Any], seen: dict[str, Any], gains: list[np.ndarray] | None,
+             work: Path) -> tuple[list[np.ndarray] | None, dict[str, Any], dict[str, Any]]:
+    """A building's glow inputs when the editor has answered (glow_edit.ask), the finder having looked at every fitted view
+    (findings in work). -> (gain per view, or None for the colour rule; what project_lit needs; the record)."""
+    from PIL import Image
+
+    rec: list[Any] = []
+    out: list[np.ndarray] | None = None
+    if gains is not None:
+        out = []
+        for i, (g0, b) in enumerate(zip(gains, view_masks(kept, seen["role"], seen["bright"]))):
+            h, w = g0.shape
+            g, r = keep_parts(Path(work) / f"view_{i}_parts.npz", b, seen["unlit"])
+            out.append(g if g.shape == (h, w) else np.asarray(Image.fromarray(g, "F").resize((w, h), Image.BILINEAR)))
+            rec.append(r)
+    lit = {"masks": view_masks(kept, seen["role"], seen["lit"]), "sheet": seen.get("sheet")}
+    return out, lit, {"findings": rec, "views": sum(m is not None for m in lit["masks"])}
+
+
+def project_lit(atlas: Atlas, kept: dict[str, Any], lit: dict[str, Any], base: np.ndarray) -> tuple[np.ndarray, dict[str, int]]:
+    """The editor's lit parts per texel of atlas.idx (N x 3, black where none). A texel the step 1 picture shows, facing it
+    within 75 degrees, takes the picture's colour where the part is lit. A texel it does not show takes the corner sheet's,
+    when the sheet is lit there and the base colour is that of a part the step 1 picture shows lit."""
+    from .glow_edit import SHEET_V
+
+    n = atlas.idx.size
+    glow, shown = np.zeros((n, 3)), np.zeros(n, bool)
+
+    def facing(cam: Any, raster: Any) -> tuple[np.ndarray, np.ndarray]:
+        sp, sd = cam.project(atlas.pos)
+        xi, yi = np.clip(sp[:, 0].astype(int), 0, cam.size - 1), np.clip(sp[:, 1].astype(int), 0, cam.size - 1)
+        cosv = cam.cos_to_camera(atlas.nrm, atlas.pos)
+        inb = (sp[:, 0] >= 0) & (sp[:, 0] < cam.size) & (sp[:, 1] >= 0) & (sp[:, 1] < cam.size)
+        tol = 2.5 * (cam.scale / cam.size) / np.maximum(np.abs(cosv), 0.15)
+        return inb & (cosv > LIT_COS) & (sd <= raster.z[yi, xi] + tol), sp
+
+    for v, im, mask in zip(kept["views"], kept["images"], lit["masks"]):
+        if mask is None:
+            continue
+        ok, sp = facing(v.cam, v.raster)
+        ok &= ~shown
+        on = ok & (srcproject._sample(mask.astype(np.float64)[..., None], sp[:, 0], sp[:, 1])[:, 0] > 0.5)
+        glow[on] = np.clip(srcproject._sample(np.asarray(im, np.float64), sp[on, 0], sp[on, 1]), 0.0, 1.0)
+        shown |= ok
+    first = glow.max(axis=1) > 0
+    added = np.zeros(n, bool)
+    sheet = lit.get("sheet")
+    if sheet is not None and (first & ~atlas.is_gut).any():
+        lab = face.to_lab(np.clip(base, 0.0, 1.0)[None])[0]
+        like = np.unique(np.round(lab[first & ~atlas.is_gut] / 2), axis=0) * 2.0   # to the nearest 2 Lab
+        night = np.asarray(sheet["night"], np.float64)
+        half = night.shape[0] // 2
+        for k, ras in enumerate(sheet["rasters"]):
+            part = night[(k // 2) * half:(k // 2 + 1) * half, (k % 2) * half:(k % 2 + 1) * half]
+            ok, sp = facing(ras.cam, ras)
+            c = srcproject._sample(part, sp[:, 0], sp[:, 1])
+            cand = np.flatnonzero(ok & ~shown & (c.max(axis=1) >= SHEET_V) & (c.max(axis=1) > glow.max(axis=1)))
+            if cand.size:
+                kinds, back = np.unique(np.round(lab[cand] / 2), axis=0, return_inverse=True)
+                ok_kind = np.array([np.min(np.linalg.norm(like - c2 * 2.0, axis=1)) <= SHEET_COLOUR for c2 in kinds])
+                near = cand[ok_kind[back.ravel()]]
+                glow[near] = np.clip(c[near], 0.0, 1.0)
+                added[near] = True
+    return glow, {"lit_texels": int((first & ~atlas.is_gut).sum()), "sheet_texels": int((added & ~atlas.is_gut).sum())}
+
+
 def emission_map(mesh: dict[str, np.ndarray], kept: dict[str, Any], size: int,
                  gains: list[np.ndarray] | None = None, lights: list[np.ndarray] | None = None,
-                 base: np.ndarray | None = None) -> tuple[np.ndarray | None, dict[str, Any]]:
+                 base: np.ndarray | None = None, lit: dict[str, Any] | None = None) -> tuple[np.ndarray | None, dict[str, Any]]:
     """The glow texture (size x size x 3, floats 0..1) for the model's current layout from the fitted views `kept`
     (srcproject.paint's keep), or None with the reason in the record. lights (the finder's lights, per view) with base (the
-    base colour, size x size x 3) carry a light's glow round its part (spread_lights)."""
+    base colour, size x size x 3) carry a light's glow round its part (spread_lights).
+    lit (seen_lit): the parts the editor calls lit, added to what the views make."""
     if not kept or not kept.get("views"):
         return None, {"made": False, "reason": "no fitted picture views"}
     atlas = Atlas(mesh, size)
@@ -309,12 +430,27 @@ def emission_map(mesh: dict[str, np.ndarray], kept: dict[str, Any], size: int,
             alpha = alpha | added
         spread = int((added & ~atlas.is_gut).sum())
     own = ~atlas.is_gut
+    extra: dict[str, int] = {}
+    if lit is not None and base is not None:
+        if gains is None:   # the colour rule's own guard, before the editor's parts join its map
+            g = em.reshape(-1, 3)[atlas.idx].max(axis=-1) > GLOW_AT
+            if float((g & own & alpha).sum()) / max(int((alpha & own).sum()), 1) > MAX_SHARE:
+                em = np.zeros_like(em)
+        col = np.asarray(base, dtype=np.float64).reshape(-1, 3)[atlas.idx]
+        add, extra = project_lit(atlas, kept, lit, col)
+        on = add.max(axis=1) > 0
+        if on.any():
+            flat = em.reshape(-1, 3).copy()
+            glow_n = np.maximum(flat[atlas.idx], add)
+            flat[atlas.idx[on]] = glow_n[on]
+            alpha = alpha | on
+            em = imaging.dilate(flat.reshape(size, size, 3), atlas.cover_ext, imaging.dilation_px(size))
     painted = max(int((alpha & own).sum()), 1)
     glow = em.max(axis=-1) > GLOW_AT
     share = float(((em.reshape(-1, 3)[atlas.idx].max(axis=-1) > GLOW_AT) & own & alpha).sum()) / painted
     rec = {"made": True, "glow_share": round(share, 4), "size": size, "signs": signs, "spread_texels": spread,
-           "spread_seconds": round(time.time() - t0, 1)}
-    if gains is None and share > MAX_SHARE:   # the guard is for the colour rule; the finder named the lit parts
+           "spread_seconds": round(time.time() - t0, 1), **extra}
+    if gains is None and lit is None and share > MAX_SHARE:   # the guard is for the colour rule; the finder named the lit parts
         return None, {**rec, "made": False, "reason": "bright and saturated over most of the picture"}
     if share < MIN_SHARE or not glow.any():
         return None, {**rec, "made": False, "reason": "nothing bright and saturated enough"}
@@ -322,7 +458,8 @@ def emission_map(mesh: dict[str, np.ndarray], kept: dict[str, Any], size: int,
 
 
 def write_emission(glb: Any, kept: dict[str, Any], size: int, out_png: Any, gains: list[np.ndarray] | None = None,
-                   lights: list[np.ndarray] | None = None, base: np.ndarray | None = None) -> tuple[Any, dict[str, Any]]:
+                   lights: list[np.ndarray] | None = None, base: np.ndarray | None = None,
+                   lit: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
     """emission_map for a model file; writes out_png when there is a glow. -> (path or None, record).
 
     Each view's depths are taken again from the model as it is now: the clean-up may have moved the surface since the
@@ -335,7 +472,7 @@ def write_emission(glb: Any, kept: dict[str, Any], size: int, out_png: Any, gain
         for v in views:
             v.raster = srcproject.Raster(mesh, v.cam)
         kept = {**kept, "views": views}
-    em, rec = emission_map(mesh, kept, size, gains, lights, base)
+    em, rec = emission_map(mesh, kept, size, gains, lights, base, lit)
     if em is None:
         return None, rec
     return face.save_rgb(em, out_png), rec

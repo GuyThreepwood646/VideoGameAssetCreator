@@ -720,7 +720,7 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     # An edit of the person's own picture is no longer their picture as it came, but still not a painted one.
     source = "upload_edit" if parent.params.get("source") in ("upload", "upload_edit") else parent.params.get("source")
     if source == "compose":
-        source = "compose_edit"  # its folder has no source pictures, so a fine-tune of it paints afresh
+        source = "compose_edit"  # its folder has no source pictures, so a fine-tune of it keeps its picture
     sc.set_params(**{**redo.for_run(sc, {}), **params, **refine_own_choices(params), "seed": seed,
                      "instruction": instruction, "refine_of": parent.id, "source": source})
     sc.use_model("qwen_edit")
@@ -787,16 +787,30 @@ async def refine(sc: StageContext, instruction: str, view: str | None, mask_png:
     await _cutout(sc, Path(edited))
 
 
+def _has_compose_pictures(sc: StageContext) -> bool:
+    """Whether the parent's own folder holds the first picture a combine was made from."""
+    from .. import library
+
+    return library.version_file(sc.parent, "compose_1", sc.settings) is not None
+
+
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     parent = sc.parent
-    if parent is not None and parent.params.get("source") == "compose" and not params.get("prompt_override"):
+    source = (parent.params or {}).get("source") if parent is not None else None
+    if source in ("compose", "compose_edit") and params.get("prompt_override"):
+        # Other words would paint over the person's pictures; the autopilot's Fix path does not pass through main.py.
+        from .. import compose
+
+        raise ValueError(compose.YOUR_OWN)
+    if source == "compose" and _has_compose_pictures(sc):
         # Fine-tune of a picture combined from the person's pictures (feature photos): combine the same pictures again.
         from .. import compose
 
         await compose.adjust(sc, params)
         return
-    if parent is not None and parent.params.get("source") in ("upload", "upload_edit") and not params.get("prompt_override"):
-        # Fine-tune on the person's own picture keeps the picture: copy it and cut it out again, never paint over it.
+    if source in ("upload", "upload_edit", "compose", "compose_edit") and not params.get("prompt_override"):
+        # Fine-tune on the person's own picture, an edit of it, or a combined picture whose source pictures are not in
+        # its folder (an edit or an upscale of it) keeps the picture: copy it and cut it out again, never paint over it.
         from .. import library
 
         src = library.version_file(parent, "image", sc.settings)

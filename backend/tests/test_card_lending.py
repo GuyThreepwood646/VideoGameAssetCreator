@@ -183,7 +183,7 @@ def test_the_lent_cards_engine_is_not_stopped_while_lent(settings):
     assert st["a"]["lent_to"] == "job1"
     # the idle stop sees it as busy, the Stop button refuses it
     with pytest.raises(ValueError, match="busy with a step"):
-        q.supervisor = type("S", (), {"owned": lambda self, n: True})()
+        q.supervisor = type("S", (), {"owned": lambda self, n: True, "starting": lambda self, n: False})()
         q.stop_engine("a")
 
 

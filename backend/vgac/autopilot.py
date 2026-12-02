@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import select
 
 from . import change_words, check_tiers, meshgeom, pipeline, redo
-from .db import SET_ASIDE_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
+from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
 from . import reference
@@ -316,6 +316,15 @@ def steer_by_hand(aid: str) -> dict[str, Any]:
                 note=None, by_hand=True)
 
 
+def _set_aside_among(version_ids: list[str]) -> bool:
+    """True when none of these versions finished and one was set aside while the build waited (a step the person
+    changed under it): the loop looks at what is kept now and makes the step again, instead of ending as failed."""
+    with session_factory()() as db:
+        vs = [db.get(Version, vid) for vid in version_ids]
+        return (not any(v is not None and v.status == "done" for v in vs)
+                and any(v is not None and v.status == "rejected" and v.error == SET_ASIDE_ERROR for v in vs))
+
+
 def _stopped_among(version_ids: list[str]) -> bool:
     """True when the person stopped one of these versions (the job log's Stop while the autopilot was waiting)."""
     with session_factory()() as db:
@@ -420,20 +429,7 @@ async def _run(aid: str) -> None:
                     if own is not None and not own.selected:
                         pipeline.select(db, own)
                     made_again = STAGE_ORDER[STAGE_ORDER.index(frm):]
-                    changed: list[Version] = []
-                    for v in a.versions:
-                        if v.stage not in made_again:
-                            continue
-                        if v.selected or v.status == "done" or is_stopped(v):
-                            v.selected = False
-                            if v.status == "done":
-                                v.status = "rejected"
-                            elif is_stopped(v):
-                                v.error = SET_ASIDE_ERROR  # an older Stop there is history, not something to resume
-                            changed.append(v)
-                    db.commit()
-                    for v in changed:
-                        bus.publish_threadsafe({"type": "version", "version": version_to_dict(v)})
+                    pipeline.set_aside(db, a, made_again)
                     _set(aid, pending_from=None, stage=frm, version_id=None, job_id=None,
                          stages_done=[s for s in state.get("stages_done", []) if s not in made_again])
                     continue
@@ -452,11 +448,7 @@ async def _run(aid: str) -> None:
                     kept = pipeline.selected(db, aid, fstage)
                     later = STAGE_ORDER[STAGE_ORDER.index(fstage) + 1:]
                     # Everything built on the old result is superseded: mark it rejected so it is rebuilt, not re-kept.
-                    for v in a.versions:
-                        if v.stage in later:
-                            v.selected = False
-                            if v.status == "done":
-                                v.status = "rejected"
+                    pipeline.set_aside(db, a, later)
                     # A redraw fix ("Redraw it ready for 3D") is a refine of the result the autopilot paused on.
                     base = kept if kept is not None and kept.status == "done" else None
                     if base is None and fix.get("op") == "refine" and state.get("version_id"):
@@ -489,6 +481,8 @@ async def _run(aid: str) -> None:
                     version_ids = [pair["version"]["id"] for pair in pairs]
                     _set(aid, status="running", stage=target, job_id=pairs[0]["job"]["id"], version_id=version_ids[0], pending_fix=None)
                     await _wait(version_ids)
+                    if _set_aside_among(version_ids):
+                        continue
                     if _stopped_among(version_ids):
                         _set(aid, status="paused", stage=target, job_id=None, reason=STOPPED_REASON, stopped_by_user=True)
                         return
@@ -565,18 +559,21 @@ async def _run(aid: str) -> None:
                         continue
                     _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=reason, stages_done=stages_done)
                     return
-                # The person's own picture could not be prepared: stop and say so, never paint something else instead.
-                if target == "concept":
-                    broken = [v for v in a.versions if v.stage == "concept" and v.status == "error" and (v.params or {}).get("source") == "upload"]
-                    if broken:
-                        _set(aid, status="error", stage=target, version_id=broken[-1].id, job_id=None, stages_done=stages_done,
-                             reason="We could not prepare your picture. Add it again, or reject that version to have a picture "
-                                    "painted from the description instead.")
-                        return
                 # A step the person stopped earlier is resumed (same settings) instead of started a second time.
                 q = active_queue()
                 if q is not None and q.resume_asset(aid, target):
                     continue
+                # The person's own picture could not be prepared: stop and say so, never paint something else instead.
+                # Only the newest picture counts, and one that was stopped or set aside is no picture at all: an old
+                # failed upload that was replaced since does not stop the build.
+                if target == "concept":
+                    newest = next((v for v in reversed(a.versions) if v.stage == "concept"
+                                   and not (v.status == "rejected" and v.error in (STOPPED_ERROR, SET_ASIDE_ERROR))), None)
+                    if newest is not None and newest.status == "error" and (newest.params or {}).get("source") == "upload":
+                        _set(aid, status="error", stage=target, version_id=newest.id, job_id=None, stages_done=stages_done,
+                             reason="We could not prepare your picture. Add it again, or reject that version to have a picture "
+                                    "painted from the description instead.")
+                        return
                 # Run the stage.
                 count = CONCEPT_CANDIDATES if target == "concept" else 1
                 try:
@@ -590,6 +587,8 @@ async def _run(aid: str) -> None:
             with session_factory()() as db:
                 vs = [db.get(Version, vid) for vid in version_ids]
                 done = [v for v in vs if v.status == "done"]
+                if not done and any(v is not None and v.status == "rejected" and v.error == SET_ASIDE_ERROR for v in vs):
+                    continue
                 if not done and any(v is not None and is_stopped(v) for v in vs):
                     _set(aid, status="paused", stage=target, job_id=None, reason=STOPPED_REASON, stopped_by_user=True)
                     return

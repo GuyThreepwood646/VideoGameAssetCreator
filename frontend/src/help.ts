@@ -225,6 +225,13 @@ export function stageEstimate(stage: StageId, info?: StageInfo | null, estimates
 // Said beside the viewer's move controls while they are off because a point is being placed.
 export const PLACING_STILL = 'The character stands still while you place a point. Press Stop or Escape to play moves again.'
 
+// Step 4: the check for which parts of a building give off light could not run, for a reason another try can change
+// (lightTest.ts decides when). `reason` is the backend's own words, without a closing full stop.
+export const LIGHT_TEST_TEXT = {
+  noReason: 'the drawing failed',
+  couldNotRun: (reason: string) => `The check for which parts give off light could not run: ${reason}. Press Try again to run it.`,
+}
+
 // Step 2 change: the words sent with a tick-box redraw when the person typed none (a plain redraw).
 export const PLAIN_VIEW_REDRAW = 'Redraw this view'
 

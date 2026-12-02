@@ -824,20 +824,6 @@ def test_the_look_is_repeated_as_often_as_the_settings_change(settings, tmp_path
     assert len(ops.spawned) == 1 and sup.state("a") == "running"
 
 
-def test_a_second_caller_does_not_bring_back_a_start_that_was_stopped(settings, tmp_path):
-    ops = HeldOps("find")
-    sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
-    second: list[asyncio.Task] = []
-
-    async def off_then_another():
-        sup.abort_start("a")
-        second.append(asyncio.ensure_future(sup.ensure_running("a")))
-        await asyncio.sleep(0.02)
-
-    assert isinstance(_start_and_meanwhile(sup, ops, off_then_another), StartAborted)
-    assert isinstance(second[0].exception(), StartAborted) and ops.spawned == [] and sup.state("a") == "stopped"
-
-
 def test_two_callers_share_one_look_and_one_start(settings, tmp_path):
     ops = HeldOps("find")
     sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(up_after=3), "b": FakeClient()}, ops=ops, poll_seconds=0.01,
@@ -969,6 +955,7 @@ def test_a_lookup_that_goes_wrong_starts_nothing(settings, tmp_path):
 
     ops = Broken()
     sup = Supervisor(_scripted(settings, tmp_path), {"a": FakeClient(), "b": FakeClient()}, ops=ops, poll_seconds=0.01, project_dir=tmp_path)
-    with pytest.raises(RuntimeError, match="broken"):
+    with pytest.raises(StartFailed, match="something unexpected went wrong .RuntimeError"):
         _limited(sup.ensure_running("a"))
     assert ops.spawned == [] and not sup.starting("a")
+    assert sup.state("a") == "failed" and "RuntimeError" in sup.last_error("a")

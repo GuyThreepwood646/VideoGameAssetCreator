@@ -1,2 +1,2 @@
-78502c8804a274d03a8f11be295b3973a6053c91bd8b18c074e219d240c32080  VGAC.exe  (built by the starter build script with the in-box compiler; a rebuild is not byte-identical)
+19559340fb6bffd77dc3d968a52feb38ca166aea16aa6e30c85ed521b3a30671  VGAC.exe  (built by the starter build script with the in-box compiler; a rebuild is not byte-identical)
 652918978f45679466a84dd78a40d25cab854ef4dae4b4b24d1ac1857c79fac7  starter/icon.ico  (the same picture as desktop/build/icon.ico; compiled into VGAC.exe)
