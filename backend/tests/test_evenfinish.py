@@ -4,7 +4,7 @@ paint and light are known, and a planted fault for each gate.
 No card, no app. The model is a box with one UV island per side. Its paint is known, a copy lit from the right (the left half
 darker by 1.15 stops) is the model the pass is given, and the card's copies of the sheet are made exactly from the known paint,
 so every reading is against the known paint, in stops. A planted fault is a fault put in on purpose; each gate is also shown to
-fail under one. Nothing calls the module yet, and a test says so.
+fail under one. The last part runs run() on a fake clean-up and reads where step 4 calls it.
 """
 
 from __future__ import annotations
@@ -348,9 +348,438 @@ def test_15_planted_fault_raw_value_compared(monkeypatch):
 def test_16_wanted(params, key, engine, mat, want):
     assert F.wanted(params, key, engine, mat) is want
 
+# ================================================================ run(): the pass on a finished clean-up (DESIGN-finish 7, 9 to 20)
+# A fake clean-up: the box's lit texture as the version's base colour, its mesh in place of the GLB, a fake card whose Marigold
+# and Klein copies are the known paint's sheet. The sizes of the reduced set-up are put on the module, so run() renders exactly
+# the cut-outs above.
+import asyncio  # noqa: E402
 
-# ---------------------------------------------------------------- nothing calls it yet
-def test_nothing_calls_the_module():
-    root = Path(F.__file__).resolve().parent
-    users = [p.name for p in root.rglob("*.py") if p.name != "evenfinish.py" and "evenfinish" in p.read_text(encoding="utf-8", errors="ignore")]
-    assert users == []
+from vgac import hairmat, imaging, prefs  # noqa: E402
+from vgac.jobs import JobCancelled  # noqa: E402
+from vgac.stages import face_detail  # noqa: E402
+
+
+class Lease:
+    def __init__(self, revoked=False):
+        self.revoked, self.ended, self.interrupted = revoked, False, False
+
+    async def end(self, interrupt=False):
+        self.ended, self.interrupted = True, self.interrupted or interrupt
+
+
+class Sc:
+    """The parts of a StageContext run() uses."""
+
+    def __init__(self, tmp, marigold=None, klein=None, stop_on=None):
+        self.dir = Path(tmp)
+        self.version = SimpleNamespace(id="v" * 32, metrics={})
+        self.settings = SimpleNamespace()
+        self.files, self.calls, self.fractions, self.models = {}, [], [], []
+        self.marigold, self.klein, self.stop_on = marigold, klein, stop_on
+        self.staged = {}
+        self.ctx = SimpleNamespace(check_cancelled=self._check, progress=lambda *a: None)
+        self.cancelled = False
+
+    def _check(self):
+        if self.cancelled:
+            raise JobCancelled("stopped")
+
+    def file(self, key):
+        return self.files.get(key)
+
+    def register(self, key, path):
+        self.files[key] = Path(path)
+
+    def set_metrics(self, **kw):
+        self.version.metrics.update(kw)
+
+    def progress(self, fraction=None, message=None):
+        if fraction is not None:
+            self.fractions.append(fraction)
+        self._check()
+
+    def prefix(self, tag=""):
+        return f"vgac/x/{tag}"
+
+    def use_model(self, mid):
+        self.models.append(mid)
+
+    async def stage_input(self, path, name, instance=None):
+        self.staged[name] = Image.open(path).convert("RGB")
+        return name
+
+    async def comfy(self, graph, instance=None, poll=1.0, message="", base=0.0, span=1.0, timeout=None):
+        kind = "marigold" if any(n.get("class_type") == "MarigoldV2PostProcess" for n in graph.values()) else "klein"
+        self.calls.append((kind, instance, timeout))
+        self.progress(base, message)
+        if self.stop_on == kind:
+            self.cancelled = True
+            raise JobCancelled("stopped")
+        make = self.marigold if kind == "marigold" else self.klein
+        result = make(self) if make is not None else F.sheet(setup().good)
+        self.progress(base + span, message)
+        return {"image": result}
+
+    async def download_image(self, entry, node, dest, instance=None):
+        entry["image"].convert("RGB").save(dest)
+        return Path(dest)
+
+    def client(self, instance=None):
+        return SimpleNamespace(object_info=lambda node: None)
+
+
+def boom(sc):
+    raise RuntimeError("the engine said no")
+
+
+@pytest.fixture
+def card(monkeypatch, tmp_path):
+    """The reduced sizes on the module, the box as the GLB's mesh, a recorded GLB write, and a card that may be leased."""
+    S = setup()
+    monkeypatch.setattr(F, "SIZE", SIZE)
+    monkeypatch.setattr(F, "VIEWS", VIEWS4)
+    monkeypatch.setattr(F, "TEXELS", TEX)
+    monkeypatch.setattr(face, "load_mesh", lambda glb: S.mesh)
+    glb_writes = []
+    monkeypatch.setattr(imaging, "glb_replace_images", lambda glb, **kw: glb_writes.append(kw) or True)
+    lease = Lease()
+    state = SimpleNamespace(lease=lease, glb_writes=glb_writes, inst="b", leases=[])
+
+    async def live(sc):
+        return state.inst
+
+    async def claim(sc, home, step="face redraw"):
+        state.leases.append(step)
+        return state.lease
+
+    monkeypatch.setattr(face_detail, "live_image_instance", live)
+    monkeypatch.setattr(face_detail, "claim_card", claim)
+    monkeypatch.setattr(prefs, "disabled_instances", lambda settings=None: [])
+    base = tmp_path / "base_color.png"
+    Image.fromarray(S.lit).save(base)
+    state.base = base
+    state.glb = tmp_path / "prep.glb"
+    state.glb.write_bytes(b"glb")
+    return state
+
+
+def go(sc, state):
+    return asyncio.run(F.run(sc, state.glb, {"base_color": state.base, "normal": Path("n.png")}))
+
+
+def fake_solve(monkeypatch):
+    """solve() replaced by the reduced set-up's own solve (cached), recording what it was given."""
+    seen = []
+    out, rec = solved()     # made with the real solve before it is replaced
+
+    def solve(cutouts, albedo, flat):
+        seen.append(flat)
+        return out, {**rec, "passes": 1 if flat is None else 2}
+
+    monkeypatch.setattr(F, "solve", solve)
+    return seen
+
+
+def test_run_evens_the_colour_and_keeps_the_lit_colour(card, tmp_path, monkeypatch):
+    """Both copies: the light is taken out (against the known paint), the colour before is kept byte for byte as
+    base_color_lit, the GLB gets the new colour once, the lease ends, and the record says what was done."""
+    S = setup()
+    sc = Sc(tmp_path)
+    maps, used = go(sc, card)
+    row = sc.version.metrics["even_finish"]
+    assert used and row["used"] and row["passes"] == 2 and row["why"] is None and row["note"] is None
+    assert [k for k, _, _ in sc.calls] == ["marigold", "klein"] and all(i == "b" and t == E.CARD_LIMIT_SECONDS for _, i, t in sc.calls)
+    assert maps["base_color"] == sc.files["base_color"] != card.base and maps["normal"] == Path("n.png")
+    assert sc.files["base_color_lit"].read_bytes() == card.base.read_bytes()
+    assert card.glb_writes == [{"base_color": sc.files["base_color"]}]
+    out = np.asarray(Image.open(sc.files["base_color"]).convert("RGB"))
+    err, lr = reading(S, out)
+    assert err < .2 and abs(lr) < .15
+    assert card.lease.ended and not card.lease.interrupted
+    assert card.leases == [F.LEASE_STEP]
+    assert len(row["match"]) == 4 and len(row["stray"]) == 4 and row["seen"] > .5 and len(row["gain"]) == 3
+    assert set(row["seconds"]) == {"render", "card", "work"}
+    assert {"qwen_edit", "marigold_albedo", "klein"} <= set(sc.models)
+    assert F.checks(sc.version.metrics) == []
+    # 20: the progress stays between the eyes and the glow
+    assert sc.fractions and all(.95 <= f <= .98 for f in sc.fractions)
+    for name in ("sheet.png", "albedo.png", "flat.png", "base_color.png", "base_color_lit.png"):
+        assert (tmp_path / "evenfinish" / name).is_file()
+
+
+def test_run_klein_failing_is_the_first_pass_alone_with_no_note(card, tmp_path, monkeypatch):
+    seen = fake_solve(monkeypatch)
+    sc = Sc(tmp_path, klein=boom)
+    _, used = go(sc, card)
+    row = sc.version.metrics["even_finish"]
+    assert used and row["passes"] == 1 and row["why"] is None and seen == [None]
+    assert "klein" not in sc.models and F.checks(sc.version.metrics) == []
+
+
+def test_run_card_turned_off_after_marigold_sends_no_klein(card, tmp_path, monkeypatch):
+    seen = fake_solve(monkeypatch)
+    card.lease = Lease(revoked=True)
+    sc = Sc(tmp_path)
+    _, used = go(sc, card)
+    assert used and [k for k, _, _ in sc.calls] == ["marigold"] and seen == [None]
+    assert sc.version.metrics["even_finish"]["passes"] == 1 and card.lease.ended
+
+
+def test_run_planted_fault_revoked_not_read_would_send_klein(card, tmp_path, monkeypatch):
+    """Planted: the lease's revoked is not read, so the second copy goes to a card that was turned off."""
+    fake_solve(monkeypatch)
+    card.lease = SimpleNamespace(revoked=False, ended=False, end=Lease().end)   # revoked hidden from run()
+    sc = Sc(tmp_path)
+    go(sc, card)
+    assert [k for k, _, _ in sc.calls] == ["marigold", "klein"]
+
+
+def test_run_lease_refused_still_draws_on_that_card(card, tmp_path, monkeypatch):
+    fake_solve(monkeypatch)
+    card.lease = None
+    sc = Sc(tmp_path)
+    _, used = go(sc, card)
+    assert used and [k for k, _, _ in sc.calls] == ["marigold", "klein"]
+
+
+def test_run_lease_refused_and_card_off_sends_no_klein(card, tmp_path, monkeypatch):
+    fake_solve(monkeypatch)
+    card.lease = None
+    monkeypatch.setattr(prefs, "disabled_instances", lambda settings=None: ["b"])
+    sc = Sc(tmp_path)
+    _, used = go(sc, card)
+    assert used and [k for k, _, _ in sc.calls] == ["marigold"]
+
+
+def unchanged(sc, state, why):
+    """A pass that could not be made: the why and its sentence, nothing registered, the GLB not written, the note made."""
+    row = sc.version.metrics["even_finish"]
+    assert row["used"] is False and row["why"] == why and row["note"] == F.WHY[why]
+    assert "base_color" not in sc.files and "base_color_lit" not in sc.files and "hair_base_color" not in sc.files
+    assert state.glb_writes == []
+    (c,) = F.checks(sc.version.metrics)
+    assert c["name"] == "paint_even" and c["passed"] is False and c["vars"]["why"] == F.WHY[why]
+
+
+def test_run_no_card(card, tmp_path):
+    card.inst = None
+    sc = Sc(tmp_path)
+    maps, used = go(sc, card)
+    assert not used and maps["base_color"] == card.base and sc.calls == []
+    unchanged(sc, card, "card")
+
+
+def test_run_marigold_failing_is_card_and_the_lease_ends(card, tmp_path):
+    sc = Sc(tmp_path, marigold=boom)
+    _, used = go(sc, card)
+    assert not used and card.lease.ended and not card.lease.interrupted
+    unchanged(sc, card, "card")
+
+
+def test_run_marigold_failing_with_a_file_missing_is_no_model(card, tmp_path, monkeypatch):
+    async def missing(sc, inst=None):
+        return True
+
+    monkeypatch.setattr(E, "_missing_model", missing)
+    sc = Sc(tmp_path, marigold=boom)
+    go(sc, card)
+    unchanged(sc, card, "no_model")
+
+
+@pytest.mark.parametrize("sheet", ["shifted", "other", "blank"])
+def test_run_a_wrong_sheet_is_match_and_no_klein(card, tmp_path, sheet):
+    S = setup()
+    make = {"shifted": lambda sc: shifted(F.sheet(S.good), .25), "other": lambda sc: other_shape(S),
+            "blank": lambda sc: Image.new("RGB", F.sheet(S.good).size, (E.GREY,) * 3)}[sheet]
+    sc = Sc(tmp_path, marigold=make)
+    _, used = go(sc, card)
+    assert not used and [k for k, _, _ in sc.calls] == ["marigold"]
+    unchanged(sc, card, "match")
+
+
+def test_run_no_layout_is_error(card, tmp_path, monkeypatch):
+    monkeypatch.setattr(face, "load_mesh", lambda glb: None)
+    sc = Sc(tmp_path)
+    go(sc, card)
+    unchanged(sc, card, "error")
+
+
+@pytest.mark.parametrize("when", ["marigold", "klein"])
+def test_run_a_stop_passes_through_and_the_lease_ends(card, tmp_path, monkeypatch, when):
+    fake_solve(monkeypatch)
+    sc = Sc(tmp_path, stop_on=when)
+    with pytest.raises(JobCancelled):
+        go(sc, card)
+    assert card.lease.ended and card.lease.interrupted
+    assert "even_finish" not in sc.version.metrics and "base_color" not in sc.files
+
+
+def test_run_a_stop_during_a_failing_call_is_a_stop_not_a_note(card, tmp_path):
+    """A call that fails because the job was stopped: check_cancelled turns it into the stop."""
+    def stopped(sc):
+        sc.cancelled = True
+        raise RuntimeError("interrupted")
+
+    sc = Sc(tmp_path, marigold=stopped)
+    with pytest.raises(JobCancelled):
+        go(sc, card)
+    assert card.lease.ended
+
+
+def test_run_a_failing_glb_write_changes_nothing(card, tmp_path, monkeypatch):
+    """The GLB is written last: when it fails nothing is registered and the hair's own file is left as it was."""
+    fake_solve(monkeypatch)
+    S = setup()
+    hair = tmp_path / "hair_base_color.png"
+    Image.fromarray(S.lit).save(hair)
+    before = hair.read_bytes()
+    monkeypatch.setattr(hairmat, "read_layout", lambda p: "layout")
+    monkeypatch.setattr(hairmat, "submesh", lambda layout: S.mesh)
+
+    def fails(glb, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(imaging, "glb_replace_images", fails)
+    sc = Sc(tmp_path)
+    sc.files.update(hair_base_color=hair, hair_layout=tmp_path / "hair_layout.json")
+    _, used = go(sc, card)
+    row = sc.version.metrics["even_finish"]
+    assert not used and row["why"] == "error"
+    assert sc.files["hair_base_color"] == hair and hair.read_bytes() == before and "base_color" not in sc.files
+
+
+def test_10_hair_texture_takes_the_same_gain(card, tmp_path, monkeypatch):
+    """The hair's own texture (here laid out like the body) takes the gain of the views: its light left is within 0.10 stop
+    of the body's, and its old file is kept where it was."""
+    fake_solve(monkeypatch)
+    S = setup()
+    hair = tmp_path / "hair_base_color.png"
+    Image.fromarray(S.lit).save(hair)
+    before = hair.read_bytes()
+    monkeypatch.setattr(hairmat, "read_layout", lambda p: "layout")
+    monkeypatch.setattr(hairmat, "submesh", lambda layout: S.mesh)
+    sc = Sc(tmp_path)
+    sc.files.update(hair_base_color=hair, hair_layout=tmp_path / "hair_layout.json")
+    _, used = go(sc, card)
+    assert used and sc.version.metrics["even_finish"]["hair"] is True
+    new = np.asarray(Image.open(sc.files["hair_base_color"]).convert("RGB"))
+    body = np.asarray(Image.open(sc.files["base_color"]).convert("RGB"))
+    assert sc.files["hair_base_color"] != hair and hair.read_bytes() == before
+    left = S.left & S.cov
+    assert abs(float(stops(new, S.paint, left).mean() - stops(body, S.paint, left).mean())) <= .10
+    # planted: the hair left alone keeps the dark side
+    assert abs(float(stops(S.lit, S.paint, left).mean() - stops(body, S.paint, left).mean())) > .5
+
+
+def test_run_without_hair_files_leaves_hair_alone(card, tmp_path, monkeypatch):
+    fake_solve(monkeypatch)
+    sc = Sc(tmp_path)
+    _, used = go(sc, card)
+    assert used and sc.version.metrics["even_finish"]["hair"] is False and "hair_base_color" not in sc.files
+
+
+# ---------------------------------------------------------------- 19 the note counts against nothing
+def test_19_the_note_is_a_warning_note_with_its_words_and_fix():
+    from vgac import check_headlines, check_tiers, guidance, quality
+
+    for why in F.WHY:
+        (c,) = F.checks({"even_finish": {"used": False, "why": why}})
+        d = guidance.describe_check(c)
+        assert d["help"] == f"The light was not evened out, because {F.WHY[why]}."
+        assert d["severity"] == "warn" and d["fix"] == {"stage": "prep", "params": {"even_finish": True}, "label": "Try again with the light evened out"}
+        s = quality.summarise([quality.check("texture_sharp", True, 1, 1), c])
+        assert s["gate_ok"] is True and s["checks_failed"] == []
+    assert check_tiers.tier_for("paint_even") == "advice"
+    assert check_headlines.headline_for("paint_even") == "The light was not evened out in the model's colours"
+    assert "paint_even" in quality.NOTE_CHECKS
+    # with a real failure beside it, that failure is the reason
+    s = quality.summarise([quality.check("texture_padding", False, 1, 8), *F.checks({"even_finish": {"why": "card"}})])
+    assert s["checks_failed"] == ["texture_padding"]
+
+
+def test_19_no_note_when_used_or_not_wanted():
+    assert F.checks({"even_finish": {"used": True, "why": None}}) == []
+    assert F.checks({}) == [] and F.checks(None) == []
+
+
+# ---------------------------------------------------------------- 12, 9, 11 where step 4 calls it (stages/prep.py)
+PREP = (Path(F.__file__).resolve().parent / "stages" / "prep.py").read_text(encoding="utf-8")
+
+
+def _at(text):
+    i = PREP.find(text)
+    assert i >= 0, text
+    return i
+
+
+def test_12_the_pass_runs_after_the_cheeks_and_eyes_and_before_the_facets_and_the_shrink():
+    call = _at('evenfinish.run(sc, out, final)')
+    assert _at('final = await fill_cheeks(sc, out, final, cheek)') < call
+    assert _at('add_eyes(sc, out, final, head_yaw, tex, fdm)') < call
+    assert _at('final, signs = await find_signs(sc, out, final)') < call
+    assert call < _at('final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)')
+    assert call < _at('final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)')
+    assert call < _at('make_glow(sc, out, final, body_views, early_glow, lit)')
+
+
+def test_12_light_removal_waits_for_the_pass_and_runs_only_when_it_failed():
+    assert 'light_after = surface["delight"] == "remove" and (srcproject.on(params, sc.asset.category, look) or even)' in PREP
+    assert 'if light_after and not even and final.get("base_color"):\n            final = await remove_light(sc, out, final, hf)' in PREP
+    assert ('            if used:\n                lit = sc.file("base_color_lit")\n            elif light_after:\n'
+            '                final = await remove_light(sc, out, final, hf)') in PREP
+    assert 'checks += evenfinish.checks(m)' in PREP
+
+
+def test_18_no_baked_light_row_when_the_pass_was_used():
+    from vgac.stages import prep
+
+    m = {"export_mesh_hash": "x", "delight_deferred": True, "light_fix": {"measured": True, "patch_before": .5}, "light_score": .3,
+         "delight_mode": "remove"}
+    assert any(c["name"] == "baked_light" for c in prep.surface_checks(m))
+    assert not any(c["name"] == "baked_light" for c in prep.surface_checks({**m, "even_finish": {"used": True}}))
+    # a pass that was asked for and failed: the light removal's row, as on master
+    assert any(c["name"] == "baked_light" for c in prep.surface_checks({**m, "even_finish": {"used": False, "why": "card"}}))
+
+
+def test_11_facet_decisions_read_the_colour_as_painted():
+    from vgac import looktex
+
+    S = setup()
+    base = S.paint.astype(np.float64) / 255
+    flat = np.full_like(base, .5)
+    a = looktex.colour_per_face(flat, S.mesh, None)
+    b = looktex.colour_per_face(flat, S.mesh, None, decide=base)
+    # the flat colour has no detail anywhere; read from the brushed paint, the triangles that hold detail stay as painted
+    assert a["detailed_faces"] == 0 and b["detailed_faces"] > 0
+
+
+def test_18_picture_checks_read_the_lit_colour_and_the_speckle_the_shipped_one(monkeypatch, tmp_path):
+    from vgac import hairlib, texfidelity
+    from vgac.stages import mesh as mesh_stage
+
+    got = {}
+    monkeypatch.setattr(texfidelity, "measure_for_stage", lambda glb, pic, base: got.setdefault("fid", base) and {"fit_ok": True})
+    monkeypatch.setattr(texfidelity, "speckle_measure", lambda glb, base: got.setdefault("speckle", base) and {})
+    monkeypatch.setattr(texfidelity, "fidelity_checks", lambda fid: [])
+    monkeypatch.setattr(texfidelity, "speckle_check", lambda m: {"name": "texture_speckle"})
+    monkeypatch.setattr(hairlib, "is_library", lambda sc: False)
+
+    def no_view(sc, view):
+        raise FileNotFoundError(view)
+
+    monkeypatch.setattr(mesh_stage, "_input_image", no_view)
+    pic = tmp_path / "cutout.png"
+    pic.write_bytes(b"x")
+    files = {"glb": tmp_path / "prep.glb", "base_color": tmp_path / "even.png", "base_color_lit": tmp_path / "lit.png"}
+
+    def run(row):
+        got.clear()
+        sc = SimpleNamespace(asset=SimpleNamespace(category="prop_rigid"), file=files.get, version=SimpleNamespace(stage="prep", metrics=dict(row), params={}),
+                             stage_version=lambda s: None, lineage_file=lambda k, s: pic if k == "cutout" else None, category={},
+                             set_metrics=lambda **kw: sc.version.metrics.update(kw))
+        asyncio.run(mesh_stage.fidelity_checks(sc, {}, None))
+        return got["fid"], got["speckle"]
+
+    assert run({"even_finish": {"used": True}}) == (files["base_color_lit"], files["base_color"])
+    assert run({"even_finish": {"used": False, "why": "card"}}) == (files["base_color"], files["base_color"])
+    assert run({}) == (files["base_color"], files["base_color"])

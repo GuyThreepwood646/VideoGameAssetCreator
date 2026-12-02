@@ -146,11 +146,13 @@ def triangle_map(mesh: dict[str, np.ndarray], size: int) -> np.ndarray:
 
 
 def colour_per_face(base: np.ndarray, mesh: dict[str, np.ndarray], keep: np.ndarray | None = None, detail: bool = True,
-                    off_de: float = DETAIL_OFF_DE, share: float = DETAIL_SHARE) -> dict[str, Any]:
+                    off_de: float = DETAIL_OFF_DE, share: float = DETAIL_SHARE, decide: np.ndarray | None = None) -> dict[str, Any]:
     """base (T, T, 3) floats 0..1 -> {base_color (T, T, 3), faces (triangles made one colour), kept (texels left as
     painted)}. Every triangle takes the median of the texels inside it; one too small to own a texel takes the colour
     at its UV centre. The triangles in keep stay as painted, and so do the triangles holding painted detail
-    (detailed_triangles; detail=False turns that off). The empty space is grown from the islands again."""
+    (detailed_triangles; detail=False turns that off). decide: the colour that says which triangles hold detail when it is not
+    base (the colour before the light was evened out, so the choice does not move with the light). The empty space is grown
+    from the islands again."""
     T = base.shape[0]
     tri = triangle_map(mesh, T)
     inside = tri >= 0
@@ -168,7 +170,8 @@ def colour_per_face(base: np.ndarray, mesh: dict[str, np.ndarray], keep: np.ndar
     kept = np.zeros(len(mesh["faces"]), dtype=bool)
     if keep is not None and len(keep):
         kept[np.asarray(keep, dtype=np.int64)] = True
-    detailed = detailed_triangles(base, tri, len(mesh["faces"]), off_de, share) if detail else np.zeros_like(kept)
+    detailed = (detailed_triangles(base if decide is None else decide, tri, len(mesh["faces"]), off_de, share) if detail
+                else np.zeros_like(kept))
     kept |= detailed
     flat &= ~kept[np.maximum(tri, 0)]
     out[flat] = colour[tri[flat]]

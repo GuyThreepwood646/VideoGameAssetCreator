@@ -86,6 +86,10 @@ GRAPH_USES: dict[str, dict[str, tuple[str, bool, str]]] = {
     "pixal3d": {"pixal3d_graph": ("mesh", False, "the Pixal3D four-view model builder")},
     "skintoken": {"rig_graph": ("rig", True, "rigging (SkinToken)")},
     "judge": {"judge_graph": ("judge", False, "the picture review")},
+    # Evening out the light (vgac/evenlight.py, vgac/evenfinish.py): a card call of the clean-up too, but Setup asks the
+    # engine that draws pictures, so its stage is "turnaround". Optional: a missing part only means the light stays as drawn.
+    "evenlight": {"albedo_graph": ("turnaround", False, "evening out the light"),
+                  "flat_graph": ("turnaround", False, "evening out the light a second time")},
     "material": {"t2i_graph": ("material", True, "making materials")},
 }
 
@@ -124,6 +128,9 @@ MODEL_LOADERS: dict[str, tuple[str, str, str, bool]] = {
     "chroma_te": ("CLIPLoader", "clip_name", "concept", False),
     "anima_te": ("CLIPLoader", "clip_name", "concept", False),
     "gemma3_12b": ("CLIPLoader", "clip_name", "judge", False),
+    "marigold_albedo": ("LoraLoaderModelOnly", "lora_name", "turnaround", False),
+    "marigold_albedo_vae": ("VAELoader", "vae_name", "turnaround", False),
+    "marigold_albedo_conditioning": ("ConditioningLoader", "conditioning_name", "turnaround", False),
     # Not asked of an engine: skintoken_vae (models.yaml companions) is fetched and listed by the SkinToken node pack
     # itself, which offers no list of it; face_model is an optional route that falls back to the mediapipe package.
 }

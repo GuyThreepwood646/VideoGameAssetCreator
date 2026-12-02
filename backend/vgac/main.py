@@ -744,7 +744,7 @@ def categories() -> list[dict[str, Any]]:
              "size_label": c.get("size_label"), "size_hint": c.get("size_hint"), "parts_default": c.get("parts_default", []), "budgets": c.get("budgets", {}),
              "views": c.get("views"), "lod_ratios": c.get("lod_ratios"), "topology": c.get("topology"), "input_view_default": c.get("input_view_default"),
              "skips": list(c.get("skips") or []), "moves_by_default": bool(c.get("moves_by_default", True)), "noun": reference.CATEGORY_NOUNS.get(c["id"]) or str(c["label"]).lower(),
-             "group": reference.category_group(c["id"])}
+             "group": reference.category_group(c["id"]), "even_finish": bool(c.get("even_finish"))}
             for c in sorted(reference.categories(), key=lambda c: reference.category_order(c["id"]))]
 
 

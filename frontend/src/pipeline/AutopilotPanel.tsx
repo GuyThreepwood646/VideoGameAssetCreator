@@ -7,7 +7,7 @@ import { BeautyPicture } from '../components/BeautyPicture'
 import { Info } from '../components/Info'
 import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
 import { Disclosure, PlainChecks, ResumeButton, StopButton, TrafficDot, type FixRequest } from '../components/ui'
-import { autopilotLine, autopilotSecondsLeft, checkFix, checkPassed, fixTooltip, fmtDuration, humanError, plainJargon, stagePlain, STOP_ON_OPTIONS } from '../help'
+import { autopilotLine, autopilotSecondsLeft, checkFix, checkPassed, fixTooltip, fmtDuration, humanError, isNote, plainJargon, stagePlain, STOP_ON_OPTIONS } from '../help'
 import Viewer from '../Viewer'
 import { ViewerPausedContext } from '../previewLight'
 import { versionLook } from '../recipe'
@@ -277,7 +277,7 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
   // Paused or errored: the reason, the failing checks with their fixes, two ways on.
   const version = autopilotVersion(asset, ap)
   const checks = version && Array.isArray(version.metrics.checks) ? (version.metrics.checks as Check[]) : []
-  const failing = checks.filter((c) => !checkPassed(c))
+  const failing = checks.filter((c) => !checkPassed(c) && !isNote(c))
   // "Fix and continue" only takes a re-run fix; a fix that opens a tool waits for the person.
   // An upscale makes a new step 1 picture to keep, so it is never the autopilot's own "Fix and continue".
   // A pause for the pose (before the 3D steps) offers the pose redraw as the fix and continue, whatever else fails.

@@ -4,5 +4,5 @@
  "node": {"name": "Node.js", "min": "22.12.0", "tested": "22.18.0", "kind": "required by", "why": "the electron package in desktop/ needs 22.12.0 or newer; Vite 8 needs 20.19 or 22.12 or newer"},
  "blender": {"name": "Blender", "min": "5.0", "tested": "5.2.3", "kind": "oldest evidence", "why": "the animation steps use action slots; nothing was ever run below 5.2.3, so this rests on the 5.0 release line only"},
  "unity": {"name": "Unity Editor", "min": "6000.0", "tested": "6000.4.3f1", "kind": "oldest evidence", "why": "the importer APIs exist in the Unity 6 (6000.0) reference; only 6000.4.3f1 was ever run"},
- "comfyui": {"name": "ComfyUI", "min": "0.34.0", "tested": "0.45.3", "kind": "required by", "why": "the TRELLIS.2 and mesh nodes first appear in ComfyUI v0.34.0; nothing was ever run below 0.45.3"}
+ "comfyui": {"name": "ComfyUI", "min": "0.36.0", "tested": "0.45.3", "kind": "required by", "why": "the Marigold V2 nodes that even out the light first appear in ComfyUI v0.36.0 (the TRELLIS.2 and mesh nodes in v0.34.0); nothing was ever run below 0.45.3"}
 }

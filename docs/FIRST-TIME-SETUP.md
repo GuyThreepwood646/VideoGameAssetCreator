@@ -62,7 +62,7 @@ Open **System** in the top bar. Work in this order.
 | Order | What | In the box | What happens | Size |
 |-------|------|------------|--------------|------|
 | 1 | Blender 5.0 or newer (tested with 5.2.3) | **Find or get Blender** or **Look at my Blender** | Uses a copy you have; if there is none, downloads 5.2.3 portable into the project | about 400 MB |
-| 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.34.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
+| 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.36.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
 | 3 | Restart | **Restart now**, under the **Restart the app's engine** heading | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
 | 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 71 GB; about 100 GB free needed |
 | 5 | Check it works | **Make one test character** | Setup is proven when it reaches the end | |
@@ -107,12 +107,15 @@ These are the files the app looks for, by exact name. The model panel in the app
 |------|----------|--------|---------|----------|
 | `z-image-turbo-fp8-aio.safetensors` | Z-Image Turbo, the default picture model | B | Apache-2.0 | Yes |
 | `z_image_int8_convrot.safetensors` | Z-Image Base | B | Apache-2.0 | Optional |
-| `flux-2-klein-4b-fp8.safetensors` | FLUX.2 Klein 4B | B | Apache-2.0 | Optional |
+| `flux-2-klein-4b-fp8.safetensors` | FLUX.2 Klein 4B; also evens out the light a second time | B | Apache-2.0 | Optional |
 | `anima-turbo-v1.1.safetensors` | Anima Turbo | B | Non-commercial model; its outputs are usable commercially | Optional |
 | `Chroma1-HD-fp8mixed.safetensors` | Chroma1-HD | B | Apache-2.0 | Optional |
 | `qwen_image_edit_2511_fp8mixed.safetensors` | Side views and picture edits | B | Apache-2.0 | Yes |
 | `qwen-image-edit-2511-multiple-angles-lora.safetensors` | Side views | B | Apache-2.0 | Yes |
 | `Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors` | Fast side views | B | Apache-2.0 | Yes |
+| `marigold_v2_albedo.safetensors` (in `loras\Qwen`) | Evens out the light in the model's colours (Even out the light, step 4); in More looks | B | Apache-2.0 | Optional |
+| `marigold_v2_albedo_vae.safetensors` (in `vae\Qwen`) | With the file above; not the Qwen image VAE | B | Apache-2.0 | Optional |
+| `marigold_v2_albedo_conditioning.safetensors` (in `embeddings`) | With the file above | B | Apache-2.0 | Optional |
 | `zit_ps1_redmond.safetensors` (in `loras\VGAC`) | The Retro 64 look's pictures (late-90s add-on); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Retro 64 |
 | `zit_stylized_illustration.safetensors` (in `loras\VGAC`) | The Clean cartoon look's pictures (cel-shading add-on, from civitai.com); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Clean cartoon |
 | `birefnet.safetensors` | Cutting the picture out | B | MIT | Yes |
@@ -242,6 +245,6 @@ For each program, the app asks for a minimum version and accepts anything newer.
 | Node.js (npm comes with it) | 22.12.0 | 22.18.0 | Required by the Electron and Vite packages |
 | Blender | 5.0 | 5.2.3 | Oldest evidence: never run below 5.2.3 |
 | Unity Editor | 6000.0 (Unity 6) | 6000.4.3f1 | Oldest evidence: never run below 6000.4.3f1 |
-| ComfyUI | 0.34.0 | 0.45.3 | Required by: the TRELLIS.2 nodes first appear in 0.34.0 (never run below 0.45.3) |
+| ComfyUI | 0.36.0 | 0.45.3 | Required by: the Marigold V2 nodes that even out the light first appear in 0.36.0, the TRELLIS.2 nodes in 0.34.0 (never run below 0.45.3) |
 
 The Python and Node.js numbers apply to the manual route; `VGAC.exe` fetches its own Python 3.13 and, when it finds no Node.js 20 or newer, a pinned Node.js. Git needs no particular version. PyTorch and the NVIDIA driver are not checked. The exact pins in `backend/requirements.txt` (installed into the app's own private Python environment) and the SHA-256 pins in `setup/downloads.json` are not minimums and stay exact. A version the check cannot read is shown as a warning, never a block.

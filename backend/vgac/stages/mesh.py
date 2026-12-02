@@ -1094,6 +1094,10 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
     glb, base = sc.file("glb"), sc.file("base_color")
     if glb is None or base is None:
         return []
+    # sharpness and colour against the lit picture read the colour as painted when the clean-up evened its light out
+    # (vgac/evenfinish.py), else an even model would fail them; the speckle reads the shipped colour
+    lit = sc.file("base_color_lit") if ((sc.version.metrics or {}).get("even_finish") or {}).get("used") else None
+    painted = lit or base
     if "texture_fidelity" not in (sc.version.metrics or {}):
         try:
             # Against the original picture (what the texture should look like), not the view drawn from it that the
@@ -1112,7 +1116,7 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
                     raise
                 built_from = None
             pic = Path(orig) if original else built_from
-            fid = await asyncio.to_thread(texfidelity.measure_for_stage, glb, pic, base)
+            fid = await asyncio.to_thread(texfidelity.measure_for_stage, glb, pic, painted)
             fid["against"] = "original" if original else "built_from"
             front = sc.lineage_file("front_cutout", ("turnaround",)) if original else None
             redrawn = texfidelity.outline_overlap(orig, front) if front is not None and Path(front).is_file() else None
@@ -1121,7 +1125,7 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
             if redrawn is not None and redrawn < texfidelity.REDRAWN_IOU and not fid.get("fit_ok") and built_from is not None and Path(built_from) != Path(orig):
                 # step 2 redrew the picture (a new pose or view) and the model was built from the redrawn views: when the
                 # step 1 picture does not line up, the built-from picture is compared, and the record says so
-                alt = await asyncio.to_thread(texfidelity.measure_for_stage, glb, built_from, base)
+                alt = await asyncio.to_thread(texfidelity.measure_for_stage, glb, built_from, painted)
                 if alt.get("fit_ok"):
                     fid = {**alt, "against": "built_from", "why": "redrawn", "step1_vs_drawn_front": redrawn,
                            "original_silhouette_iou": fid.get("silhouette_iou")}

@@ -5,7 +5,7 @@
 // versions do report: the size check, the Unity report's assigned textures, clips and controller, the collider and
 // the files. A line whose facts are missing is left out rather than guessed.
 import { creditText, selectedVersion, STAGES, type Asset, type AssetSummary, type Check, type CheckTier, type FinishLine, type LibraryHairMetrics, type StageId, type Version } from '../api'
-import { checkFix, checkPassed, checkSentence, joinAnd, measuredSize, metres, movesPlain, sizeAxisOf, type FixAction } from '../help'
+import { checkFix, checkPassed, checkSentence, isNote, joinAnd, measuredSize, metres, movesPlain, sizeAxisOf, type FixAction } from '../help'
 
 export type UnityClip = { name: string; loop?: boolean }
 export type UnityParam = string | { name: string; type?: string }
@@ -104,7 +104,7 @@ export function attentionItems(asset: Asset): AttentionItem[] {
   const ctx = { platform: asset.platform_target, category: asset.category }
   const out: AttentionItem[] = []
   for (const [id, { stage, check }] of latestChecks(asset)) {
-    if (checkPassed(check) || isUnmeasured(check)) continue
+    if (checkPassed(check) || isUnmeasured(check) || isNote(check)) continue
     out.push({ stage, check, id, text: checkSentence(check, ctx), rank: attentionRank(id), tier: check.tier ?? 'look' })
   }
   return out.sort((a, b) => a.rank - b.rank || STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage))
@@ -351,6 +351,7 @@ function baseFinishLines(asset: Asset): FinishLine[] {
   // 5a. Lighting (3.9): painted-on shadows removed by prep, or still in the colours.
   const bl = findCheck(asset, 'baked_light')
   if (failed(bl)) lines.push(warnFrom('lighting', bl!, 'baked_light'))
+  else if ((selectedVersion(asset, 'prep')?.metrics.even_finish as { used?: boolean } | undefined)?.used === true) lines.push({ id: 'lighting', text: "Lighting: evened out, so it reacts to your game's lights.", state: 'ok', term: 'even_finish' })
   else if (selectedVersion(asset, 'prep')?.metrics.delight_applied === true) lines.push({ id: 'lighting', text: "Lighting: painted-on shadows removed, so it reacts to your game's lights.", state: 'ok', term: 'baked_light' })
 
   // 5. Category special: shared human animations (3.6).

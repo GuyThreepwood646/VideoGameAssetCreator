@@ -3,7 +3,7 @@
 // finished page's tiers, so a check reads the same everywhere.
 import { useState, type ReactNode } from 'react'
 import type { Check, CheckTier } from '../api'
-import { checkFix, checkFixNote, checkSentence, fixTooltip, type CheckContext, type FixAction } from '../help'
+import { checkFix, checkFixNote, checkSentence, fixTooltip, isNote, type CheckContext, type FixAction } from '../help'
 import { useRefData } from '../refdata'
 import { oneLine } from '../pipeline/finish'
 import { TrafficDot } from './TrafficDot'
@@ -36,22 +36,24 @@ export function CheckLine({ check, ctx, prefix, onFix, busy, why }: { check: Che
   return (
     <li className={'tier-check' + (open ? ' open' : '')}>
       <div className="tier-check-row">
-        <TrafficDot state={tier === 'likely' ? 'bad' : 'warn'} title={near ? 'a near miss' : tierLabel(ref, tier)} />
+        <TrafficDot state={isNote(check) ? 'none' : tier === 'likely' ? 'bad' : 'warn'} title={isNote(check) ? 'a note' : near ? 'a near miss' : tierLabel(ref, tier)} />
         <span className="tier-check-line">
           {prefix}
           {line}
           {near && <span className="muted"> (a near miss)</span>}
         </span>
-        {fix && onFix && (
-          <button type="button" className="small-btn" disabled={busy} onClick={() => onFix(fix, check)} title={fixTooltip(fix, ref?.stages)}>
-            {fix.label}
-          </button>
-        )}
-        {more && (
-          <button type="button" className="link small" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-            {open ? 'Hide why' : 'Why'}
-          </button>
-        )}
+        <span className="tier-check-acts">
+          {fix && onFix && (
+            <button type="button" className="small-btn" disabled={busy} onClick={() => onFix(fix, check)} title={fixTooltip(fix, ref?.stages)}>
+              {fix.label}
+            </button>
+          )}
+          {more && (
+            <button type="button" className="link small" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+              {open ? 'Hide why' : 'Why'}
+            </button>
+          )}
+        </span>
       </div>
       {open && (
         <div className="tier-check-why small">

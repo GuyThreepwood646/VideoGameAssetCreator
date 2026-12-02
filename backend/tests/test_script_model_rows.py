@@ -44,7 +44,7 @@ class Fake(BaseHTTPRequestHandler):
         elif self.path.startswith("/object_info/"):
             cls = self.path.rsplit("/", 1)[1]
             spec = [list(Fake.files), {}]
-            body = {cls: {"input": {"required": {k: spec for k in ("ckpt_name", "unet_name", "lora_name", "bg_removal_name", "clip_name", "vae_name", "model_name")}}}}
+            body = {cls: {"input": {"required": {k: spec for k in ("ckpt_name", "unet_name", "lora_name", "bg_removal_name", "clip_name", "vae_name", "model_name", "conditioning_name")}}}}
         else:
             self.send_response(404)
             self.end_headers()

@@ -517,7 +517,11 @@ def test_the_graphs_name_only_files_on_the_model_list():
         assert name in str(G.albedo_graph("x", "p"))
     for key in ("marigold_albedo", "marigold_albedo_vae", "marigold_albedo_conditioning"):
         assert key in dl["models"] and dl["models"][key]["required"] is False
-        assert not any(f"model:{key}" in s["items"] for s in dl["sets"])                          # in no set
+        # in More looks beside Klein until a category turns the evening on; never in the starter set before then
+        assert [s["id"] for s in dl["sets"] if f"model:{key}" in s["items"]] == ["looks"]
+    looks = next(s for s in dl["sets"] if s["id"] == "looks")
+    size = lambda s: sum(dl[{"model": "models", "addon": "addons", "project_file": "project_files"}[i.partition(":")[0]]][i.partition(":")[2]]["size"] for i in s["items"])
+    assert len(looks["items"]) == 16 and size(looks) == 28_327_233_195
     assert dl["models"]["marigold_albedo"]["size"] + dl["models"]["marigold_albedo_vae"]["size"] + dl["models"]["marigold_albedo_conditioning"]["size"] == 1_960_144_342
 
 

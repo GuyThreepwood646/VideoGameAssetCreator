@@ -166,6 +166,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         _param("delight", "select", "auto", options=list(DELIGHT_OPTIONS), categories=SURFACE_CATEGORIES, label="Remove painted-on shadows (delight)"),
         _param("pbr_fix", "boolean", None, categories=SURFACE_CATEGORIES, label="Realistic colour range (PBR range check)",
                description="On for realistic styles, off for others, when empty"),
+        # The finished-model pass (vgac/evenfinish.py). The person's choice only: the outcome is in metrics.even_finish.
+        _param("even_finish", "boolean", None, categories=SURFACE_CATEGORIES, label="Even out the light in the colours",
+               description="Shadows and uneven light are taken down in the finished colours; when empty, decided by the kind of asset"),
         _param("rebake", "boolean", False, categories=SURFACE_CATEGORIES, label="Paint the surface again (rebake)",
                description="Prep repaints by itself when mirroring or shrinking changes the shape"),
         # The picture painted into the base colour (vgac/srcproject.py). Empty: by itself for a character on a smooth

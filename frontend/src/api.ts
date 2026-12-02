@@ -411,6 +411,8 @@ export type Category = {
   size_hint?: string | null
   // "tall", "long" or "across".
   size_word?: string | null
+  // Whether Automatic evens out the light in the finished colours for this kind of asset (category key even_finish).
+  even_finish?: boolean
 }
 
 export type StylePreset = { id: string; label: string; model: string; prompt_block: string }

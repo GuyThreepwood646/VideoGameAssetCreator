@@ -1,7 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError, type Check, type CheckTier, type JobStatus, type VersionStatus } from '../api'
-import { checkHelpKey, checkPassed, checkSentence, metricPlain, oneSentence, type CheckContext, type FixAction } from '../help'
+import { checkHelpKey, checkPassed, checkSentence, isNote, metricPlain, oneSentence, type CheckContext, type FixAction } from '../help'
 import { CheckLine, TierHeading } from './CheckLine'
 import { Info } from './Info'
 import { TrafficDot, type TrafficState } from './TrafficDot'
@@ -100,10 +100,12 @@ export function MetricChips({ metrics, max = 12, compact = false }: { metrics: R
   for (const [key, value] of Object.entries(metrics)) {
     if (out.length >= max) break
     if (key === 'checks' && isCheckList(value)) {
-      const passed = value.filter((c) => checkPassed(c)).length
+      // a note (isNote) is in neither number: it says what was not done, it is not a check that failed
+      const counted = value.filter((c) => !isNote(c))
+      const passed = counted.filter((c) => checkPassed(c)).length
       out.push(
-        <Chip key={key} tone={passed === value.length ? 'ok' : 'bad'} title={value.map((c) => `${checkPassed(c) ? 'pass' : 'FAIL'} ${c.id ?? c.name}`).join('\n')}>
-          checks {passed}/{value.length}
+        <Chip key={key} tone={passed === counted.length ? 'ok' : 'bad'} title={counted.map((c) => `${checkPassed(c) ? 'pass' : 'FAIL'} ${c.id ?? c.name}`).join('\n')}>
+          checks {passed}/{counted.length}
         </Chip>,
       )
       continue
@@ -189,8 +191,11 @@ export function PlainChecks({
 }) {
   const [showPassed, setShowPassed] = useState(!compact)
   const failedAll = checks.filter((c) => !checkPassed(c))
-  const failing = skipIds ? failedAll.filter((c) => !skipIds.has(c.id ?? c.name)) : failedAll
-  const skipped = failedAll.length - failing.length
+  const shown = skipIds ? failedAll.filter((c) => !skipIds.has(c.id ?? c.name)) : failedAll
+  const skipped = failedAll.length - shown.length
+  // a note (isNote) says what was not done; it is in no tier and no count, listed after them
+  const failing = shown.filter((c) => !isNote(c))
+  const notes = shown.filter((c) => isNote(c))
   const passing = checks.filter((c) => checkPassed(c))
   const tierOf = (c: Check): CheckTier => c.tier ?? 'look'
   const renderPassed = (c: Check) => {
@@ -222,6 +227,16 @@ export function PlainChecks({
             </section>
           )
         })}
+      {notes.length > 0 && (
+        <section className="tier tier-note" aria-label="note">
+          <div className="field-label">Note</div>
+          <ul className="tier-list">
+            {notes.map((c) => (
+              <CheckLine key={c.id ?? c.name} check={c} ctx={ctx} onFix={onFix} busy={busy} />
+            ))}
+          </ul>
+        </section>
+      )}
       {skipped > 0 && skippedNote && <div className="muted small">{skippedNote}</div>}
       {showPassed && passing.length > 0 && <ul className="checks">{passing.map(renderPassed)}</ul>}
       {compact && passing.length > 0 && (

@@ -16,7 +16,7 @@ CASES = {
     "node": ("v22.12.0", "v22.11.9", "v40.0.0", "nonsense"),
     "blender": ("Blender 5.0.0", "Blender 4.5.9", "Blender 9.1.0", "Blender"),
     "unity": ("6000.0.0f1", "2022.3.60f1", "7000.2.1f1", ""),
-    "comfyui": ("0.34.0", "0.33.9", "3.0.0", ""),
+    "comfyui": ("0.36.0", "0.35.9", "3.0.0", ""),
 }
 
 
@@ -72,7 +72,7 @@ def test_unity_row(tmp_path, version, state):
     assert _unity_item(tmp_path, version)["state"] == state
 
 
-@pytest.mark.parametrize("ver,state", [("0.34.0", "ok"), ("0.33.9", "fail"), ("5.0.0", "ok"), ("", "warn"), (None, "warn")])
+@pytest.mark.parametrize("ver,state", [("0.36.0", "ok"), ("0.35.9", "fail"), ("5.0.0", "ok"), ("", "warn"), (None, "warn")])
 def test_comfyui_version_row(ver, state):
     class Client:
         def last_vram_summary(self):
@@ -81,7 +81,7 @@ def test_comfyui_version_row(ver, state):
     it = preflight._comfy_version_item(None, "b", Client(), None, ["concept"], "RTX 3080")
     assert it["state"] == state
     if state != "ok":
-        assert "0.34.0 or newer (tested with 0.45.3)" in it["detail"] or "0.34.0 or newer (tested with 0.45.3)" in it["fix"] or state == "fail"
+        assert "0.36.0 or newer (tested with 0.45.3)" in it["detail"] or "0.36.0 or newer (tested with 0.45.3)" in it["fix"] or state == "fail"
 
 
 def test_the_setup_script_applies_the_same_floors():

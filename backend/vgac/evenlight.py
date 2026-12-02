@@ -495,14 +495,15 @@ def _instance(sc) -> str:
     return sc.ctx.instance if sc.ctx.instance in sc.ctx.clients else sc.settings.stage_instances["concept"]
 
 
-async def _missing_model(sc) -> bool:
+async def _missing_model(sc, inst: str | None = None) -> bool:
     """True when the engine's own lists lack one of the four files a Marigold call loads (a file the person chose under "I
-    already have this" counts as present). Only for the wording of a failed call; trouble asking says False."""
+    already have this" counts as present). Only for the wording of a failed call; trouble asking says False. inst: the card
+    asked (the step's own card when None)."""
     from . import model_choices, preflight
 
     try:
         chosen = model_choices.load()
-        client = sc.client(_instance(sc))
+        client = sc.client(inst or _instance(sc))
         for node, inp, name, mid in MARIGOLD_FILES:
             if f"model:{mid}" in chosen or f"companion:{mid}" in chosen:
                 continue
@@ -522,23 +523,26 @@ class _Failed(Exception):
         self.why = why
 
 
-async def _card(sc, make_graph, sheet: Image.Image, tag: str, base: float, clock: list[float]) -> Image.Image:
-    """One sheet through one graph on the card: saved in the version folder, staged, run with the call's time limit, the
-    result read back. make_graph(staged name, prefix) gives the graph."""
+async def _card(sc, make_graph, sheet: Image.Image, tag: str, base: float, clock: list[float], inst: str | None = None,
+                message: str = PROGRESS, folder: Path | None = None, span: float = 0.01) -> Image.Image:
+    """One sheet through one graph on the card: saved in the version folder (or `folder`), staged, run with the call's time
+    limit, the result read back. make_graph(staged name, prefix) gives the graph. inst: the card (the step's own when None);
+    message: the progress line."""
     import time
 
-    inst = _instance(sc)
-    src = sc.dir / f"even_{tag}.png"
+    inst = inst or _instance(sc)
+    where = folder or sc.dir
+    src = where / f"even_{tag}.png"
     await asyncio.to_thread(sheet.save, src)
     name = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_even_{tag}.png", inst)
     t0 = time.monotonic()
     try:
-        entry = await sc.comfy(make_graph(name, sc.prefix(f"even_{tag}")), instance=inst, message=PROGRESS,
-                               timeout=CARD_LIMIT_SECONDS, base=base, span=0.01)
-        dest = await sc.download_image(entry, "save", sc.dir / f"even_{tag}_out.png", inst)
+        entry = await sc.comfy(make_graph(name, sc.prefix(f"even_{tag}")), instance=inst, message=message,
+                               timeout=CARD_LIMIT_SECONDS, base=base, span=span)
+        dest = await sc.download_image(entry, "save", where / f"even_{tag}_out.png", inst)
     finally:
         clock[0] += time.monotonic() - t0
-        sc.progress(None, PROGRESS)          # comfy ends on its own "now working on the result" line
+        sc.progress(None, message)           # comfy ends on its own "now working on the result" line
     return await asyncio.to_thread(lambda: Image.open(dest).convert("RGB"))
 
 
