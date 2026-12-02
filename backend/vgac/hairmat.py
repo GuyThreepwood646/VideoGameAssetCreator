@@ -33,7 +33,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import face, hair
+from . import atomicfile, face, hair
 
 PARAM = "hair_material"
 OPTIONS = ("auto", "on", "off")
@@ -533,7 +533,7 @@ def _write_glb(p: Path, gltf: dict[str, Any], bin_data: bytes) -> None:
     js += b" " * ((4 - len(js) % 4) % 4)
     b = bytes(bin_data) + b"\x00" * ((4 - len(bin_data) % 4) % 4)
     total = 12 + 8 + len(js) + 8 + len(b)
-    p.write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
+    atomicfile.write_bytes_atomic(p, struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
                   + struct.pack("<I", len(b)) + b"BIN\x00" + b)
 
 

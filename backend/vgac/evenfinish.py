@@ -1,7 +1,9 @@
-"""Take the light out of a finished model's base colour (the finish pass). Nothing calls this module yet.
+"""Take the light out of a finished model's base colour (the finish pass), at the end of the clean-up step (stages/prep.py),
+after the cheeks and the eyes and before the facets and the shrink of a look. Off unless the setting even_finish or the
+category's key says so (wanted).
 
-numpy, OpenCV, Pillow and the app's own rasteriser (vgac.face). No card call is made here; the caller asks the card for the two
-copies of the contact sheet (an albedo copy, then a flat redraw) and hands them to solve().
+numpy, OpenCV, Pillow and the app's own rasteriser (vgac.face). run() asks a card for the two copies of the contact sheet
+(an albedo copy with Marigold, then a flat redraw with Klein) through evenlight's card call and hands them to solve().
 
 1. render()  eight orthographic pictures of the base colour with no lamp: six round the model at 12 degrees, one from above, one
              from below. They go on one contact sheet of 512 px cells, exactly like the step 2 pictures.
@@ -23,12 +25,21 @@ pictures: gains reads the views, fill spreads the gain to texels no view sees fr
 """
 from __future__ import annotations
 
+import asyncio
+import logging
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
 import cv2
 import numpy as np
 from PIL import Image
 
 from . import evenlight as R
 from . import face
+
+log = logging.getLogger("vgac.evenfinish")
 
 METHOD = 1                          # the version of this recipe, written to the record
 SIZE = 768                          # pixels per render
@@ -42,6 +53,19 @@ MOST = 3.0                          # stops; evenlight itself stops at its CAP
 STRAY_MAX = 0.05                    # share of a cell drawn away from its cut-out above which the sheet is refused
 STRAY_DIFF = 26                     # a pixel this far from the empty background's median counts as drawn
 FILL_SEED = 5                       # OpenCV's random state right before the neighbour index is built: the same bytes every run
+SEEN_MIN = 100                      # under this many texels seen by some view nothing is changed
+BASE = 0.965                        # where the step's progress bar stands while the pass runs (eyes 0.96, the glow after it)
+PROGRESS = "Evening out the light in the colours"
+LEASE_STEP = "even out the light"   # the card lease's step name, shown in the card's queue
+CHECK = "paint_even"
+# Why a pass that was asked for could not be made, by code: the sentence goes after "The light was not evened out, because ".
+# It promises nothing about the colours then: in a look that removes light, today's light removal runs after a failed pass.
+WHY = {
+    "no_model": "the model that evens it out (Marigold) is not installed (get it under Setup, Models)",
+    "card": "the graphics card could not finish the job",
+    "match": "the evened colours did not line up with the model",
+    "error": "something went wrong while the light was evened out",
+}
 
 
 def cameras(mesh, views=VIEWS, size=SIZE):
@@ -228,3 +252,193 @@ def wanted(params: dict, category_key: bool, engine: str | None, is_material: bo
     if engine == "upload" or params.get("delight") == "keep":
         return False
     return bool(category_key)
+
+
+def fits(cutouts, albedo: Image.Image) -> tuple[bool, list[float], list[float]]:
+    """Whether the albedo copy lines up with the renders, as solve() decides it: (ok, match per cell, stray per cell). Read
+    before the flat redraw is asked for, so a sheet that does not fit costs no second card call."""
+    st = stray(albedo, cutouts)
+    pm = [R.over_grey(c) for c in cutouts]
+    m = R.matches(R.place([p for p, _ in pm], [k for _, k in pm], tidy(albedo, cutouts)))
+    return min(m) >= R.MATCH_MIN and round(max(st), 3) <= STRAY_MAX, [round(float(v), 3) for v in m], [round(float(v), 3) for v in st]
+
+
+def _gain_record(g: np.ndarray) -> list[float]:
+    s = g.mean(-1)
+    return [round(float(v), 3) for v in np.percentile(s, [5, 50, 95])] if len(s) else [0.0, 0.0, 0.0]
+
+
+def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cutouts, evened) -> dict[str, Any]:
+    """The gain at every texel of the body (and of the hair's own texture), filled where no view sees, laid on the textures.
+    -> {base, hair, seen, gain}; base None when too few texels are seen."""
+    cov, X, N = texels(mesh, TEXELS)
+    g, W = gains(mesh, X, N, cutouts, evened, VIEWS)
+    ok = np.flatnonzero(W > 1e-3)
+    if len(ok) < SEEN_MIN:
+        return dict(base=None, hair=None, seen=round(float(len(ok)) / max(len(W), 1), 4), gain=None)
+    size = float(np.ptp(mesh["verts"], axis=0).max())
+    g = fill(g, W, X, N, ok, size)
+    out = dict(base=put(tex, cov, g), hair=None, seen=round(float(len(ok)) / len(W), 4), gain=_gain_record(g))
+    if hair is not None:
+        # the hair's own texture: its texels read the same views (the body mesh, which holds the hair triangles, decides what
+        # each view sees); a hair texel no view sees is filled from the body's seen texels, so the hairline beside it agrees
+        sub, htex = hair
+        hcov, hX, hN = texels(sub, TEXELS)
+        hg, hW = gains(mesh, hX, hN, cutouts, evened, VIEWS)
+        both = fill(np.vstack([g, hg]), np.concatenate([np.full(len(g), 1.0), hW]), np.vstack([X, hX]), np.vstack([N, hN]), ok, size)
+        out["hair"] = put(htex, hcov, both[len(g):])
+    return out
+
+
+async def run(sc, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], bool]:
+    """The pass on the finished clean-up: renders, the card's two copies, solve, the gain baked into the base colour (and into
+    hair_base_color when the hair has its own material), the GLB's base colour replaced, and base_color, base_color_lit and
+    hair_base_color registered. Writes metrics.even_finish. -> (maps, used). Never raises: a pass that cannot be made leaves
+    every file and the GLB byte for byte and records why; a stop (JobCancelled) passes through."""
+    from . import hairmat, imaging, prefs
+    from .jobs import JobCancelled
+    from .stages import face_detail
+
+    t_all = time.monotonic()
+    clock = [0.0]
+    t_render = [0.0]
+    row: dict[str, Any] = dict(used=False, method=METHOD, passes=None, views=len(VIEWS), match=None, match_flat=None, stray=None,
+                               seen=None, gain=None, before=None, after=None, hair=False, seconds=None, why=None, note=None)
+    out_dir = sc.dir / "evenfinish"
+    lease = None
+
+    def fail(why: str) -> None:
+        row.update(used=False, why=why, note=WHY[why])
+
+    try:
+        sc.progress(BASE, PROGRESS)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        old_base = Path(maps["base_color"])
+        hair_base, hair_layout = sc.file("hair_base_color"), sc.file("hair_layout")
+
+        def prepare():
+            t0 = time.monotonic()
+            mesh = face.load_mesh(glb)
+            if mesh is None:
+                return None
+            with Image.open(old_base) as im:
+                tex = np.asarray(im.convert("RGB")).copy()
+            cuts = [render(mesh, tex, c) for c in cameras(mesh, VIEWS, SIZE)]
+            sh = sheet(cuts)
+            sh.save(out_dir / "sheet.png")
+            t_render[0] = time.monotonic() - t0
+            return mesh, tex, cuts, sh
+
+        got = await asyncio.to_thread(prepare)
+        if got is None:
+            raise _Failed("error")
+        mesh, tex, cutouts, sh = got
+
+        inst = await face_detail.live_image_instance(sc)
+        if inst is None:
+            raise _Failed("card")
+        lease = await face_detail.claim_card(sc, inst, step=LEASE_STEP)
+        try:
+            albedo = await R._card(sc, R.albedo_graph, sh, "finish_marigold", BASE, clock, inst=inst, message=PROGRESS,
+                                   folder=out_dir, span=0.005)
+        except (JobCancelled, asyncio.CancelledError):
+            raise
+        except Exception:  # noqa: BLE001
+            sc.ctx.check_cancelled()
+            raise _Failed("no_model" if await R._missing_model(sc, inst) else "card")
+        albedo.save(out_dir / "albedo.png")
+        ok, match, st = await asyncio.to_thread(fits, cutouts, albedo)
+        row.update(match=match, stray=st)
+        if not ok:
+            raise _Failed("match")
+
+        # Klein is optional: a card turned off after Marigold's sheet, or any trouble, only means the first pass alone.
+        flat = None
+        off = lease.revoked if lease is not None else inst in prefs.disabled_instances(sc.settings)
+        if not off:
+            try:
+                w, h = sh.size
+                flat = await R._card(sc, lambda n, p: R.flat_graph(n, R.PROMPT, R.SEED, p, w, h), sh, "finish_klein", BASE + 0.005,
+                                     clock, inst=inst, message=PROGRESS, folder=out_dir, span=0.005)
+                flat.save(out_dir / "flat.png")
+            except (JobCancelled, asyncio.CancelledError):
+                raise
+            except Exception:  # noqa: BLE001
+                sc.ctx.check_cancelled()
+                log.warning("the flat redraw of the finished model failed; the first pass alone is used", exc_info=True)
+                flat = None
+        if lease is not None:
+            await lease.end()
+            lease = None
+
+        sc.progress(BASE + 0.01, PROGRESS)
+        evened, info = await asyncio.to_thread(solve, cutouts, albedo, flat)
+        if evened is None:
+            raise _Failed("match")
+        row.update(passes=info["passes"], match_flat=info.get("match_flat"), before=info.get("before"), after=info.get("after"))
+        hair = None
+        if hair_base is not None and hair_layout is not None:
+            def read_hair():
+                with Image.open(hair_base) as im:
+                    return hairmat.submesh(hairmat.read_layout(hair_layout)), np.asarray(im.convert("RGB")).copy()
+            hair = await asyncio.to_thread(read_hair)
+        made = await asyncio.to_thread(_even_maps, mesh, tex, hair, cutouts, evened)
+        row.update(seen=made["seen"], gain=made["gain"])
+        if made["base"] is None:
+            raise _Failed("error")
+
+        def write() -> dict[str, Path]:
+            # every file under a new name first; the GLB last: an exception before it has changed nothing
+            files = {"base_color": out_dir / "base_color.png", "base_color_lit": out_dir / "base_color_lit.png"}
+            Image.fromarray(made["base"], "RGB").save(files["base_color"])
+            shutil.copy2(old_base, files["base_color_lit"])
+            if made["hair"] is not None:
+                files["hair_base_color"] = out_dir / "hair_base_color.png"
+                Image.fromarray(made["hair"], "RGB").save(files["hair_base_color"])
+            imaging.glb_replace_images(glb, base_color=files["base_color"])
+            return files
+
+        files = await asyncio.to_thread(write)
+        for key, p in files.items():
+            sc.register(key, p)
+        row.update(used=True, hair="hair_base_color" in files)
+        sc.use_model("qwen_edit")
+        sc.use_model("marigold_albedo")
+        if info["passes"] == 2:
+            sc.use_model("klein")
+        maps = {**maps, "base_color": files["base_color"]}
+    except (JobCancelled, asyncio.CancelledError):
+        if lease is not None:
+            await lease.end(interrupt=True)
+        raise
+    except _Failed as f:
+        fail(f.why)
+    except Exception:  # noqa: BLE001
+        sc.ctx.check_cancelled()
+        log.exception("the light of the finished model could not be evened out")
+        fail("error")
+    finally:
+        if lease is not None and not lease.ended:
+            await lease.end()
+    work = time.monotonic() - t_all - clock[0] - t_render[0]
+    row["seconds"] = dict(render=round(t_render[0], 1), card=round(clock[0], 1), work=round(work, 1))
+    sc.set_metrics(even_finish=row)
+    return maps, bool(row["used"])
+
+
+class _Failed(Exception):
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+def checks(metrics: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """paint_even: a note (quality.NOTE_CHECKS) when the pass was asked for and could not be made; nothing otherwise. judge()
+    builds it from the record, so a hair-only adjust or a shape edit that carries the record keeps it."""
+    from . import quality
+
+    row = (metrics or {}).get("even_finish") or {}
+    why = row.get("why")
+    if not why:
+        return []
+    return [quality.check(CHECK, False, why, None, vars={"why": WHY.get(why, WHY["error"])})]

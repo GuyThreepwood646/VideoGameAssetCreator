@@ -346,6 +346,7 @@ export const stages: StageInfo[] = [
       },
       { name: 'symmetric', label: 'Symmetrize (mirror the halves)', type: 'boolean', default: false, categories: ['humanoid', 'multileg', 'vehicle', 'prop_rigid'] },
       // 3.9: painted-on shadows, colour range and repainting. No option_labels, so help.ts OPTION_LABELS shows.
+      { name: 'even_finish', label: 'Even out the light in the colours', type: 'boolean', default: null, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       { name: 'delight', label: 'Delight (remove painted-on shadows)', type: 'select', options: ['auto', 'remove', 'keep'], default: 'auto', categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       { name: 'pbr_fix', label: 'PBR range check (realistic colour range)', type: 'boolean', default: null, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       // Recipes: auto follows the look (flat faces for low-poly). No option_labels, so help.ts OPTION_LABELS shows.
@@ -1321,6 +1322,9 @@ export function seedStore() {
   setSelected(barrel, bm)
   const bp = seedVersion(barrel, 'prep', bm, { size_m: 0.9, face_yaw: 'auto', symmetric: false, delight: 'auto', seed: 1 }, 34, 'host')
   removeShadows(barrel, bp)
+  // Two earlier clean-ups with Even out the light set to On: one where it was made, one where the card could not draw it.
+  evenFinish(barrel, seedVersion(barrel, 'prep', bm, { size_m: 0.9, face_yaw: 'auto', symmetric: false, delight: 'auto', even_finish: true, seed: 5 }, 35, 'host'), null)
+  evenFinish(barrel, seedVersion(barrel, 'prep', bm, { size_m: 0.9, face_yaw: 'auto', symmetric: false, delight: 'auto', even_finish: true, seed: 6 }, 35, 'host'), 'card')
   setSelected(barrel, bp)
   // Props have no skeleton: the rig step keeps the model as one rigid piece.
   const br = seedVersion(barrel, 'rig', bp, { template: 'none' }, 33, 'b')
@@ -1472,6 +1476,25 @@ function removeShadows(asset: Asset, version: Version) {
   const checks = version.metrics.checks as MockCheck[]
   const i = checks.findIndex((c) => c.id === 'baked_light')
   if (i >= 0) checks[i] = chk('baked_light', true, 0.06, 0.15, { severity: 'warn', vars: { kept: false, removed: true } })
+}
+
+// A prep version with Even out the light in the colours on (vgac/evenfinish.py): with why null the light was evened out
+// (base_color_lit is the colour before, the record says so); with a why the pass could not be made and the note says so.
+function evenFinish(asset: Asset, version: Version, why: string | null) {
+  const base = `projects/${asset.project_id}/assets/${asset.id}/prep/${version.id}`
+  const hue = hueFor(asset, 1)
+  const sentence: Record<string, string> = { card: 'the graphics card could not finish the job', no_model: 'the model that evens it out (Marigold) is not installed (get it under Setup, Models)' }
+  const row = { used: why === null, method: 1, passes: why === null ? 2 : null, views: 8, match: null, match_flat: null, stray: null, seen: why === null ? 0.97 : null,
+                gain: why === null ? [-0.05, 0.12, 0.61] : null, before: null, after: null, hair: false, seconds: { render: 30, card: 40, work: 70 },
+                why, note: why === null ? null : sentence[why] ?? null }
+  if (why === null) {
+    version.files.base_color_lit = putDataFile(`${base}/evenfinish/base_color_lit.png`, makeTexture('base_color', hue, 512))
+    version.files.base_color = putDataFile(`${base}/evenfinish/base_color.png`, makeTexture('base_color', hue + 8, 512))
+  }
+  version.metrics.even_finish = row
+  const checks = (version.metrics.checks as MockCheck[]).filter((c) => c.id !== 'baked_light')
+  if (why !== null) checks.push(chk('paint_even', false, why, null, { severity: 'warn', vars: { why: row.note } }))
+  version.metrics.checks = checks
 }
 
 // The axis word a category's size is said in: the category's size_word, else from its axis.

@@ -31,12 +31,12 @@ FACING = 0.3            # only pixels this square-on to the camera count (a sign
 
 
 def finder_masks(settings: Any, images: list[np.ndarray], work: Path,
-                 panels_from: int | None = None) -> tuple[list[np.ndarray] | None, dict[str, Any]]:
+                 panels_from: int | None = None, ctx: Any = None) -> tuple[list[np.ndarray] | None, dict[str, Any]]:
     """The sign boards on each picture (bool, picture size), or (None, record) when the finder is not installed or fails.
     From picture `panels_from` on, the record's "panels" holds each picture's named panels: [{kind, box, mask}]."""
     from PIL import Image
 
-    from . import item_suggest
+    from . import item_suggest, tools
 
     if not item_suggest.installed(settings):
         return None, {"finder": "not installed"}
@@ -46,9 +46,9 @@ def finder_masks(settings: Any, images: list[np.ndarray], work: Path,
         Image.fromarray((np.clip(im, 0.0, 1.0) * 255).astype(np.uint8), "RGB").save(work / f"view_{i}.png")
     env = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}
     t0 = time.time()
-    r = subprocess.run([str(item_suggest.finder_python(settings)), str(Path(__file__).with_name("finder_worker.py")), "sign", str(work),
-                        str(len(images)), str(item_suggest.finder_models(settings)),
-                        str(len(images) if panels_from is None else panels_from)], capture_output=True, text=True, timeout=1800, env=env)
+    r = tools.run_captured([str(item_suggest.finder_python(settings)), str(Path(__file__).with_name("finder_worker.py")), "sign", str(work),
+                            str(len(images)), str(item_suggest.finder_models(settings)),
+                            str(len(images) if panels_from is None else panels_from)], env=env, timeout=1800, ctx=ctx)
     if r.returncode != 0 or "FINDER_OK" not in r.stdout:
         return None, {"finder": "failed: " + (r.stderr or r.stdout)[-160:].strip()}
     masks = [np.load(work / f"view_{i}_sign.npy") for i in range(len(images))]
@@ -80,7 +80,7 @@ def faces_under(mask: np.ndarray, tri: np.ndarray, facing: np.ndarray, n_faces: 
 
 
 def sign_faces(settings: Any, glb: Any, base: np.ndarray, work: Path, masks_for: Any = None,
-               panels_for: Any = None) -> tuple[np.ndarray | None, dict[str, Any]]:
+               panels_for: Any = None, ctx: Any = None) -> tuple[np.ndarray | None, dict[str, Any]]:
     """The triangles of the model under the sign boards the finder finds on renders of it painted with `base` (T, T, 3 floats):
     (face indexes, record), or (None, record) with the reason (no finder, no sign, every mask too large). `masks_for(images)`
     stands in for the finder, and `panels_for(images)` for its named panels (tests and trials).
@@ -114,7 +114,7 @@ def sign_faces(settings: Any, glb: Any, base: np.ndarray, work: Path, masks_for:
         if frame is not None:
             rec["panels"] = panels_for(images[angled:])
     else:
-        masks, rec = finder_masks(settings, images, work, angled if frame is not None else None)
+        masks, rec = finder_masks(settings, images, work, angled if frame is not None else None, ctx)
     panels = rec.pop("panels", None)
     if masks is None:
         return None, {**rec, "kept": 0, "reason": "finder unavailable"}

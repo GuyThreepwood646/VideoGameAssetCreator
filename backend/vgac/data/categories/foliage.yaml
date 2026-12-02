@@ -3,6 +3,8 @@ label: Plant or tree
 rig_engine: none
 silhouette_min: 0.45
 symmetric: false
+# Even out the light in the finished colours (vgac/evenfinish.py) when the setting is left on Automatic; its trial decides.
+even_finish: false
 # WP-47: pieces closer than this share of the subject's longer side are one subject (a crate by a wall, leaves of one plant).
 subject_gap: 0.08
 size_m: 2.5

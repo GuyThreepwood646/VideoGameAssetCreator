@@ -2,7 +2,7 @@
 // model, platform, category and style has an entry {plain, meaning, why, technical}.
 // The backend may send its own help (stage.help, param.help, check.help); the
 // functions below prefer that and fall back to this registry.
-import type { Category, Check, ModelInfo, Platform, SetupItem, StageId, StageInfo, StylePreset } from './api'
+import type { Category, Check, ModelInfo, Platform, SetupItem, StageId, StageInfo, StylePreset, Version } from './api'
 import { api, STAGES, stageEstimateSeconds } from './api'
 
 export type HelpEntry = {
@@ -463,6 +463,8 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   bake: H('Surface painting (texture bake)', 'Copying the fine detail and colour from the raw model onto the clean game model.', 'If it is painted onto a different shape, the shading looks wavy or faceted.', 'Texture bake (normal, AO, colour) from source to target mesh'),
   rebake: H('Paint the surface again (rebake)', 'Paint the colours and surface detail onto the cleaned-up model again, even when its shape did not change.', 'If it is painted onto a different shape, the shading looks wavy or faceted.', 'Cycles selected-to-active bake from the mesh stage model'),
   delight: H('Remove painted-on shadows (delight)', "Takes out the shadows and highlights from the original picture that ended up painted into the model's colours. Games call this delight.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
+  even_finish: H('Even out the light in the colours', 'When the model is painted, shadows and uneven light are taken down in its colours (a design that is dark on purpose comes out lighter). It goes further than Remove painted-on shadows: it looks at the whole finished model, all the way round. Glow, surface detail and shape do not change. Automatic leaves the light in when Remove painted-on shadows is set to Keep them. Changing this cleans the model up again.', "Light painted into the colours stays there in every scene and every pose. Even colours let your game's own lights do the shading.", 'even_finish: eight renders of the base colour, read by Marigold V2 (on Qwen-Image-Edit 2511) and FLUX.2 Klein as guides only; a smooth gain on the texture\'s own pixels; the colour before is base_color_lit'),
+  paint_even: H('Light evened out', 'Whether the light could be evened out in the colours, when that was asked for.', 'It is a note, not a fault: the model is fine to use, its colours just keep the light the pictures painted in.', 'paint_even (vgac/evenfinish.py): why the finished-model pass was not made (no_model, card, match, error)'),
   baked_light: H('Painted-on shadows (baked lighting)', "Shadows and highlights from the original picture that ended up in the model's colours.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
   face_detail: H('Match the face to the picture', 'Paint the face from the picture onto the model, so the eyes, brows and mouth are sharp and look like the picture.', 'The 3D builder makes up the face from one picture and blurs it; this puts the painted face back.', 'Front render, painted head sharpened by Qwen-Image-Edit, fitted to the render, projected through the UVs'),
   source_project: H('Paint the picture onto the model', 'Puts the picture\'s own colours and detail onto the side of the model the picture shows, and for a character the drawn views onto the other sides, so the model looks like the picture. Adds about 2 minutes.', 'The 3D builder makes up its colours and they come out soft. Automatic does this for characters, buildings and rigid props on smooth looks (not Retro 64, Low-poly or a fixed palette); On tries it on any model; Off keeps the builder\'s own colours, for example if the drawn views leave patches.', 'Picture fitted to a render by outline and optical flow, projected through the UVs with depth, edge and stretch limits'),
@@ -887,6 +889,8 @@ const CHECK_TEXT: Record<string, CheckText> = {
     return `The hair has its own material: ${n0(v)} texels per cm against ${n0(l)} in the body texture, at one more draw call.`
   },
   hair_material_shipped: (v, _l, ok) => (ok ? 'The files carry the hair as its own material.' : `The files that ship have ${n0(v)} material(s), not the hair's own.`),
+  paint_even: (_v, _l, ok, _ctx, vars) =>
+    ok ? 'The light was evened out in the colours.' : `The light was not evened out, because ${typeof vars.why === 'string' && vars.why ? vars.why : 'something went wrong while the light was evened out'}.`,
   // Hair from the library (the backend writes these sentences; these are the fallback, and the passing ones show).
   bald_picture: (v, l, ok, _ctx, vars) =>
     ok
@@ -1137,7 +1141,7 @@ export function checkPassed(check: Check): boolean {
 export function checkSeverity(check: Check): 'block' | 'warn' {
   if (check.severity === 'warn' || check.severity === 'block') return check.severity
   const id = check.id ?? check.name
-  if (/^(texture_.+_budget|lod\d+_ratio|height_ratio|hist_dist|coverage|mirror_iou|clips|legs_moved|wings_found|hitbox_.+|movement_shape|collider_triangles|collider_count|openings_clear|bake_matches|normal_map_upright|texture_padding|atlas_used|face_matches_picture|hair_matches_picture|hair_material|hair_material_shipped|baked_light|albedo_range|metal_mixed|look_applied|one_subject|in_frame|big_enough|arms_away|hair_off_eyes|soft_light|compose_match|face_drawn|even_lighting|straight_on|clips_face_forward|bald_picture|hair_fit|hair_skin_through|hair_triangles|hair_bound)$/.test(id)) return 'warn'
+  if (/^(texture_.+_budget|lod\d+_ratio|height_ratio|hist_dist|coverage|mirror_iou|clips|legs_moved|wings_found|hitbox_.+|movement_shape|collider_triangles|collider_count|openings_clear|bake_matches|normal_map_upright|texture_padding|atlas_used|face_matches_picture|hair_matches_picture|hair_material|hair_material_shipped|baked_light|albedo_range|metal_mixed|look_applied|one_subject|in_frame|big_enough|arms_away|hair_off_eyes|soft_light|compose_match|face_drawn|even_lighting|straight_on|clips_face_forward|bald_picture|hair_fit|hair_skin_through|hair_triangles|hair_bound|paint_even|views_even)$/.test(id)) return 'warn'
   return 'block'
 }
 
@@ -1192,6 +1196,7 @@ const FIX_LABELS: Record<string, string> = {
   hair_matches_picture: 'Paint the hair again',
   hair_material: 'Give the hair its own material again',
   hair_material_shipped: 'Make the files again',
+  paint_even: 'Try again with the light evened out',
   springs: 'Make the spring bones again',
   springs_shipped: 'Make the files again',
   baked_light: 'Remove painted-on shadows',
@@ -1279,6 +1284,7 @@ export function checkFix(check: Check): FixAction | null {
   if (id === 'hair_matches_picture') return { stage: 'prep', params: { hair_detail: true }, label }
   if (id === 'hair_material') return { stage: 'prep', params: { hair_material: 'on' }, label }
   if (id === 'hair_material_shipped') return { stage: 'export', params: {}, label }
+  if (id === 'paint_even') return { stage: 'prep', params: { even_finish: true }, label }
   if (id === 'bald_picture') return { stage: 'turnaround', params: { bald_only: true, bald_seed: null }, label }
   if (id === 'hair_fit') return { stage: 'mesh', params: { hair_source: 'model' }, label }
   if (id === 'hair_skin_through') return { stage: 'prep', params: { hair_cover: 'more' }, label }
@@ -1373,7 +1379,7 @@ export const SIMPLE_PARAMS: Record<StageId, string[]> = {
   concept: ['model', 'width', 'height', 'readiness_block'],
   turnaround: ['views', 'turn_method', 'auto_reroll', 'pose_ready', 'neutral_mouth'],
   mesh: ['engine', 'builder', 'target_faces', 'head_build'],
-  prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'delight', 'face_detail', 'hair_detail'],
+  prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'even_finish', 'delight', 'face_detail', 'hair_detail'],
   rig: ['template', 'motion', 'moves', 'clips_source', 'hitboxes', 'hitbox_fit'],
   export: ['lods', 'collider', 'formats', 'drive_prefab', 'sprites'],
 }
@@ -1919,11 +1925,26 @@ export function humanError(raw: string | null | undefined): string {
   return 'Something went wrong in this step. Try again.'
 }
 
+// A check that is a note, not a verdict (backend quality.NOTE_CHECKS): one that did not pass says what was not done, but
+// it is counted as failed nowhere, never stands in for a real reason and never makes a version look less good.
+export const NOTE_CHECKS = ['views_even', 'paint_even']
+export function isNote(check: Check | null | undefined): boolean {
+  return !!check && NOTE_CHECKS.includes(check.id ?? check.name)
+}
+
+// What the finished-model pass did on this version (metrics.even_finish), in the words of the setting.
+export function evenFinishNow(v: Version): string | null {
+  const row = v.stage === 'prep' ? (v.metrics?.even_finish as { used?: boolean; passes?: number | null } | undefined) : undefined
+  if (!row || typeof row !== 'object') return null
+  if (!row.used) return 'This version: the light was not evened out.'
+  return row.passes === 1 ? 'This version: the light was partly evened out.' : 'This version: the light was evened out.'
+}
+
 // Candidate-card summary: the first failing check sentence, or null when all pass.
 export function firstFailing(metrics: Record<string, unknown>, ctx: CheckContext = {}): string | null {
   const checks = metrics.checks
   if (Array.isArray(checks)) {
-    const bad = (checks as Check[]).find((c) => c && typeof c === 'object' && !checkPassed(c))
+    const bad = (checks as Check[]).find((c) => c && typeof c === 'object' && !checkPassed(c) && !isNote(c))
     if (bad) return checkSentence(bad, ctx)
   }
   if (metrics.consistency_ok === false) {
@@ -1943,7 +1964,7 @@ export function firstFailing(metrics: Record<string, unknown>, ctx: CheckContext
 export function failingTier(metrics: Record<string, unknown>): 'likely' | 'look' | 'advice' | null {
   const checks = metrics.checks
   if (!Array.isArray(checks)) return looksGood(metrics) === false ? 'look' : null
-  const failing = (checks as Check[]).filter((c) => c && typeof c === 'object' && !checkPassed(c))
+  const failing = (checks as Check[]).filter((c) => c && typeof c === 'object' && !checkPassed(c) && !isNote(c))
   if (failing.length === 0) return null
   const tiers = failing.map((c) => c.tier || 'look')
   return tiers.includes('likely') ? 'likely' : tiers.includes('look') ? 'look' : 'advice'
@@ -1953,7 +1974,7 @@ export function looksGood(metrics: Record<string, unknown>): boolean | null {
   if (typeof metrics.gate_ok === 'boolean') return metrics.gate_ok
   if (typeof metrics.consistency_ok === 'boolean') return metrics.consistency_ok
   const checks = metrics.checks
-  if (Array.isArray(checks) && checks.length) return (checks as Check[]).every((c) => checkPassed(c))
+  if (Array.isArray(checks) && checks.length) return (checks as Check[]).every((c) => checkPassed(c) || isNote(c))
   if (metrics.views && typeof metrics.views === 'object') {
     const vs = Object.values(metrics.views as Record<string, { passed?: boolean }>)
     if (vs.length) return vs.every((v) => v?.passed !== false)
@@ -1969,4 +1990,26 @@ export function jobKindPlain(kind: string, instance: string, gpuName?: string | 
   const what = op === 'run' || !op ? name : op === 'adjust' ? `${name} (change)` : op === 'refine' ? `${name} (redo)` : `${name} (${op.replace(/_/g, ' ')})`
   const where = instance === 'host' ? 'on this PC' : gpuName ? `on ${gpuName}` : `on graphics card ${instance}`
   return `${what}, ${where}`
+}
+
+// Deleting an asset or a project while its steps are queued or running: the dialog names what is going on,
+// says what deleting does, and offers to stop first.
+export const DELETE_BUSY_TEXT = {
+  assetTitle: 'This asset is still working',
+  projectTitle: 'This project is still working',
+  assetBody: 'Deleting stops these first, and what they have made so far is lost.',
+  projectBody: 'Deleting stops all of them first, and what they have made so far is lost.',
+  waiting: 'waiting',
+  running: 'running',
+  autopilot: 'running by itself',
+  autopilotName: 'The autopilot',
+  otherStep: 'Another job',
+  assetDelete: 'Stop and delete',
+  projectDelete: 'Stop all and delete',
+  assetStop: 'Stop only',
+  projectStop: 'Stop all',
+  cancel: 'Cancel',
+  stopping: 'Stopping...',
+  stillStopping: 'It is still stopping. Nothing was deleted.',
+  tryAgain: 'Try again',
 }

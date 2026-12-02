@@ -428,8 +428,35 @@ COACD_SETTINGS = {"threshold": 0.08, "mcts_iterations": 60, "mcts_nodes": 10, "m
                   "preprocess_resolution": 40}
 
 
-def decompose(v: np.ndarray, f: np.ndarray, max_hulls: int, seed: int = 0, **settings: Any) -> list[tuple[np.ndarray, np.ndarray]]:
-    """CoACD convex parts, at most `max_hulls`, each decimated to HULL_VERTEX_CAP points."""
+def decompose(v: np.ndarray, f: np.ndarray, max_hulls: int, seed: int = 0, ctx: Any = None, work: Path | str | None = None,
+              **settings: Any) -> list[tuple[np.ndarray, np.ndarray]]:
+    """CoACD convex parts, at most `max_hulls`, each decimated to HULL_VERTEX_CAP points. With a job context CoACD runs in
+    its own process (coacd_worker.py, files in a scratch folder inside `work`), registered on the job, so a Stop ends it at
+    once instead of leaving it to run on in native code; JobCancelled is raised then."""
+    if ctx is None:
+        return decompose_here(v, f, max_hulls, seed, **settings)
+    import json
+    import os
+    import sys
+    import tempfile
+
+    from .tools import run_captured
+
+    ctx.check_cancelled()
+    with tempfile.TemporaryDirectory(dir=str(work) if work is not None else None, prefix="coacd_") as tmp:
+        src, dst = Path(tmp) / "in.npz", Path(tmp) / "out.npz"
+        np.savez(src, v=np.asarray(v, dtype=np.float64), f=np.asarray(f, dtype=np.int32), max_hulls=max_hulls, seed=seed,
+                 settings=json.dumps(settings))
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parent.parent) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+        r = run_captured([sys.executable, str(Path(__file__).with_name("coacd_worker.py")), str(src), str(dst)], env=env, ctx=ctx)
+        if r.returncode != 0 or not dst.is_file():
+            raise RuntimeError("CoACD failed: " + (r.stderr or r.stdout)[-300:].strip())
+        with np.load(dst, allow_pickle=False) as d:
+            return [(np.asarray(d[f"v_{i}"], dtype=np.float64), np.asarray(d[f"f_{i}"], dtype=np.int64)) for i in range(int(d["count"]))]
+
+
+def decompose_here(v: np.ndarray, f: np.ndarray, max_hulls: int, seed: int = 0, **settings: Any) -> list[tuple[np.ndarray, np.ndarray]]:
+    """decompose in this process."""
     import coacd
 
     try:
@@ -504,7 +531,7 @@ def _mask_of(grid: Grid, parts: list[dict[str, Any]]) -> np.ndarray:
 
 
 def build(glb: Path | str, out_dir: Path | str, name: str, category: str | None, mode: Any, platform: str | None,
-          max_parts_override: Any = None, run_coacd: bool = True) -> dict[str, Any]:
+          max_parts_override: Any = None, ctx: Any = None, run_coacd: bool = True) -> dict[str, Any]:
     """Decide and build the collision shapes for one asset. Writes <out_dir>/collider_parts.obj when the shapes are
     made here (primitive, trunk, decompose) and returns the plan for pack.py and the checks:
     {mode, chosen, kind, cap, parts: [{name, kind, triangles, vertices}], obj, analysis, openings, seconds, primitive}.
@@ -545,13 +572,15 @@ def build(glb: Path | str, out_dir: Path | str, name: str, category: str | None,
             chosen = "hull"
         else:
             t1 = time.perf_counter()
-            hulls = decompose(v, f, cap)
+            hulls = decompose(v, f, cap, ctx=ctx, work=out_dir)
             out["coacd_seconds"] = round(time.perf_counter() - t1, 2)
             for hv, hf in hulls:
                 parts.append({"kind": "hull", "v": hv, "f": hf})
             if not parts:
                 chosen = "hull"
     out["chosen"] = chosen
+    if ctx is not None:
+        ctx.check_cancelled()   # nothing is written after a Stop
     if parts:
         for i, p in enumerate(parts):
             p["name"] = f"{name}_collider_{i:02d}"

@@ -133,6 +133,7 @@ HEADLINES: dict[str, str] = {
 # WP-86 and WP-92 (new entries; the wording above is not touched here).
 HEADLINES.update({
     "painted_share": "Little of the model was painted from the picture",
+    "paint_even": "The light was not evened out in the model's colours",
     "uv_transfer_offset": "Some texture pieces may sit on the wrong part of the model",
     "slivers": "Many triangles are long and thin",
     "texel_density_spread": "Some parts of the texture are much blurrier than others",

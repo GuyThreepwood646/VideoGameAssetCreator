@@ -29,7 +29,7 @@ import numpy as np
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from . import glow, imaging, library
+from . import atomicfile, glow, imaging, library
 from .db import Version
 from .tools import in_thread
 
@@ -145,7 +145,7 @@ def write_inputs(folder: Path, inputs: dict[str, bytes]) -> None:
              "metal": PAINT_METAL_INPUT, "metal_mask": PAINT_METAL_MASK_INPUT,
              "glow": PAINT_GLOW_INPUT, "glow_mask": PAINT_GLOW_MASK_INPUT}
     for key, data in inputs.items():
-        (folder / names[key]).write_bytes(data)
+        atomicfile.write_bytes_atomic(folder / names[key], data)
 
 
 # The island map counts every texel a triangle's outline touches, but the brush only paints texels within half a texel

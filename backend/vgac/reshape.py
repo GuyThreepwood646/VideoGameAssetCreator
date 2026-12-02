@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from . import library, paintsave, quality
+from . import atomicfile, library, paintsave, quality
 from .db import Version
 
 INPUT = "reshape_input.json"  # what the panel sent, held in the version folder until the job has read it
@@ -124,7 +124,7 @@ class _Glb:
         js = json.dumps(self.json, separators=(",", ":")).encode()
         js += b" " * ((4 - len(js) % 4) % 4)
         total = 12 + 8 + len(js) + 8 + len(out)
-        Path(path).write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
+        atomicfile.write_bytes_atomic(path, struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
                                + struct.pack("<I", len(out)) + b"BIN\x00" + bytes(out))
 
     def primitives(self) -> list[dict[str, Any]]:

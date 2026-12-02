@@ -1,10 +1,10 @@
 // Fine-tune (the Adjust form) with a simple layer and an Advanced disclosure.
 // Applying it posts /api/versions/{vid}/adjust: a new version with these settings.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { libraryUrl, selectedVersion, type AddonChoice, type AdjustParam, type Asset, type StageId, type Suggestion, type TurnMethod, type Version, settingsOf } from '../api'
+import { libraryUrl, selectedVersion, type AddonChoice, type AdjustParam, type Asset, type Category, type StageId, type Suggestion, type TurnMethod, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, Field } from '../components/ui'
-import { aboutSize, fmtDuration, plainJargon, gridReadout, isSimpleParam, knobShown, measuredSize, modelLabel, MOTION_BY_CATEGORY, MOVES_BY_MOTION, optionLabel, paramPlain, platformPlain, sizeHint, sizeQuestion, totalEstimate } from '../help'
+import { aboutSize, evenFinishNow, fmtDuration, plainJargon, gridReadout, isSimpleParam, knobShown, measuredSize, modelLabel, MOTION_BY_CATEGORY, MOVES_BY_MOTION, optionLabel, paramPlain, platformPlain, sizeHint, sizeQuestion, totalEstimate } from '../help'
 import { type RefData } from '../refdata'
 import { useRecipe } from '../recipe'
 import { editLoras, EDIT_KNOB_LABELS, editLoraNotes, isEditKnob, loraDefaults, type EditChoice, type EditKnob } from '../editLoras'
@@ -151,7 +151,11 @@ export function FineTune({
   const handFingers = target.metrics?.hand_fingers
   const restingNoFingers = Array.isArray(handFingers) && handFingers.length > 0 && handFingers.every((n) => n === 0)
   // The change line names the value before and after (a select shows its plain label).
-  const changeText = (p: AdjustParam, v: unknown): string => (v === undefined || v === null || v === '' ? 'none' : p.type === 'select' ? optionLabel(p, v) : String(v))
+  // In the words of the control: a yes-or-no setting reads On or Off, and an empty one Automatic where it has that choice.
+  const changeText = (p: AdjustParam, v: unknown): string =>
+    v === undefined || v === null || v === ''
+      ? p.type === 'boolean' && AUTO_BOOLEANS[p.name] ? 'Automatic' : 'none'
+      : p.type === 'select' ? optionLabel(p, v) : p.type === 'boolean' ? (v ? 'On' : 'Off') : String(v)
   const schemaHasFlag = visible.some((p) => p.simple !== undefined)
   // The concept step always shows its add-ons section (it says when nothing is tested and offers your own).
   const shown = visible.filter(
@@ -422,7 +426,7 @@ export function FineTune({
       return (
         <Field label={paramPlain(p.name, p.label)} term={`param.${p.name}`} hint={<>{p.hint ?? p.help?.meaning ?? p.description}{now ? <span className="size-now"> {now}</span> : null}</>}>
           <select value={v === true ? 'on' : v === false ? 'off' : ''} disabled={disabled} onChange={(e) => set(p.name, e.target.value === 'on' ? true : e.target.value === 'off' ? false : null)}>
-            <option value="">{auto.label}</option>
+            <option value="">{autoLabel(auto, cat)}</option>
             <option value="on">On</option>
             <option value="off">Off</option>
           </select>
@@ -531,7 +535,7 @@ export function FineTune({
 export const ADVANCED_GROUPS: Array<{ name: string; knobs: string[] }> = [
   { name: 'Picture and views', knobs: ['model', 'seed', 'width', 'height', 'steps', 'readiness_block', 'prompt_override', 'views', 'turn_method', 'lora_strength', 'auto_reroll', 'pose_ready', 'neutral_mouth', 'view_addons', 'pose_addons', 'addons'] },
   { name: 'Shape', knobs: ['engine', 'builder', 'camera_angle', 'input_view', 'target_faces', 'upsample', 'head_build', 'head_crop', 'hand_edit', 'remesh', 'size_m', 'face_yaw', 'grid_footprint', 'grid_height', 'grid_m', 'symmetric', 'pivot', 'smooth_angle', 'head_triangles', 'hand_triangles'] },
-  { name: 'Surface and textures', knobs: ['texture_size', 'tex_steps', 'padding', 'shading', 'delight', 'pbr_fix', 'rebake', 'source_project'] },
+  { name: 'Surface and textures', knobs: ['texture_size', 'tex_steps', 'padding', 'shading', 'even_finish', 'delight', 'pbr_fix', 'rebake', 'source_project'] },
   { name: 'Face', knobs: ['face_detail', 'face_strength', 'face_density', 'face_closeup', 'face_closeup_guided', 'face_addons', 'quarter_pictures', 'face_sides'] },
   { name: 'Hair', knobs: ['hair_detail', 'hair_strength', 'hair_material'] },
   { name: 'Skeleton and moves', knobs: ['template', 'group_per_vertex', 'bottom_center_origin', 'bend_test', 'motion', 'moves', 'clips_source', 'move_size', 'move_speed', 'hitboxes', 'hitbox_fit', 'hitbox_regions', 'part_legs', 'springs', 'head_sway', 'arm_pose', 'hand_pose', 'finger_curl', 'neutral_pose'] },
@@ -575,8 +579,18 @@ const DEPENDS_ON: Record<string, { param: string; isOn: (v: unknown) => boolean;
 }
 
 // Yes-or-no settings whose empty value means "decided for you" (the backend picks by category or look), shown as
-// Automatic / On / Off so an empty value never looks like Off. `now` says what the version shown actually did.
-const AUTO_BOOLEANS: Record<string, { label: string; now?: (v: Version) => string | null }> = {
+// Automatic / On / Off so an empty value never looks like Off. `now` says what the version shown actually did. `label` may
+// depend on the kind of asset, when the category decides.
+type AutoBoolean = { label: string | ((category?: Category) => string); now?: (v: Version) => string | null }
+function autoLabel(entry: AutoBoolean, category?: Category): string {
+  return typeof entry.label === 'function' ? entry.label(category) : entry.label
+}
+
+const AUTO_BOOLEANS: Record<string, AutoBoolean> = {
+  even_finish: {
+    label: (c) => (c?.even_finish ? 'Automatic (on for this kind of asset)' : 'Automatic (off for this kind of asset)'),
+    now: evenFinishNow,
+  },
   source_project: {
     label: 'Automatic (on for characters, buildings and rigid props on smooth looks)',
     now: (v) => (v.stage !== 'prep' || typeof v.metrics?.srcproject_applied !== 'boolean' ? null : v.metrics.srcproject_applied ? 'This version: painted from your pictures.' : 'This version: not painted from your pictures.'),
@@ -633,6 +647,7 @@ export function AdjustField({
   term: termOverride,
   unit,
   blockedReason,
+  category,
 }: {
   param: AdjustParam
   value: unknown
@@ -644,6 +659,8 @@ export function AdjustField({
   unit?: string
   // Why the setting cannot be used right now; shown before the hint.
   blockedReason?: string | null
+  // The kind of asset, for an Automatic whose meaning depends on it (AUTO_BOOLEANS).
+  category?: Category
 }) {
   const label = labelText ?? paramPlain(p.name, p.label)
   const term = termOverride ?? `param.${p.name}`
@@ -701,6 +718,18 @@ export function AdjustField({
       )
     }
     case 'boolean':
+      if (AUTO_BOOLEANS[p.name]) {
+        // an empty value means "decided for you": Automatic, never an unticked box
+        return (
+          <Field label={label} term={term} hint={hintNode}>
+            <select value={value === true ? 'on' : value === false ? 'off' : ''} disabled={disabled} onChange={(e) => onChange(e.target.value === 'on' ? true : e.target.value === 'off' ? false : null)}>
+              <option value="">{autoLabel(AUTO_BOOLEANS[p.name], category)}</option>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
+          </Field>
+        )
+      }
       return (
         <Field label={label} inline term={term} hint={hintNode}>
           <input type="checkbox" checked={!!value} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />

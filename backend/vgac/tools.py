@@ -65,6 +65,27 @@ def run_process(cmd: list[str], log_path: Path | None = None, timeout: float | N
     return text
 
 
+def run_captured(cmd: list[str], env: dict[str, str] | None = None, timeout: float | None = None, ctx: Any = None) -> subprocess.CompletedProcess:
+    """subprocess.run(cmd, capture_output=True, text=True, timeout, env) that a Stop can end: with a job context the
+    process is registered on it (killed at once on a Stop, also one that came before it started) and JobCancelled is
+    raised when it ended because of one, so the caller never reads its missing output as a failed finder."""
+    if ctx is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    ctx.check_cancelled()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    ctx.register_process(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        from .jobs import kill_process
+
+        kill_process(proc)
+        proc.communicate()
+        raise
+    ctx.check_cancelled()
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def blender_cmd(settings: Settings, script: str, args: list[Any]) -> list[str]:
     if not settings.blender_exe or not Path(settings.blender_exe).is_file():
         from .firstrun import blender_problem

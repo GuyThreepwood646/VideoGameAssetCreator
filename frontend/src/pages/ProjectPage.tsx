@@ -29,6 +29,7 @@ import { mergeStepParams, type StepParams } from '../pipeline/stepSettings'
 import { differentLook, lookLabelForStyle, presetById, projectStyleFor, syncLook, usePresets, type LookChoice } from '../presets'
 import { categoryLabel, useRefData } from '../refdata'
 import { useConfirm } from '../components/Confirm'
+import { useBusyDelete } from '../components/useBusyDelete'
 
 // Shown as soon as Repeating surface is chosen, so nobody picks it for a rock or a bush and is surprised by a flat swatch.
 const MATERIAL_NOTE = `${CATEGORY_HELP.material.meaning} ${CATEGORY_HELP.material.why}`
@@ -202,10 +203,10 @@ export default function ProjectPage() {
             const filtering = filter !== 'all' || !!q
             const top = assets.filter((a) => !a.base_asset_id || !assets.some((b) => b.id === a.base_asset_id))
             const cardFor = (a: AssetSummary) => (
-              <AssetGroup key={a.id} base={a} variants={assets.filter((v) => v.base_asset_id === a.id)} categoryName={categoryLabel(ref, a.category)} onChanged={reloadAll} confirm={confirm} folders={folders ?? []} onExportToUnity={exportToUnity} />
+              <AssetGroup key={a.id} base={a} variants={assets.filter((v) => v.base_asset_id === a.id)} categoryName={categoryLabel(ref, a.category)} onChanged={reloadAll} folders={folders ?? []} onExportToUnity={exportToUnity} />
             )
             // While filtering, every matching asset shows on its own (inside the open folder, if one is open); otherwise variants stack under their base asset.
-            if (filtering) return (openFolder ? assets.filter((a) => a.folder_id === openFolder.id) : assets).filter(matches).map((a) => <AssetCard key={a.id} asset={a} categoryName={categoryLabel(ref, a.category)} onChanged={reloadAll} confirm={confirm} folders={folders ?? []} onExportToUnity={exportToUnity} />)
+            if (filtering) return (openFolder ? assets.filter((a) => a.folder_id === openFolder.id) : assets).filter(matches).map((a) => <AssetCard key={a.id} asset={a} categoryName={categoryLabel(ref, a.category)} onChanged={reloadAll} folders={folders ?? []} onExportToUnity={exportToUnity} />)
             // An open folder shows only its own assets (PL-200).
             if (openFolder) {
               const items = top.filter((a) => a.folder_id === openFolder.id)
@@ -393,15 +394,15 @@ function unityOutcome(name: string, job: Pick<Job, 'status' | 'error'>, got: Uni
 }
 
 // A base asset with its variants stacked behind a "+n variants" badge (grouped by base_asset_id).
-function AssetGroup({ base, variants, categoryName, onChanged, confirm, folders, onExportToUnity }: { base: AssetSummary; variants: AssetSummary[]; categoryName: string; onChanged: () => void; confirm: Confirm; folders: ProjectFolder[]; onExportToUnity: ExportToUnity }) {
+function AssetGroup({ base, variants, categoryName, onChanged, folders, onExportToUnity }: { base: AssetSummary; variants: AssetSummary[]; categoryName: string; onChanged: () => void; folders: ProjectFolder[]; onExportToUnity: ExportToUnity }) {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <AssetCard asset={base} categoryName={categoryName} onChanged={onChanged} confirm={confirm} folders={folders} onExportToUnity={onExportToUnity} badge={variants.length > 0 ? { text: `+${variants.length} variant${variants.length === 1 ? '' : 's'}`, open, toggle: () => setOpen((v) => !v) } : undefined} />
+      <AssetCard asset={base} categoryName={categoryName} onChanged={onChanged} folders={folders} onExportToUnity={onExportToUnity} badge={variants.length > 0 ? { text: `+${variants.length} variant${variants.length === 1 ? '' : 's'}`, open, toggle: () => setOpen((v) => !v) } : undefined} />
       {variants.length > 0 && open && (
         <div className="variant-strip" aria-label={`variants of ${base.name}`}>
           {variants.map((v) => (
-            <AssetCard key={v.id} asset={v} categoryName={`variant: ${v.variant_change ?? ''}`} onChanged={onChanged} confirm={confirm} onExportToUnity={onExportToUnity} />
+            <AssetCard key={v.id} asset={v} categoryName={`variant: ${v.variant_change ?? ''}`} onChanged={onChanged} onExportToUnity={onExportToUnity} />
           ))}
         </div>
       )}
@@ -409,8 +410,9 @@ function AssetGroup({ base, variants, categoryName, onChanged, confirm, folders,
   )
 }
 
-function AssetCard({ asset, categoryName, onChanged, confirm, onExportToUnity, badge, folders = [] }: { asset: AssetSummary; categoryName: string; onChanged: () => void; confirm: Confirm; onExportToUnity: ExportToUnity; badge?: { text: string; open: boolean; toggle: () => void }; folders?: ProjectFolder[] }) {
+function AssetCard({ asset, categoryName, onChanged, onExportToUnity, badge, folders = [] }: { asset: AssetSummary; categoryName: string; onChanged: () => void; onExportToUnity: ExportToUnity; badge?: { text: string; open: boolean; toggle: () => void }; folders?: ProjectFolder[] }) {
   const [renaming, setRenaming] = useState(false)
+  const busyDelete = useBusyDelete()
   const [name, setName] = useState(asset.name)
   const concept = selectedVersion(asset, 'concept')
   const thumb = libraryUrl(concept?.files.cutout ?? concept?.files.image)
@@ -515,11 +517,8 @@ function AssetCard({ asset, categoryName, onChanged, confirm, onExportToUnity, b
               type="button"
               className="link small"
               onClick={async () => {
-                const ok = await confirm.ask({ title: `Delete ${asset.name}?`, body: 'Its versions and files in the library are deleted. Files already exported stay. This cannot be undone.', confirmLabel: 'Delete asset', danger: true })
-                if (ok) {
-                  await api.deleteAsset(asset.id).catch(() => undefined)
-                  onChanged()
-                }
+                const first = { title: `Delete ${asset.name}?`, body: 'Its versions and files in the library are deleted. Files already exported stay. This cannot be undone.', confirmLabel: 'Delete asset', danger: true }
+                if ((await busyDelete.run({ kind: 'asset', id: asset.id, name: asset.name }, first)) !== 'cancelled') onChanged()
               }}
             >
               Delete
@@ -527,6 +526,7 @@ function AssetCard({ asset, categoryName, onChanged, confirm, onExportToUnity, b
           </div>
         </details>
       </div>
+      {busyDelete.dialog}
       {renaming && (
         <form
           className="asset-rename"

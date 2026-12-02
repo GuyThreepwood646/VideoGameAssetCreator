@@ -339,7 +339,7 @@ def _stage(tmp_path, monkeypatch, category="environment"):
     gain = _middle(half=100).astype(np.float32)
     calls = []
 
-    def finder(settings, k, work, windows=True, **kw):
+    def finder(settings, k, work, windows=True, ctx=None, **kw):
         calls.append({"windows": windows, **kw})
         Path(work).mkdir(exist_ok=True)
         np.savez_compressed(Path(work) / "view_0_parts.npz", kinds=np.array(["window"], dtype="U8"), gains=gain[None])

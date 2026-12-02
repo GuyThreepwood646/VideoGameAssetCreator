@@ -587,11 +587,15 @@ def _is_humanoid(sc: StageContext) -> bool:
 async def _colliders(sc: StageContext, params: dict[str, Any], name: str, src: Path) -> tuple[str, dict[str, Any]]:
     """G16 with G35: decide and build the collision shapes in the backend (vgac/colliders.py; CoACD runs here, not in
     Blender). -> (pack.py --collider value, the plan written to colliders.json). Any failure falls back to one hull."""
+    from ..jobs import JobCancelled
+
     mode = colliders.normalise_mode(params.get("collider"))
     category = sc.asset.category
     try:
         sc.progress(0.03, "collision shapes")
-        plan = await asyncio.to_thread(colliders.build, src, sc.dir, name, category, mode, sc.platform, params.get("collider_max_parts"))
+        plan = await asyncio.to_thread(colliders.build, src, sc.dir, name, category, mode, sc.platform, params.get("collider_max_parts"), sc.ctx)
+    except JobCancelled:
+        raise
     except Exception as e:  # noqa: BLE001
         plan = {"mode": mode, "chosen": "none" if mode == "none" else ("mesh" if mode == "mesh" else "hull"), "parts": [], "obj": None,
                 "error": str(e)[-400:], "cap": colliders.max_parts(category, sc.platform, params.get("collider_max_parts"))}

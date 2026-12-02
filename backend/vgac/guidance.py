@@ -218,6 +218,9 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
                                          "why": "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.",
                                          "technical": "Baked lighting in albedo; AO and up-normal guided delight pass"},
                 "options": {"auto": "Automatic (by look)", "remove": "Remove them", "keep": "Keep them (part of the look)"}},
+    "even_finish": {"simple": True, "help": {"meaning": "When the model is painted, shadows and uneven light are taken down in its colours (a design that is dark on purpose comes out lighter). It goes further than Remove painted-on shadows: it looks at the whole finished model, all the way round. Glow, surface detail and shape do not change. Automatic leaves the light in when Remove painted-on shadows is set to Keep them. Changing this cleans the model up again.",
+                                             "why": "Light painted into the colours stays there in every scene and every pose. Even colours let your game's own lights do the shading.",
+                                             "technical": "even_finish: eight renders of the base colour, read by Marigold V2 (on Qwen-Image-Edit 2511) and FLUX.2 Klein as guides only; a smooth gain on the texture's own pixels; the colour before is base_color_lit"}},
     "face_detail": {"simple": True, "help": {"meaning": "Paint the face from the picture onto the model, so the eyes, brows and mouth are sharp and look like the picture.",
                                              "why": "The 3D builder makes up the face from one picture and blurs it; this puts the painted face back.",
                                              "technical": "Front render, painted head sharpened by Qwen-Image-Edit, fitted to the render, projected through the UVs; more texels for the face when it has too few"}},
@@ -1520,6 +1523,15 @@ CHECK_GUIDE.update({
         "fail": ("The picture's colours were painted onto only {value:pct} of the model's surface (it should be at least {limit:pct}), so "
                  "most of it keeps the 3D builder's softer colours."),
     },
+    # A note, never a fault (quality.NOTE_CHECKS): written only when the finished-model pass was asked for and could not be made.
+    "paint_even": {
+        "severity": "warn",
+        "ok": "The light was evened out in the colours.",
+        "fail": "The light was not evened out, because {why}.",
+        "vars": lambda c: {"why": _var(c, "why") or "something went wrong while the light was evened out"},
+        "fix": lambda c: {"stage": "prep", "params": {"even_finish": True}},
+        "fix_label": "Try again with the light evened out",
+    },
     "uv_transfer_offset": {
         "severity": "warn",
         "ok": "The texture layout was copied across to the fitted model without moving any piece.",
@@ -1893,3 +1905,11 @@ NODE_PACK = {
             "ComfyUI you linked, press Node packs, then Go ahead. The old files are backed up first; then restart ComfyUI."),
     "updated": "vgac-nodes was updated. Restart ComfyUI so it loads the new nodes.",
 }
+
+
+# Deleting an asset or a project while a step is queued or running would leave files behind and let the step keep
+# writing into a folder being removed. The answer lists the busy steps; the dialog offers to stop them first.
+DELETE_BUSY_ASSET = "This asset is still working. Deleting it stops its work first, and what that work has made so far is lost."
+DELETE_BUSY_PROJECT = "This project is still working. Deleting it stops the work of its assets first, and what that work has made so far is lost."
+DELETE_STILL_STOPPING = "It is still stopping. Nothing was deleted. Try again in a moment."
+ASSET_GONE = "This asset was deleted, so nothing more can be started for it."

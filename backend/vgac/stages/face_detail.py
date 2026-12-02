@@ -307,7 +307,7 @@ async def borrow_card(sc: StageContext, home: str | None) -> tuple[Any, str]:
         return None, f"a second card could not be asked ({str(e)[:100]})"
 
 
-async def claim_card(sc: StageContext, home: str | None) -> Any:
+async def claim_card(sc: StageContext, home: str | None, step: str = "face redraw") -> Any:
     """A lease from the queue on `home`, the card the first close-up is drawn on, while the close-ups are drawn, so the
     queue does not start other work on it or lend it meanwhile (the clean-up job runs on the host, not on a card).
     None when it cannot be had (a job runs on it, work waits for it, a step 2 waits, a ctx.borrow without `only`): the
@@ -320,7 +320,7 @@ async def claim_card(sc: StageContext, home: str | None) -> Any:
     try:
         if "only" not in inspect.signature(ask).parameters:
             return None
-        kw = {"step": "face redraw", "claimed": True} if "claimed" in inspect.signature(ask).parameters else {}
+        kw = {"step": step, "claimed": True} if "claimed" in inspect.signature(ask).parameters else {}
         lease, _ = await ask(kind=LEND_KIND, only=home, **kw)
         return lease
     except (JobCancelled, asyncio.CancelledError):

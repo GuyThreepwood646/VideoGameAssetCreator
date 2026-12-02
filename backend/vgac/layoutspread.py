@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import imaging
+from . import atomicfile, imaging
 
 OVERLAP_KEEP = 0.85  # the share of an island's texels that must have been its own before the move
 STEP = 2  # islands move in steps of this many texels of the layout size
@@ -282,8 +282,8 @@ def spread(glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, need: int)
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((4 - len(js) % 4) % 4)
     for dest, b in written.items():
-        dest.write_bytes(b)
-    glb.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(out_bin)) + struct.pack("<I", len(js)) + b"JSON" + js
+        atomicfile.write_bytes_atomic(dest, b)
+    atomicfile.write_bytes_atomic(glb, struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(out_bin)) + struct.pack("<I", len(js)) + b"JSON" + js
                     + struct.pack("<I", len(out_bin)) + b"BIN\x00" + bytes(out_bin))
     result.update(moved=True, maps=new_maps, islands=len(shifts), shifts=shifts)
     return result

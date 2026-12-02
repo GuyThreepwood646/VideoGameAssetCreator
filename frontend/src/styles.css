@@ -1394,10 +1394,15 @@ button.btn-lg {
   gap: var(--s2);
   align-items: start;
 }
+/* As many columns as fit, three on a desktop panel, one on a phone: three fixed columns squeezed every hint to a few words a
+   line there. */
 .adjust-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
   gap: var(--s2) var(--s3);
+}
+.adjust-grid > * {
+  min-width: 0;
 }
 /* The step settings sit in narrow places (the New asset form, the Make it card): as many columns as fit. */
 .step-settings .adjust-grid {
@@ -5053,8 +5058,10 @@ button.preset-card:hover:not(:disabled) {
   flex-direction: column;
   gap: var(--s1);
 }
+/* The sentence keeps at least 12em; a fix button that does not fit beside it (a phone, a long label) goes under it. */
 .tier-check-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--s2);
 }
@@ -5062,8 +5069,14 @@ button.preset-card:hover:not(:disabled) {
   margin-top: 4px;
 }
 .tier-check-line {
-  flex: 1;
+  flex: 1 1 12em;
   min-width: 0;
+}
+/* the fix button and its Why stay together when the row wraps */
+.tier-check-acts {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
 }
 .tier-check-why {
   margin: var(--s1) 0 var(--s1) 18px;
@@ -5699,3 +5712,15 @@ textarea::placeholder {
 .bugreport-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .bugreport-actions button, .bugreport-start button { min-height: 44px; }
 .bugreport-actions a { min-height: 44px; display: inline-flex; align-items: center; }
+
+/* Delete while work is going on: the step list and the three buttons, which wrap on a narrow window. */
+.busy-steps {
+  margin: 0 0 var(--s2);
+  padding-left: var(--s4);
+}
+.busy-actions {
+  flex-wrap: wrap;
+}
+.busy-actions button {
+  min-height: 44px;
+}

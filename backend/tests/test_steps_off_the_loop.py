@@ -578,7 +578,7 @@ def _hair_case(tmp_path, monkeypatch):
     found = {"found": True, "tris": tris, "centres": [[0.12345, 1, 2], [3, 4, 5]], "hair_i": 1, "skin_i": 0, "confidence": 0.9}
     monkeypatch.setattr(hair_detail, "skip_reason", lambda *a: None)
     monkeypatch.setattr(hair_detail, "pictures", lambda sc: {})
-    monkeypatch.setattr(hair_outline, "find", lambda *a: ({}, {"finder": "none"}))
+    monkeypatch.setattr(hair_outline, "find", lambda *a, **k: ({}, {"finder": "none"}))
     monkeypatch.setattr(hair, "find_hair", lambda *a, **k: dict(found))
     monkeypatch.setattr(face, "load_mesh", lambda glb: {"mesh": str(glb)})
     monkeypatch.setattr(hair, "texels_per_cm", lambda mesh, t, T: float(np.asarray(t).sum()) + T / 100)

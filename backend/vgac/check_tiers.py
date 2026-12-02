@@ -53,7 +53,7 @@ hy3d_raw_triangles degenerate_faces collider_triangles collider_count even_light
 hair_material_shipped hair_triangles head_build springs springs_shipped added_moves body_marks side_agree pose_held_build
 pose_for_3d pose_guard hand_guard redraw_guard compose_match detail_size arms_away bald_picture second_quarter straight_on
 face_drawn items_apart hair_matches_sides mirror_iou height_ratio hist_dist coverage pose_held
-pictures_sharpened movement_shape
+pictures_sharpened movement_shape paint_even
 """
 
 # WP-86 and WP-92 (warnings only; never "likely" until each is calibrated per category).

@@ -42,7 +42,8 @@ export function StepSettingsChoice({ category, platform, look, stages, disabled 
     }
   }, [category, platform, look])
   // The steps this category does not run (material: turnaround, prep, rig) are left out, as the backend leaves them out.
-  const skips = ref?.categories.find((c) => c.id === category)?.skips ?? []
+  const cat = ref?.categories.find((c) => c.id === category)
+  const skips = cat?.skips ?? []
   const steps = stepsWithSettings(stages ?? [], category, skips)
   const changed = changedStepParams(steps, category, edits)
   const key = JSON.stringify(changed)
@@ -112,7 +113,7 @@ export function StepSettingsChoice({ category, platform, look, stages, disabled 
           const simple = schema.filter((p) => isSimpleParam(stage, p, flagged))
           const more = schema.filter((p) => !simple.includes(p))
           const valueOf = (p: AdjustParam) => (Object.prototype.hasOwnProperty.call(edits[stage] ?? {}, p.name) ? edits[stage]?.[p.name] : startingValue(p, category))
-          const field = (p: AdjustParam) => <AdjustField key={p.name} param={p} value={valueOf(p)} disabled={disabled} onChange={(v) => set(stage, p.name, v)} />
+          const field = (p: AdjustParam) => <AdjustField key={p.name} param={p} value={valueOf(p)} disabled={disabled} onChange={(v) => set(stage, p.name, v)} category={cat} />
           return (
             <section key={stage} className="step-settings-group">
               <strong>

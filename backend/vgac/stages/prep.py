@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -472,8 +472,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if late_cap:
             look = {**look, "cap": None}
         # Light is removed after the painting (vgac/lightfix.py) when the pictures are painted on: the projection paints
-        # their light back in over a de-light done here. The de-light here stays for models nothing is painted on.
-        light_after = surface["delight"] == "remove" and srcproject.on(params, sc.asset.category, look)
+        # their light back in over a de-light done here. The de-light here stays for models nothing is painted on. With the
+        # finished-model pass (vgac/evenfinish.py) asked for, it waits too: the pass reads the colour as painted, and when it
+        # cannot be made the light removal runs after it instead.
+        even = evenfinish.wanted(params, bool(sc.category.get("even_finish")), (mesh_v.metrics or {}).get("engine") if mesh_v else None)
+        light_after = surface["delight"] == "remove" and (srcproject.on(params, sc.asset.category, look) or even)
         result = await steptime.run(sc, "texture_pass", asyncio.to_thread(texture_pass, out, bake_glb, maps, sc.dir, tex, surface["delight"],
                                                                          surface["pbr_fix"], rebaked, look, light_after))
         for key, p in result["files"].items():
@@ -580,19 +583,31 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if hd["relayout"]:
             sc.set_metrics(**await asyncio.to_thread(layout_measures, out, tex, "hair detail"))
         final = {**after_face, **{k: Path(p) for k, p in hd["files"].items() if k in TEXTURE_KEYS}}
-        if light_after and final.get("base_color"):
+        if light_after and not even and final.get("base_color"):
             final = await remove_light(sc, out, final, hf)
         if cheek is not None:  # after the face and hair passes and the light removal (unless filled before the hair, above)
             final = await fill_cheeks(sc, out, final, cheek)
         if eyes_wanted(sc, params) and final.get("base_color"):
             final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))
+        # The light evened out in the finished colours (vgac/evenfinish.py): after the cheeks and the eyes, which are measured
+        # on and painted from the lit picture, and after a Low-poly building's signs, repainted from it; before the facets and
+        # the shrink. Their decisions and the glow keep reading the colour as painted (base_color_lit).
+        signs, lit = None, None
+        if even and final.get("base_color"):
+            if (rec.get("surface") or {}).get("colour_per_face") and sc.category.get("keep_signs"):
+                final, signs = await find_signs(sc, out, final)
+            final, used = await steptime.run(sc, "even_finish", evenfinish.run(sc, out, final))
+            if used:
+                lit = sc.file("base_color_lit")
+            elif light_after:
+                final = await remove_light(sc, out, final, hf)
         if (rec.get("surface") or {}).get("colour_per_face") and final.get("base_color"):
-            final = await colour_faces(sc, out, final, rec, head_yaw)
+            final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)
         if late_cap:
             final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)
         if sc.category.get("emission_map") and body_views.get("views") and final.get("base_color"):
             # last, so the glow map is made on the final layout at the final size (nothing after this changes either)
-            await steptime.run(sc, "glow_map", make_glow(sc, out, final, body_views, early_glow))
+            await steptime.run(sc, "glow_map", make_glow(sc, out, final, body_views, early_glow, lit))
         body_views.clear()
         if early_glow is not None and not early_glow.done():
             early_glow.cancel()
@@ -683,16 +698,17 @@ def start_early_glow(sc: StageContext, painted: bool) -> "asyncio.Future[Any] | 
     if picture is None or not item_suggest.installed(sc.settings):
         return None
     pics = srcproject.glow_pictures(sc, Path(picture), painted)
-    return asyncio.ensure_future(asyncio.to_thread(glow.finder_on_pictures, sc.settings, pics, sc.dir / "glow_pictures"))
+    return asyncio.ensure_future(asyncio.to_thread(glow.finder_on_pictures, sc.settings, pics, sc.dir / "glow_pictures", sc.ctx))
 
 
 async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept: dict[str, Any],
-                    early: "asyncio.Future[Any] | None" = None) -> None:
+                    early: "asyncio.Future[Any] | None" = None, lit: Path | None = None) -> None:
     """The glow map (vgac/glow.py) from the views the picture paint (or the glow fit) fitted, registered as `emission` and noted in
     the metrics. With `early` (start_early_glow) the finder's result on the picture is carried into the views fitted from it;
     else the finder looks at every fitted view now. For a building the picture editor is first asked which parts of the picture
     are lit (vgac/glow_edit.py); without its answer the map is made as if it did not exist, and the record says why. A Stop
-    while it draws stops the step; nothing else fails it."""
+    while it draws stops the step; nothing else fails it. lit: the colour before the light was evened out, read in place of
+    the base colour, so the glow does not depend on that pass."""
     from .. import glow, glow_edit
     from ..jobs import JobCancelled
 
@@ -720,6 +736,8 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
     if early is not None:
         try:
             found = await early
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001  (the finder then looks at the fitted views, as for buildings)
             found = (None, {"finder": f"failed: {str(e)[:160]}"})
 
@@ -730,24 +748,29 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
             gains, lights, how = gl
         else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only
             gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
-                                                  **({} if seen is None else {"lights": False}))
+                                                  ctx=sc.ctx, **({} if seen is None else {"lights": False}))
         more: dict[str, Any] = {}
         if seen is not None and asked is not None:
             gains, more["lit"], asked["night"] = glow.seen_lit(kept, seen, gains, sc.dir / "glow")
             lights = None
+        sc.ctx.check_cancelled()   # nothing is written after a Stop
         path, rec = glow.write_emission(glb, kept, size, sc.dir / "emission.png", gains, lights,
-                                        base=imaging.read_map(current["base_color"], size), **more)
+                                        base=imaging.read_map(lit or current["base_color"], size), **more)
         return path, {**rec, **how}
 
     path, rec = None, {}
     if seen is not None:
         try:
             path, rec = await asyncio.to_thread(work, seen)
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001  (made again without the editor's answer)
             seen, asked = None, {**(asked or {}), "used": False, "why": "other", "reason": f"could not be used: {str(e)[:140]}"}
     if seen is None:
         try:
             path, rec = await asyncio.to_thread(work, None)
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001
             path, rec = None, {"made": False, "reason": f"failed: {str(e)[:160]}"}
     stale = sc.dir / "emission.png"
@@ -858,33 +881,59 @@ async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw:
     return {**maps, **painted}
 
 
-async def colour_faces(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any], head_yaw: float) -> dict[str, Path]:
+def _sign_keep(sc: StageContext, glb: Path, base: np.ndarray) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """Scenery: the triangles under a lettered sign, which stay as painted (vgac/signkeep.py); a sign found on the picture
+    too is repainted from it in `base` and flattened in `glb`, in place."""
+    from .. import signkeep
+    from ..jobs import JobCancelled
+
+    try:
+        with steptime.part(sc, "sign_keep"):   # the item finder looking for lettered signs
+            return signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs", ctx=sc.ctx)
+    except JobCancelled:
+        raise
+    except Exception as e:  # noqa: BLE001  (never fails the step: the clean-up then runs as it always did)
+        return None, {"kept": 0, "reason": f"failed: {str(e)[:160]}"}
+
+
+async def find_signs(sc: StageContext, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], tuple[Any, dict[str, Any]]]:
+    """The sign part of colour_faces, run before the finished-model pass: the signs are repainted from the lit picture, so
+    the pass must see them repainted. The repainted colour is saved (faces/signs.png). -> (maps, (triangles, record))."""
+    def work() -> tuple[Path, tuple[Any, dict[str, Any]]]:
+        base = face.read_rgb(maps["base_color"])
+        found = _sign_keep(sc, glb, base)
+        out_dir = sc.dir / "faces"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return face.save_rgb(base, out_dir / "signs.png"), found
+
+    path, found = await asyncio.to_thread(work)
+    return {**maps, "base_color": path}, found
+
+
+async def colour_faces(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any], head_yaw: float,
+                       signs: tuple[Any, dict[str, Any]] | None = None, lit: Path | None = None) -> dict[str, Path]:
     """The look's one colour per triangle (recipe surface.colour_per_face, Low-poly; vgac/looktex.py), the front of a
     character's head left as painted when surface.face_keeps_texture, and every triangle that holds painted detail (a
-    window, a sign, lettering: looktex.detailed_triangles) in every category. -> the maps from here."""
+    window, a sign, lettering: looktex.detailed_triangles) in every category. signs: the signs find_signs found already;
+    lit: the colour before the light was evened out, from which the triangles that stay as painted are chosen (the
+    colours themselves come from the base colour). -> the maps from here."""
     from .. import looktex
 
     def work() -> tuple[Path, dict[str, Any]]:
         mesh = face.load_mesh(glb)
         base = face.read_rgb(maps["base_color"])
+        decide = face.read_rgb(lit, base.shape[0]) if lit is not None else None
         keep, how = None, None
         if (rec.get("surface") or {}).get("face_keeps_texture") and sc.asset.category == "humanoid":
             # the finder's region together with the front of the head: the finder alone missed the eyes (looktex)
-            found = looktex.front_of_head(mesh, base, head_yaw, whole_front=True)
+            found = looktex.front_of_head(mesh, base if decide is None else decide, head_yaw, whole_front=True)
             keep, how = found["tris"], found["how"]
         sign_rec = None
         if sc.category.get("keep_signs"):
-            # scenery: the triangles under a lettered sign stay as painted (vgac/signkeep.py)
-            from .. import signkeep
-
-            try:
-                with steptime.part(sc, "sign_keep"):   # the item finder looking for lettered signs
-                    sign_tris, sign_rec = signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs")
-            except Exception as e:  # noqa: BLE001  (never fails the step: the clean-up then runs as it always did)
-                sign_tris, sign_rec = None, {"kept": 0, "reason": f"failed: {str(e)[:160]}"}
+            sign_tris, sign_rec = signs if signs is not None else _sign_keep(sc, glb, base)
             if sign_tris is not None:
                 keep = sign_tris if keep is None else np.union1d(np.asarray(keep, dtype=np.int64), sign_tris)
-        r = looktex.colour_per_face(base, mesh, keep)
+        r = looktex.colour_per_face(base, mesh, keep, decide=decide)
         out_dir = sc.dir / "faces"
         out_dir.mkdir(parents=True, exist_ok=True)
         path = face.save_rgb(r["base_color"], out_dir / "base_color.png")
@@ -1396,7 +1445,9 @@ def surface_checks(metrics: dict[str, Any], params: dict[str, Any] | None = None
         out.append(quality.check("atlas_used", float(m["atlas_used"]) >= ATLAS_USED_MIN, round(float(m["atlas_used"]), 4), ATLAS_USED_MIN,
                                  vars={"symmetric": bool(p.get("symmetric"))}))
     lf = m.get("light_fix") or {}
-    if m.get("delight_deferred") and lf:
+    if (m.get("even_finish") or {}).get("used"):
+        pass   # the light was evened out by the finished-model pass: neither "Remove" nor "kept on purpose" would be true
+    elif m.get("delight_deferred") and lf:
         # the light was measured (and removed when strong) on the finished colour, after the pictures were painted on
         if not lf.get("measured"):
             why = lf.get("reason") or (f"the light pass failed: {lf['error']}" if lf.get("error") else "it could not be read")
@@ -1796,6 +1847,7 @@ async def judge(sc: StageContext) -> None:
     checks += look_checks(rec, report, m, {k: sc.file(k) for k in TEXTURE_KEYS}, sc.asset.category)
     checks += face_detail.face_checks(m)
     checks += hair_detail.hair_checks(m)
+    checks += evenfinish.checks(m)
     from .mesh import fidelity_checks
 
     mv = sc.stage_version("mesh")  # the finished texture against the picture the 3D model was built from (report-only)

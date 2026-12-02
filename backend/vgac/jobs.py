@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import time
 import traceback
@@ -54,7 +55,7 @@ from typing import Any, Awaitable, Callable
 import psutil
 from sqlalchemy import func, select
 
-from . import cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
+from . import assetlock, cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
 from .comfy import JOB_PROMPTS, ComfyClient, withdraw_job_prompts
 from .config import Settings, get_settings
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Job, Version, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
@@ -609,6 +610,20 @@ class Lease:
             self._give_back(self)
 
 
+def kill_process(proc: subprocess.Popen) -> None:
+    """End the process and the processes it started (a finder or the CoACD child may start its own)."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:  # noqa: BLE001
+            log.debug("could not end the process tree: %s", e)
+    try:
+        proc.kill()
+    except Exception as e:  # noqa: BLE001
+        log.debug("could not kill child process: %s", e)
+
+
 @dataclass
 class JobContext:
     job_id: str
@@ -641,6 +656,8 @@ class JobContext:
 
     def register_process(self, proc: subprocess.Popen) -> None:
         self.processes.append(proc)
+        if self.cancelled or self.rerouted:   # the Stop came before the process was registered: nothing else will kill it
+            kill_process(proc)
 
     def check_cancelled(self) -> None:
         if self.cancelled or self.rerouted:
@@ -893,11 +910,8 @@ class InstanceWorker:
         ctx = self.current_ctx
         if ctx is not None:
             mark(ctx)
-            for p in ctx.processes:
-                try:
-                    p.kill()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("job %s: could not kill child process: %s", job_id[:8], e)
+            for p in list(ctx.processes):
+                kill_process(p)
         task = self._job_task
         # Only this job's own prompts are withdrawn (interrupt only when one of them runs). A card-wide interrupt here
         # would also cut short another client's prompt on the same card.
@@ -1423,7 +1437,12 @@ class JobQueue:
         if instance not in self.instances():
             raise ValueError(f"unknown instance {instance!r}; known: {self.instances()}")
         parse_kind(kind)
-        with session_factory()() as db:
+        with assetlock.lock, session_factory()() as db:   # the lock a delete takes: no job for an asset that is going
+            if not assetlock.asset_exists(db, asset_id):
+                from . import guidance  # late: guidance loads the data files
+                from .pipeline import Conflict  # late: pipeline imports this module
+
+                raise Conflict(guidance.ASSET_GONE)
             job = Job(instance=instance, kind=kind, asset_id=asset_id, version_id=version_id, status="queued",
                       payload_json=json.dumps(payload or {}), message=message or "")
             cardlog.planned(job)

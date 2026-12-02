@@ -5,6 +5,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { assetAttention } from '../pipeline/finish'
 import { api, libraryUrl, PLATFORMS, selectedVersion, STAGES, stageState, stepsFor, STYLE_MODELS, versionsOf, type AssetSummary, type LookPreset, type ModelInfo, type PlatformId, type Project, type StyleLock, type StyleModel, type StyleRule } from '../api'
 import { useConfirm } from '../components/Confirm'
+import { useBusyDelete } from '../components/useBusyDelete'
 import { Info } from '../components/Info'
 import { PresetRow } from '../components/PresetRow'
 import { ChipInput, Disclosure, ErrorText, Field, SubmitTextarea, timeAgo, useAsync } from '../components/ui'
@@ -610,23 +611,17 @@ function StyleLockEditor({ project, onSaved, onDeleted, dirtyRef }: { project: P
     setLock({ ...lockFromPreset(p), rules: lock.rules ?? [] })
   }
 
-  const confirm = useConfirm()
+  const busyDelete = useBusyDelete()
   const remove = async () => {
     const n = project.asset_count
-    const ok = await confirm.ask({
+    const done = await busyDelete.run({ kind: 'project', id: project.id, name: project.name }, {
       title: `Delete "${project.name}"?`,
       body: `${n === undefined ? 'Every asset in it' : n === 1 ? '1 asset' : `${n} assets`} and all their versions will be deleted. Files already exported to the exports folder stay. This cannot be undone.`,
       confirmLabel: 'Delete project',
       danger: true,
       typeToConfirm: project.name,
     })
-    if (!ok) return
-    try {
-      await api.deleteProject(project.id)
-      onDeleted()
-    } catch (err) {
-      setError(err)
-    }
+    if (done === 'deleted') onDeleted()
   }
 
   const setPalette = (i: number, c: string) => set('palette', lock.palette.map((x, j) => (j === i ? c : x)))
@@ -643,7 +638,7 @@ function StyleLockEditor({ project, onSaved, onDeleted, dirtyRef }: { project: P
 
   return (
     <form className="col" onSubmit={save}>
-      {confirm.dialog}
+      {busyDelete.dialog}
       <div className="row-between">
         <h3 className="drawer-project">
           {project.name}

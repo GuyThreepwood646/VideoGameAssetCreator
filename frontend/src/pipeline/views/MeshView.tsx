@@ -71,6 +71,8 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
   const hairMaterial = (version.metrics?.hair_material ?? null) as { use?: boolean; tex?: number; texels_per_cm?: number } | null
   const textures = TEXTURE_KEYS.filter((k) => k in version.files)
   const iou = version.metrics.silhouette_iou
+  // the clean-up evened the light out in the colours: the colour before it is base_color_lit (vgac/evenfinish.py)
+  const evened = !!(version.metrics?.even_finish as { used?: boolean } | undefined)?.used && !!version.files.base_color_lit
   const tris = typeof version.metrics.triangles === 'number' ? version.metrics.triangles : null
   // The size the files ship at: the clean-up step's look can shrink the texture it baked (texture_size is the bake).
   const texPx = typeof version.metrics.texture_size_shipped === 'number' ? version.metrics.texture_size_shipped : version.metrics.texture_size
@@ -428,7 +430,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
             </table>
           </div>
         )}
-        {version.stage === 'prep' && version.files.base_color && version.files.base_color_original && (
+        {version.stage === 'prep' && version.files.base_color && (evened || version.files.base_color_original) && (
           <div>
             <div className="field-label">
               Painted-on shadows
@@ -436,8 +438,8 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
             </div>
             <div className="texture-row before-after">
               {[
-                ['base_color_original', 'Before: shadows painted in'],
-                ['base_color', 'After: shadows removed'],
+                [evened ? 'base_color_lit' : 'base_color_original', 'Before: shadows painted in'],
+                ['base_color', evened ? 'After: light evened out' : 'After: shadows removed'],
               ].map(([k, label]) => (
                 <a key={k} href={libraryUrl(version.files[k])} target="_blank" rel="noreferrer" className="texture-thumb" title={label}>
                   <img src={libraryUrl(version.files[k])} alt={label} />
