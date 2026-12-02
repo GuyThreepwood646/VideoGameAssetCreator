@@ -344,7 +344,7 @@ export const stages: StageInfo[] = [
         hint: 'Pick the picture where the front faces you. The game treats that side as forward.',
         categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'],
       },
-      { name: 'symmetric', label: 'Symmetrize (mirror the halves)', type: 'boolean', default: false, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
+      { name: 'symmetric', label: 'Symmetrize (mirror the halves)', type: 'boolean', default: false, categories: ['humanoid', 'multileg', 'vehicle', 'prop_rigid'] },
       // 3.9: painted-on shadows, colour range and repainting. No option_labels, so help.ts OPTION_LABELS shows.
       { name: 'delight', label: 'Delight (remove painted-on shadows)', type: 'select', options: ['auto', 'remove', 'keep'], default: 'auto', categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       { name: 'pbr_fix', label: 'PBR range check (realistic colour range)', type: 'boolean', default: null, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },

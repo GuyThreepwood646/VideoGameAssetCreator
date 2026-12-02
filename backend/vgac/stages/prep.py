@@ -320,6 +320,11 @@ def own_texture_maps(mesh_v: Any, keys: list[str] | tuple[str, ...], settings: A
     return found, missing
 
 
+def mirror_on(category: str | None, params: dict[str, Any]) -> bool:
+    """Whether the halves are mirrored: asked for, and the category still offers the switch."""
+    return bool(params.get("symmetric") or False) and category in reference.SYMMETRIC_CATEGORIES
+
+
 async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if sc.asset.category == "material":
         sc.set_metrics(skipped=True, reason="material category has no mesh")
@@ -335,7 +340,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                                       toes, facing_colour(sc), await asyncio.to_thread(facing_picture, sc, (mesh_v.metrics or {}).get("dims") if mesh_v else None))
     # G05 (b): mirroring halves the texture space the model uses and changes the surface the maps were painted for,
     # so it runs only when the version asks (the Fine-tune switch, or a Fix).
-    symmetric = bool(params.get("symmetric") or False)
+    # A redo carries the value it ran with, so ask whether the category still offers the switch.
+    symmetric = mirror_on(sc.asset.category, params)
     grid = resolve_grid(sc.category, params, answer)
     pivot = "corner" if grid else (params.get("pivot") or sc.category.get("pivot") or "base")
     smooth = float(params.get("smooth_angle") or 60.0)

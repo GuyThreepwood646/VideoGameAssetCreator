@@ -303,7 +303,15 @@ bpy.ops.mesh.select_all(action="SELECT")
 bpy.ops.mesh.remove_doubles(threshold=0.00001)
 bpy.ops.object.mode_set(mode="OBJECT")
 
+# Shape loss (WP-16): the same surface before the mirroring and the reduction, measured against the final mesh below,
+# then removed. Taken before the mirror so a half the mirror replaced shows in the report.
+shape_source = rebake.copy_object(mesh, "vgac_shape_source")
+
 if symmetric:
+    # Only the model goes into edit mode: the copy above is selected too and would be mirrored with it.
+    bpy.ops.object.select_all(action="DESELECT")
+    mesh.select_set(True)
+    bpy.context.view_layer.objects.active = mesh
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.symmetrize(direction="POSITIVE_X", threshold=0.001)
@@ -315,14 +323,12 @@ if symmetric:
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.normals_make_consistent(inside=False)
     bpy.ops.object.mode_set(mode="OBJECT")
+    lo, hi = bounds()  # the size report reads the mirrored model, not the one before it
 
 # The bake source: the mesh as the 3D builder painted it, turned, scaled and moved like the final mesh and, when
 # symmetrized, already mirrored (its mirrored half samples the kept half's texels, so the colours and the bumps match
 # the symmetric shape exactly instead of being fetched from the original, lopsided surface).
 bake_source = rebake.copy_object(mesh, "vgac_bake_source") if maps and rebake_mode != "never" else None
-# Shape loss (WP-16): the same surface before the reduction, measured against the final mesh below, then removed.
-shape_source = rebake.copy_object(mesh, "vgac_shape_source")
-
 # Triangle budget: symmetrize and welding can push the count over the platform budget; decimate back to it.
 budget = int(_common.opt("--budget", 0))
 mesh.data.calc_loop_triangles()

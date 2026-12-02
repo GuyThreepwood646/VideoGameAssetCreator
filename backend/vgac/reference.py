@@ -37,6 +37,10 @@ TURNAROUND_VIEWS = ("front", "left", "back", "right", "quarter", "quarter2", "to
 SURFACE_CATEGORIES = ["humanoid", "quadruped", "winged", "multileg", "serpent", "vehicle", "prop_rigid", "prop_articulated",
                       "environment", "foliage"]
 SIZE_CATEGORIES = [c for c in SURFACE_CATEGORIES if c != "environment"]
+# Mirroring the halves doubles a model that is not built from two matching halves (a building, a plant, a coiled or
+# four-legged or winged body, a prop with moving parts), so those categories do not offer it.
+SYMMETRIC_CATEGORIES = [c for c in SURFACE_CATEGORIES
+                        if c not in ("environment", "foliage", "serpent", "quadruped", "winged", "prop_articulated")]
 FACING_CATEGORIES = list(SURFACE_CATEGORIES)
 GRID_CATEGORIES = ["environment"]
 PIVOT_CATEGORIES = SIZE_CATEGORIES + ["material"]
@@ -152,7 +156,7 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Automatic rounds the height to the nearest half square."),
         _param("grid_m", "select", 1, label="Grid size", options=GRID_M_OPTIONS, categories=GRID_CATEGORIES,
                description="The side of one grid square in metres; use the same grid for every piece in a set."),
-        _param("symmetric", "boolean", False, categories=SURFACE_CATEGORIES,
+        _param("symmetric", "boolean", False, categories=SYMMETRIC_CATEGORIES,
                description="Off unless turned on; mirroring makes prep paint the textures again (G05)"),
         _param("pivot", "select", "base", options=["base", "center"], categories=PIVOT_CATEGORIES),
         _param("smooth_angle", "number", 60.0, min=0.0, max=180.0),
