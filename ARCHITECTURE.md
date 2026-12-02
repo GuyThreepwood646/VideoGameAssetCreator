@@ -26,6 +26,7 @@ Settings: `backend/config.yaml` (defaults, true on any machine) with the `backen
 - A run's parent is the kept version of the previous step (`pipeline.run_stage`; the material category skips step 2). A **redo** is a sibling with the same parent. **Refine** (a change in words) and **adjust** (settings) make a child version of the same step from `redo.carried(.., "tune")`: the parent's chosen settings and request records without the earlier change's words (a concept's `prompt_override` is dropped, so the description is read again), plus, in the step, the parent's seeds. **Try again** starts from `"again"` (chosen settings only; default-on LoRAs follow the System page). Touch up and variants copy both halves. Every other setting is worked out again from the asset as it is now; `redo.py` also holds the rules that tell the two apart in old versions, which are never rewritten. Nothing is overwritten. Steps find inputs by walking up the parents, then the kept version of a step the parents lack (`StageContext.lineage_file`, the rule in section 7).
 - Files: `library/projects/<project>/assets/<asset>/<stage>/<version>/`, served by `GET /api/library/{path}`. Exports are also copied to `exports/<project>/<asset>/` beside `library/`, which also holds `vgac.sqlite`, `prefs.json`, `engines.json` and the registries of the person's own parts.
 - Schema changes: add a nullable column to `_ADDED_COLUMNS` in `db.py`; there is no other migration.
+- `db.py` creates missing tables (`create_all`), adds missing columns (`_ensure_columns`), then creates the indexes the models declare where missing (`_ensure_indexes`), skipped quietly while the database is locked.
 
 ## 3. The six steps
 
@@ -185,6 +186,7 @@ Feature photos (New asset form, `components/FeaturePhotos.tsx`) go to `compose.p
 Licences: the app is GPL-3.0-or-later; the files copied into a person's Unity project (`unity-sandbox/Assets/Editor`, `VgacScripts`, `VgacShaders`) are MIT. Model licences: `data/models.yaml`.
 
 ## 7. Conventions
+- Heavy file work in a step (export packing, the rig clip strip, paint saves, own-hair clean-up) runs in a thread (`asyncio.to_thread`), never on the event loop.
 
 - Every card step writes `metrics.cards` [{instance, gpu}] (`StageContext.note_card`, `record_cards`); the details show the card it was built on.
 - Anything the person reads is plain language, no stage ids or model file names as labels, no emoji. Wording lives in `guidance.py` (`tests/test_ui_plain_names.py` and `tests/test_option_help.py` enforce it).
