@@ -683,7 +683,7 @@ def start_early_glow(sc: StageContext, painted: bool) -> "asyncio.Future[Any] | 
     if picture is None or not item_suggest.installed(sc.settings):
         return None
     pics = srcproject.glow_pictures(sc, Path(picture), painted)
-    return asyncio.ensure_future(asyncio.to_thread(glow.finder_on_pictures, sc.settings, pics, sc.dir / "glow_pictures"))
+    return asyncio.ensure_future(asyncio.to_thread(glow.finder_on_pictures, sc.settings, pics, sc.dir / "glow_pictures", sc.ctx))
 
 
 async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept: dict[str, Any],
@@ -720,6 +720,8 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
     if early is not None:
         try:
             found = await early
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001  (the finder then looks at the fitted views, as for buildings)
             found = (None, {"finder": f"failed: {str(e)[:160]}"})
 
@@ -730,11 +732,12 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
             gains, lights, how = gl
         else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only
             gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
-                                                  **({} if seen is None else {"lights": False}))
+                                                  ctx=sc.ctx, **({} if seen is None else {"lights": False}))
         more: dict[str, Any] = {}
         if seen is not None and asked is not None:
             gains, more["lit"], asked["night"] = glow.seen_lit(kept, seen, gains, sc.dir / "glow")
             lights = None
+        sc.ctx.check_cancelled()   # nothing is written after a Stop
         path, rec = glow.write_emission(glb, kept, size, sc.dir / "emission.png", gains, lights,
                                         base=imaging.read_map(current["base_color"], size), **more)
         return path, {**rec, **how}
@@ -743,11 +746,15 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
     if seen is not None:
         try:
             path, rec = await asyncio.to_thread(work, seen)
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001  (made again without the editor's answer)
             seen, asked = None, {**(asked or {}), "used": False, "why": "other", "reason": f"could not be used: {str(e)[:140]}"}
     if seen is None:
         try:
             path, rec = await asyncio.to_thread(work, None)
+        except JobCancelled:
+            raise
         except Exception as e:  # noqa: BLE001
             path, rec = None, {"made": False, "reason": f"failed: {str(e)[:160]}"}
     stale = sc.dir / "emission.png"
@@ -876,10 +883,13 @@ async def colour_faces(sc: StageContext, glb: Path, maps: dict[str, Path], rec: 
         if sc.category.get("keep_signs"):
             # scenery: the triangles under a lettered sign stay as painted (vgac/signkeep.py)
             from .. import signkeep
+            from ..jobs import JobCancelled
 
             try:
                 with steptime.part(sc, "sign_keep"):   # the item finder looking for lettered signs
-                    sign_tris, sign_rec = signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs")
+                    sign_tris, sign_rec = signkeep.sign_faces(sc.settings, glb, base, sc.dir / "signs", ctx=sc.ctx)
+            except JobCancelled:
+                raise
             except Exception as e:  # noqa: BLE001  (never fails the step: the clean-up then runs as it always did)
                 sign_tris, sign_rec = None, {"kept": 0, "reason": f"failed: {str(e)[:160]}"}
             if sign_tris is not None:

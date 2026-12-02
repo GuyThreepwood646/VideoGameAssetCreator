@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import time
 import traceback
@@ -609,6 +610,20 @@ class Lease:
             self._give_back(self)
 
 
+def kill_process(proc: subprocess.Popen) -> None:
+    """End the process and the processes it started (a finder or the CoACD child may start its own)."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:  # noqa: BLE001
+            log.debug("could not end the process tree: %s", e)
+    try:
+        proc.kill()
+    except Exception as e:  # noqa: BLE001
+        log.debug("could not kill child process: %s", e)
+
+
 @dataclass
 class JobContext:
     job_id: str
@@ -641,6 +656,8 @@ class JobContext:
 
     def register_process(self, proc: subprocess.Popen) -> None:
         self.processes.append(proc)
+        if self.cancelled or self.rerouted:   # the Stop came before the process was registered: nothing else will kill it
+            kill_process(proc)
 
     def check_cancelled(self) -> None:
         if self.cancelled or self.rerouted:
@@ -893,11 +910,8 @@ class InstanceWorker:
         ctx = self.current_ctx
         if ctx is not None:
             mark(ctx)
-            for p in ctx.processes:
-                try:
-                    p.kill()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("job %s: could not kill child process: %s", job_id[:8], e)
+            for p in list(ctx.processes):
+                kill_process(p)
         task = self._job_task
         # Only this job's own prompts are withdrawn (interrupt only when one of them runs). A card-wide interrupt here
         # would also cut short another client's prompt on the same card.

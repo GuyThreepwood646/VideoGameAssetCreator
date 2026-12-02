@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from . import face, imaging, srcproject
+from . import face, imaging, srcproject, tools
 from .srcproject import Atlas
 
 # A sign is a lit panel (bright and saturated, a neon hue) that carries letters. Warm surfaces (cardboard boxes, roof edges,
@@ -114,7 +114,7 @@ def mask_picture(img: np.ndarray, alpha: np.ndarray | None = None) -> tuple[np.n
 
 
 def finder_gains(settings: Any, kept: dict[str, Any], work: Path,
-                 windows: bool = True, lights: bool = True) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None, dict[str, Any]]:
+                 windows: bool = True, lights: bool = True, ctx: Any = None) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None, dict[str, Any]]:
     """With the item finder installed (item_suggest.installed: Grounding DINO tiny and SAM 2.1 small, both Apache-2.0, in their own
     Python), the parts the pictures show lit are named by text prompts (neon signs, neon figures, lit windows when `windows`,
     lamps, flames, screens, energy and magic) and only those glow (finder_worker.py, glow mode): one gain picture per fitted
@@ -126,7 +126,7 @@ def finder_gains(settings: Any, kept: dict[str, Any], work: Path,
         return None, None, {"method": "colour rule", "finder": "not installed"}
     shapes = [np.asarray(im).shape[:2] for im in kept["images"]]
     t0 = time.time()
-    err = _run_finder(settings, kept["images"], Path(work), windows, lights)
+    err = _run_finder(settings, kept["images"], Path(work), windows, lights, ctx)
     if err:
         return None, None, {"method": "colour rule", "finder": err}
     gains = [_load_gain(Path(work) / f"view_{i}_gain.npy", h, w) for i, (h, w) in enumerate(shapes)]
@@ -135,7 +135,7 @@ def finder_gains(settings: Any, kept: dict[str, Any], work: Path,
                            "detected": json.loads((Path(work) / "glow_report.json").read_text())}
 
 
-def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bool, lights: bool = True) -> str | None:
+def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bool, lights: bool = True, ctx: Any = None) -> str | None:
     """finder_worker.py glow on the pictures (floats 0..1), saved into work as view_<i>.png. -> None, or why it failed."""
     import subprocess
 
@@ -151,10 +151,9 @@ def _run_finder(settings: Any, images: list[np.ndarray], work: Path, windows: bo
         pic.thumbnail((FINDER_SIDE, FINDER_SIDE), Image.LANCZOS)
         pic.save(work / f"view_{i}.png")
     env = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}   # two cores, not all
-    r = subprocess.run([str(item_suggest.finder_python(settings)), str(Path(__file__).with_name("finder_worker.py")), "glow", str(work),
-                        str(len(images)), str(item_suggest.finder_models(settings))] + ([] if windows else ["nowindows"])
-                       + ([] if lights else ["nolights"]),
-                       capture_output=True, text=True, timeout=1800, env=env)
+    r = tools.run_captured([str(item_suggest.finder_python(settings)), str(Path(__file__).with_name("finder_worker.py")), "glow", str(work),
+                            str(len(images)), str(item_suggest.finder_models(settings))] + ([] if windows else ["nowindows"])
+                           + ([] if lights else ["nolights"]), env=env, timeout=1800, ctx=ctx)
     if r.returncode != 0 or "FINDER_OK" not in r.stdout:
         return "failed: " + (r.stderr or r.stdout)[-160:].strip()
     return None
@@ -169,13 +168,13 @@ def _load_gain(path: Path, h: int, w: int) -> np.ndarray:
     return g
 
 
-def finder_on_pictures(settings: Any, pictures: dict[str, Path], work: Path) -> tuple[dict[str, tuple[Any, Any]] | None, dict[str, Any]]:
+def finder_on_pictures(settings: Any, pictures: dict[str, Path], work: Path, ctx: Any = None) -> tuple[dict[str, tuple[Any, Any]] | None, dict[str, Any]]:
     """The finder on the pictures the views will be fitted from ({view name: file}), each prepared as the fit prepares it
     (srcproject.prepare_picture: padded to a square), in one run, for a vehicle or an object: no lit windows or neon figures.
     Runs while the views are fitted. -> ({view name: (gain, lights)} on the prepared squares, record), or (None, record)."""
     names = list(pictures)
     t0 = time.time()
-    err = _run_finder(settings, [srcproject.prepare_picture(pictures[n])[0] for n in names], Path(work), windows=False)
+    err = _run_finder(settings, [srcproject.prepare_picture(pictures[n])[0] for n in names], Path(work), windows=False, ctx=ctx)
     if err:
         return None, {"method": "colour rule", "finder": err}
     w = Path(work)

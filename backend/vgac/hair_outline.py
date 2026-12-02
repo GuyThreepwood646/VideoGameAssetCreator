@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import item_suggest
+from . import item_suggest, tools
 
 PHRASE = "hair"
 SIDE = 1024  # the longest side the finder sees
@@ -23,7 +23,7 @@ BACKGROUND = 128  # cut-outs are shown to the finder on mid grey
 MIN_SHARE = 0.002  # an outline smaller than this share of the picture is a speck, not hair
 
 
-def find(settings: Any, pictures: dict[str, Path], work: Path) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+def find(settings: Any, pictures: dict[str, Path], work: Path, ctx: Any = None) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     if not item_suggest.installed(settings):
         return {}, {"finder": "not installed"}
     work = Path(work)
@@ -41,9 +41,8 @@ def find(settings: Any, pictures: dict[str, Path], work: Path) -> tuple[dict[str
     env = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}  # two cores, not all
     t0 = time.time()
     try:
-        r = subprocess.run([str(item_suggest.finder_python(settings)), str(item_suggest.WORKER), "hair", str(work), PHRASE,
-                            str(item_suggest.finder_models(settings)), ",".join(sizes)],
-                           capture_output=True, text=True, timeout=1800, env=env)
+        r = tools.run_captured([str(item_suggest.finder_python(settings)), str(item_suggest.WORKER), "hair", str(work), PHRASE,
+                                str(item_suggest.finder_models(settings)), ",".join(sizes)], env=env, timeout=1800, ctx=ctx)
     except (OSError, subprocess.SubprocessError) as e:
         return {}, {"finder": "failed: " + str(e)[:160]}
     if r.returncode != 0 or "FINDER_OK" not in r.stdout:
