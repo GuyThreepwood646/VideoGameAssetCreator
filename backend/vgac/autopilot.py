@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import change_words, check_tiers, meshgeom, pipeline, redo
+from . import change_words, check_tiers, meshgeom, pipeline, quality, redo
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -56,7 +56,7 @@ def _set(aid: str, **fields: Any) -> dict[str, Any]:
 
 
 def _failed_checks(v: Version) -> list[dict[str, Any]]:
-    return [c for c in (v.metrics.get("checks") or []) if not c.get("passed")]
+    return [c for c in (v.metrics.get("checks") or []) if not c.get("passed") and c.get("name") not in quality.NOTE_CHECKS]
 
 
 def _passes(v: Version, stop_on: str) -> tuple[bool, str | None]:

@@ -797,3 +797,17 @@ def test_the_note_check_counts_against_nothing(monkeypatch):
     assert s["gate_ok"] is False and s["checks_failed"] == ["some_check"] and s["checks_passed"] == 0
     monkeypatch.setattr(quality, "NOTE_CHECKS", ())
     assert quality.summarise([note, other])["gate_ok"] is False                 # the planted fault: the list left empty
+
+
+def test_autopilot_does_not_stop_for_the_note_check(monkeypatch):
+    from vgac import autopilot
+
+    v = SimpleNamespace(metrics={"checks": [quality.check("views_even", False, "match", None, vars={"why": "x"}),
+                                            quality.check("some_check", False, 1, 2)]})
+    assert [c["name"] for c in autopilot._failed_checks(v)] == ["some_check"]
+    only = SimpleNamespace(metrics={"checks": [quality.check("views_even", False, "match", None, vars={"why": "x"})]})
+    assert autopilot._failed_checks(only) == []
+    for stop_on in ("never", "block", "warn"):
+        assert autopilot._passes(only, stop_on) == (True, None)
+    monkeypatch.setattr(quality, "NOTE_CHECKS", ())                              # the planted fault: the list left empty
+    assert autopilot._passes(only, "warn")[0] is False
