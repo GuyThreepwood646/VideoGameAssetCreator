@@ -688,9 +688,32 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
                     early: "asyncio.Future[Any] | None" = None) -> None:
     """The glow map (vgac/glow.py) from the views the picture paint (or the glow fit) fitted, registered as `emission` and noted in
     the metrics. With `early` (start_early_glow) the finder's result on the picture is carried into the views fitted from it;
-    else the finder looks at every fitted view now. Never fails the step."""
-    from .. import glow
+    else the finder looks at every fitted view now. For a building the picture editor is first asked which parts of the picture
+    are lit (vgac/glow_edit.py); without its answer the map is made as if it did not exist, and the record says why. A Stop
+    while it draws stops the step; nothing else fails it."""
+    from .. import glow, glow_edit
+    from ..jobs import JobCancelled
 
+    t0 = time.monotonic()
+    building = sc.asset.category == "environment"
+    seen: dict[str, Any] | None = None
+    asked: dict[str, Any] | None = None
+    if building:   # an object's glow stays the finder's
+        try:
+            picture = sc.lineage_file("input", ("mesh",)) or sc.lineage_file("cutout", ("concept",))
+            if picture is None:
+                raise RuntimeError("no picture")
+            role, cut = srcproject.glow_picture(sc, Path(picture))
+            full = cut.with_name("image.png")
+            seen = await glow_edit.ask(sc, full if full.is_file() else cut, cut, glb, current["base_color"], sc.dir / "glow_edit")
+            seen["role"] = role
+            asked = {"used": True, **seen["record"]}
+        except (JobCancelled, asyncio.CancelledError):
+            if early is not None:
+                early.cancel()
+            raise
+        except Exception as e:  # noqa: BLE001  (no card, no editor, a busy or failing one: the map is made without it)
+            asked = {"used": False, "why": glow_edit.why_not(e), "reason": str(e)[:160] or type(e).__name__}
     found = None
     if early is not None:
         try:
@@ -698,27 +721,43 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
         except Exception as e:  # noqa: BLE001  (the finder then looks at the fitted views, as for buildings)
             found = (None, {"finder": f"failed: {str(e)[:160]}"})
 
-    def work() -> tuple[Path | None, dict[str, Any]]:
+    def work(seen: dict[str, Any] | None) -> tuple[Path | None, dict[str, Any]]:
         size = int(imaging.read_map(current["base_color"]).shape[0])
         gl = glow.early_gains(kept, found[0], found[1]) if found is not None and found[0] is not None else None
         if gl is not None:
             gains, lights, how = gl
         else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only
-            gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=sc.asset.category == "environment")
+            gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
+                                                  **({} if seen is None else {"lights": False}))
+        more: dict[str, Any] = {}
+        if seen is not None and asked is not None:
+            gains, more["lit"], asked["night"] = glow.seen_lit(kept, seen, gains, sc.dir / "glow")
+            lights = None
         path, rec = glow.write_emission(glb, kept, size, sc.dir / "emission.png", gains, lights,
-                                        base=imaging.read_map(current["base_color"], size))
+                                        base=imaging.read_map(current["base_color"], size), **more)
         return path, {**rec, **how}
 
-    try:
-        path, rec = await asyncio.to_thread(work)
-    except Exception as e:  # noqa: BLE001
-        path, rec = None, {"made": False, "reason": f"failed: {str(e)[:160]}"}
+    path, rec = None, {}
+    if seen is not None:
+        try:
+            path, rec = await asyncio.to_thread(work, seen)
+        except Exception as e:  # noqa: BLE001  (made again without the editor's answer)
+            seen, asked = None, {**(asked or {}), "used": False, "why": "other", "reason": f"could not be used: {str(e)[:140]}"}
+    if seen is None:
+        try:
+            path, rec = await asyncio.to_thread(work, None)
+        except Exception as e:  # noqa: BLE001
+            path, rec = None, {"made": False, "reason": f"failed: {str(e)[:160]}"}
     stale = sc.dir / "emission.png"
     if path is None and stale.is_file():
         stale.unlink()
     if path is not None:
         sc.register("emission", Path(path))
-    sc.set_metrics(emission_map=rec)
+    if asked is None:
+        sc.set_metrics(emission_map=rec)
+        return
+    asked["glow_seconds"] = round(time.monotonic() - t0, 1)   # the whole map, the drawings and the wait for a card included
+    sc.set_metrics(emission_map={**rec, "light_test": asked})
 
 
 async def ship_late(sc: StageContext, glb: Path, maps: dict[str, Path], look: dict[str, Any], tex: int) -> dict[str, Path]:

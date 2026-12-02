@@ -10,7 +10,8 @@ glow  Neon signs, neon figures and lit windows (both buildings only) and the lig
       signs and windows glow at PANEL_GAIN, rising to 1 for their brightest pixels (the letters). A window glows as a whole
       when enough of its mask is lit (lit_pixels, WINDOW_LIT_SHARE), else not at all, so dark glass stays dark. Where the
       finder named at least CATCH_MIN_REF lit windows in a view, warm, bright, window-shaped regions it missed glow too
-      (missed_windows). Nothing else glows (boxes, awnings and plain bright paint are never named). Writes glow_report.json.
+      (missed_windows). Nothing else glows (boxes, awnings and plain bright paint are never named). Writes glow_report.json,
+      and each finding's kind and own gain as `<dir>/view_<i>_parts.npz`. With nolights the lights are not looked for.
 sign  Lettered signs (shop sign, signboard) in each picture `<dir>/view_<i>.png`: their boards as `<dir>/view_<i>_sign.npy`
       (bool, H x W) and `<dir>/sign_report.json`. From the picture `<panels_from>` on, the flat panels are named one by one
       (signs, neon figures, shelves, machines): masks in `<dir>/view_<i>_panels.npy` (bool, N x H x W), kinds and boxes in
@@ -20,7 +21,7 @@ hair  A phrase (the hair, or the worn item's label) in each picture `<views_dir>
       hair_outline.py), which holds the id maps.
 
 Run:
-  <finder python> finder_worker.py glow <dir> <count> <models_dir> [nowindows]
+  <finder python> finder_worker.py glow <dir> <count> <models_dir> [nowindows] [nolights]
   <finder python> finder_worker.py sign <dir> <count> <models_dir> [<panels_from>]
   <finder python> finder_worker.py hair <views_dir> "<phrase>" <models_dir> [name,name,...]
 The optional names list replaces the default worn-item views (VIEWS). Prints FINDER_OK on success; a failure exits
@@ -272,7 +273,7 @@ def light_gain(v, box, mask):
     return g.astype(np.float32), {**rec, "glows": True}
 
 
-def run_glow(work: str, count: int, models_dir: str, windows: bool = True) -> None:
+def run_glow(work: str, count: int, models_dir: str, windows: bool = True, lights: bool = True) -> None:
     import numpy as np
     from PIL import Image
 
@@ -291,7 +292,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True) -> No
                     dets.append((kind, sc, b))
         rgb = np.asarray(img, dtype=np.float32) / 255.0
         v = rgb.max(-1)
-        for group in LIGHT_GROUPS:
+        for group in LIGHT_GROUPS if lights else ():
             for sc, b in detect(models, img, " . ".join(group)):
                 x0, y0, x1, y1 = (int(round(c)) for c in b)
                 if (sc >= GLOW_MIN_SCORE["light"] and (b[2] - b[0]) * (b[3] - b[1]) < LIGHT_MAX_BOX * W * H
@@ -305,6 +306,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True) -> No
         gain = np.zeros((H, W), np.float32)
         light = np.zeros((H, W), np.float32)
         shares = []
+        parts = []   # each finding's kind and own gain, the caught windows last
         named = np.zeros((H, W), bool)
         lit_windows = []
         for kind, sc, b in kept:
@@ -322,6 +324,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True) -> No
                     share = window_lit_share(rgb, hsv, b, m)
                     if share < WINDOW_LIT_SHARE:
                         g = g * 0
+            parts.append((kind, g.astype(np.float32)))
             gain = np.maximum(gain, g.astype(np.float32))
             if kind != "light":   # a light is not a window: the missed-window pass learns from windows only
                 named |= m
@@ -332,9 +335,13 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True) -> No
         caught = missed_windows(rgb, hsv, named, lit_windows)
         for box, m, share in caught:   # a caught window glows like a named one: panel gain, its brightest pixels up to 1
             base = float(np.median(v[m]))
-            gain = np.maximum(gain, (m * (PANEL_GAIN + (1 - PANEL_GAIN) * np.clip((v - base - 0.03) / 0.12, 0, 1))).astype(np.float32))
+            g = (m * (PANEL_GAIN + (1 - PANEL_GAIN) * np.clip((v - base - 0.03) / 0.12, 0, 1))).astype(np.float32)
+            parts.append(("window", g))
+            gain = np.maximum(gain, g)
         np.save(os.path.join(work, f"view_{i}_gain.npy"), gain)
         np.save(os.path.join(work, f"view_{i}_light.npy"), light)
+        np.savez_compressed(os.path.join(work, f"view_{i}_parts.npz"), kinds=np.array([k for k, _ in parts], dtype="U8"),
+                            gains=np.array([g for _, g in parts], np.float32).reshape(len(parts), H, W))
         report[i] = ([{"kind": k, "score": round(s, 3), "box": [round(x) for x in b],
                        **(sh if isinstance(sh, dict) else {"lit_share": sh} if sh is not None else {})}
                       for (k, s, b), sh in zip(kept, shares)]
@@ -416,7 +423,7 @@ def run_hair(views_dir: str, phrase: str, models_dir: str, views: list[str]) -> 
 def main() -> int:
     mode, args = sys.argv[1], sys.argv[2:]
     if mode == "glow":
-        run_glow(args[0], int(args[1]), args[2], windows=not (len(args) > 3 and args[3] == "nowindows"))
+        run_glow(args[0], int(args[1]), args[2], windows="nowindows" not in args[3:], lights="nolights" not in args[3:])
     elif mode == "sign":
         run_sign(args[0], int(args[1]), args[2], int(args[3]) if len(args) > 3 else int(args[1]))
     elif mode == "hair":

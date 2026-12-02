@@ -56,6 +56,7 @@ import { MeshView } from './views/MeshView'
 import { RigView } from './views/RigView'
 import { ShapeTab } from './views/ShapeTab'
 import { TurnaroundView } from './views/TurnaroundView'
+import { lightTestNote } from '../lightTest'
 
 type Props = {
   asset: Asset
@@ -770,6 +771,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 </div>
                 <MetricChips metrics={active.metrics} max={24} />
                 <BuiltOnLine metrics={active.metrics} />
+                {stage === 'prep' && lightTestNote(active.metrics) && <div className="muted small">{lightTestNote(active.metrics)}</div>}
                 {/* Your own LoRAs this version used, per use (face close-up included), and any it could not use. */}
                 {[...editLoraApplied(active), ...editLoraNotes(active)].map((line) => (
                   <div key={line} className="muted small edit-lora-line">
