@@ -1151,33 +1151,72 @@ def surface_reach(category: str | None) -> tuple[float, float]:
     return SURFACE_REACH_RIGID if category == "prop_rigid" else SURFACE_REACH
 
 
-def surface_correction(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
-                       r: int = 2) -> tuple[np.ndarray, np.ndarray]:
-    """A smooth, surface-following version of delta (the colour offset of the painted texels), carried to every texel and
-    fading out with distance from painted surface. Returns (correction (N,3), reach (N) 0..1)."""
-    pos = atlas.pos
-    lo = pos.min(0) - 3 * cell
-    f = (pos - lo) / cell
-    idx = np.floor(f).astype(int)
-    dims = tuple(int(d) for d in idx.max(0) + 4)
-    size = int(np.prod(dims))
-    flat = np.ravel_multi_index(tuple(idx.T), dims)
-    sd = np.stack([np.bincount(flat, weights=delta[:, c] * alpha, minlength=size).reshape(dims) for c in range(3)], -1)
-    sa = np.bincount(flat, weights=alpha, minlength=size).reshape(dims)
-    sn = np.bincount(flat, minlength=size).astype(np.float64).reshape(dims)
+class _Cells:
+    """The grid cells of `cell` metres every texel of the atlas lies in, the gutter's too."""
+
+    def __init__(self, atlas: Atlas, cell: float):
+        self.pos, self.cell = atlas.pos, cell
+        self.lo = self.pos.min(0) - 3 * cell
+        idx = np.floor((self.pos - self.lo) / cell).astype(int)
+        self.dims = tuple(int(d) for d in idx.max(0) + 4)
+        self.size = int(np.prod(self.dims))
+        self.flat = np.ravel_multi_index(tuple(idx.T), self.dims)
+        self.near: dict[tuple[int, int], np.ndarray] = {}
+
+    def total(self, wt: np.ndarray | None = None) -> np.ndarray:
+        """The sum of wt over the texels of each cell, or their number."""
+        return np.bincount(self.flat, weights=wt, minlength=self.size).reshape(self.dims)
+
+    def texels_near(self, passes: int, r: int) -> np.ndarray:
+        """The number of texels in each cell, smoothed."""
+        if (passes, r) not in self.near:
+            n = self.total().astype(np.float64)
+            for _ in range(passes):
+                n = face._box3(n, r)
+            self.near[passes, r] = n
+        return self.near[passes, r]
+
+    def read(self, grid: np.ndarray, at: Any) -> np.ndarray:
+        """Every channel of grid at the texels `at`."""
+        return _trilinear_all(grid, (self.pos[at] - self.lo) / self.cell - 0.5)
+
+
+def _surface_grid(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
+                  r: int = 2) -> tuple[_Cells, np.ndarray]:
+    """The smooth grid surface_correction reads. While compose runs, the cells of each size are made once (atlas.cells)."""
+    made = getattr(atlas, "cells", None)
+    cells = made[cell] if made is not None and cell in made else _Cells(atlas, cell)
+    if made is not None:
+        made[cell] = cells
+    near = cells.texels_near(passes, r)  # before the sums are made: smoothing it needs room of its own
+    sd = np.stack([cells.total(delta[:, c] * alpha) for c in range(3)], -1)
+    sa = cells.total(alpha)
     for _ in range(passes):
         sd = np.stack([face._box3(sd[..., c], r) for c in range(3)], -1)
-        sa, sn = face._box3(sa, r), face._box3(sn, r)
+        sa = face._box3(sa, r)
     g = sd / np.maximum(sa, 1e-9)[..., None]
-    frac = sa / np.maximum(sn, 1e-9)
-    fc = f - 0.5
-    both = _trilinear_all(np.concatenate([g, frac[..., None]], -1), fc)
+    frac = sa / np.maximum(near, 1e-9)
+    return cells, np.concatenate([g, frac[..., None]], -1)
+
+
+def _surface_read(atlas: Atlas, made: tuple[_Cells, np.ndarray], at: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The correction and the reach at the texels `at`, from what _surface_grid made."""
+    cells, grid = made
+    both = cells.read(grid, at)
     lo, hi = getattr(atlas, "surface_reach", SURFACE_REACH)
     return both[:, :3], np.clip(face.smoothstep(lo, hi, both[:, 3]), 0, 1)
 
 
-def skin_tone(atlas: Atlas, kept: np.ndarray, paint: np.ndarray, alpha: np.ndarray, zt: dict[str, np.ndarray]) -> np.ndarray:
-    """A plain skin colour for every texel, from the painted skin of the face beside it: the painted texels of the face
+def surface_correction(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
+                       r: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """A smooth, surface-following version of delta (the colour offset of the painted texels), carried to every texel and
+    fading out with distance from painted surface. Returns (correction (N,3), reach (N) 0..1)."""
+    return _surface_read(atlas, _surface_grid(atlas, delta, alpha, cell, passes, r), slice(None))
+
+
+def skin_tone(atlas: Atlas, kept: np.ndarray, paint: np.ndarray, alpha: np.ndarray, zt: dict[str, np.ndarray],
+              at: Any = slice(None)) -> np.ndarray:
+    """A plain skin colour for every texel (or for the texels `at`), from the painted skin of the face beside it: the painted texels of the face
     region whose colour is within SKIN_TOL of the painted face's middle colour (eyes, brows, lips and hair are not),
     spread along the surface (surface_correction), and their middle colour where none is near. When too little of the
     face was painted, the model's own face colour gives it the same way."""
@@ -1186,7 +1225,7 @@ def skin_tone(atlas: Atlas, kept: np.ndarray, paint: np.ndarray, alpha: np.ndarr
     painted = base_ok & (alpha > 0.5)
     col, cand = (paint, painted) if painted.sum() >= 50 else (kept, base_ok)
     if cand.sum() < 10:
-        return kept
+        return kept[at]
     lab = face.to_lab(col[cand][None])[0]
     mid = np.median(lab, axis=0)
     near = np.linalg.norm((lab - mid) * np.array([0.5, 1.0, 1.0]), axis=1) < SKIN_TOL
@@ -1194,52 +1233,63 @@ def skin_tone(atlas: Atlas, kept: np.ndarray, paint: np.ndarray, alpha: np.ndarr
     ref = np.median(col[ci], axis=0)
     wsel = np.zeros(alpha.shape)
     wsel[ci] = 1.0
-    field, reach = surface_correction(atlas, np.where(wsel[:, None] > 0, col, 0.0), wsel)
+    field, reach = _surface_read(atlas, _surface_grid(atlas, np.where(wsel[:, None] > 0, col, 0.0), wsel), at)
     return np.clip(field * reach[:, None] + ref[None] * (1 - reach[:, None]), 0, 1)
 
 
 FILL_CELLS = (0.032, 0.016, 0.008, 0.004)  # metres: the scales shaded_fill carries painted colour in at, coarse to fine
 
 
+def _smooth_sums(cells: _Cells, vals: np.ndarray | None, wt: np.ndarray, passes: int) -> np.ndarray:
+    """The weighted sums of vals (N,3), when given, and the weights (the last channel) in each cell, smoothed."""
+    grids = [] if vals is None else [cells.total(vals[:, c] * wt) for c in range(3)]
+    grids.append(cells.total(wt))
+    for _ in range(passes):
+        grids = [face._box3(x, 1) for x in grids]
+    return np.stack(grids, -1)
+
+
+def _mean_at(cells: _Cells, sums: np.ndarray, at: Any) -> tuple[np.ndarray, np.ndarray]:
+    """The weighted mean and the weight round each of the texels `at`, from what _smooth_sums made."""
+    tri = cells.read(sums, at)
+    w = tri[:, 3]
+    return tri[:, :3] / np.maximum(w, 1e-12)[:, None], w
+
+
 def _smooth_mean(atlas: Atlas, vals: np.ndarray, wt: np.ndarray, cell: float, passes: int) -> tuple[np.ndarray, np.ndarray]:
     """The weighted mean of vals (N,3) round each texel over a few cells of `cell` metres along the surface, as a
     normalised average: sums and weights are smoothed and interpolated apart and divided last, so empty cells do not
     pull the mean toward black. Returns (mean (N,3), weight round the texel (N), 0 where nothing is painted near)."""
-    pos = atlas.pos
-    lo = pos.min(0) - 3 * cell
-    f = (pos - lo) / cell
-    idx = np.floor(f).astype(int)
-    dims = tuple(int(d) for d in idx.max(0) + 4)
-    flat = np.ravel_multi_index(tuple(idx.T), dims)
-    size = int(np.prod(dims))
-    sv = [np.bincount(flat, weights=vals[:, c] * wt, minlength=size).reshape(dims) for c in range(3)]
-    sw = np.bincount(flat, weights=wt, minlength=size).reshape(dims)
-    for _ in range(passes):
-        sv = [face._box3(x, 1) for x in sv]
-        sw = face._box3(sw, 1)
-    fc = f - 0.5
-    tri = _trilinear_all(np.stack([*sv, sw], -1), fc)
-    w = tri[:, 3]
-    mean = tri[:, :3] / np.maximum(w, 1e-12)[:, None]
-    return mean, w
+    cells = _Cells(atlas, cell)
+    return _mean_at(cells, _smooth_sums(cells, vals, wt, passes), slice(None))
 
 
 FILL_CELLS = (0.032, 0.016, 0.008, 0.004)  # metres: the scales shaded_fill carries painted colour in at, coarse to fine
 
 
-def shaded_fill(atlas: Atlas, colour: np.ndarray, painted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def shaded_fill(atlas: Atlas, colour: np.ndarray, painted: np.ndarray,
+                at: Any = slice(None)) -> tuple[np.ndarray, np.ndarray]:
     """The painted colour carried into the texels around it, coarse to fine: at each of FILL_CELLS the mean painted
     colour a few cells round each texel (_smooth_mean), each finer scale taking over as far as it has enough painted
     texels near. Next to painted surface the fill has that surface's own shading and tone a few millimetres in;
     further in, the larger scales blend the borders on either side (the jaw above, the neck below) into each other.
-    Returns (colour (N,3), reach (N) 0..1: how much painted surface the coarsest scale found near)."""
+    Returns (colour (N,3), reach (N) 0..1: how much painted surface the coarsest scale found near), of the texels `at`
+    alone when they are given."""
     wt = painted.astype(np.float64)
     vals = np.where(painted[:, None], colour, 0.0)
-    out, w0 = _smooth_mean(atlas, vals, wt, FILL_CELLS[0], 3)
-    reach = np.clip(w0 / max(float(np.percentile(w0[painted], 50)) if painted.any() else 1.0, 1e-9) * 4.0, 0.0, 1.0)
+    inside = np.flatnonzero(painted)
+
+    def scale(cell: float, passes: int) -> tuple[np.ndarray, np.ndarray, float]:
+        """The mean and the weight at the texels asked for, and the middle weight of the painted ones."""
+        cells = _Cells(atlas, cell)
+        sums = _smooth_sums(cells, vals, wt, passes)
+        full = float(np.percentile(cells.read(sums[..., 3:], inside)[:, 0], 50)) if inside.size else 1.0
+        return *_mean_at(cells, sums, at), full
+
+    out, w0, full = scale(FILL_CELLS[0], 3)
+    reach = np.clip(w0 / max(full, 1e-9) * 4.0, 0.0, 1.0)
     for cell in FILL_CELLS[1:]:
-        m, w = _smooth_mean(atlas, vals, wt, cell, 1)
-        full = float(np.percentile(w[painted], 50)) if painted.any() else 1.0
+        m, w, full = scale(cell, 1)
         k = face.smoothstep(0.05, 0.5, w / max(full, 1e-9))[:, None]
         out = out * (1 - k) + m * k
     return np.clip(out, 0.0, 1.0), reach
@@ -1256,15 +1306,19 @@ def hole_fill(atlas: Atlas, paint: np.ndarray, alpha: np.ndarray) -> tuple[np.nd
     run the depth-edge gate left the edges of the model's raised strap unpainted on the back, and the strap's
     navy, pulled pale by the colour correction, drew the strap's outline over the skin. Large unpainted areas (a hand
     no view sees clear, the inside of a sleeve) keep the 3D step's colour as before. Returns (share filled (N), colour
-    (N,3)) or None."""
+    (N,3)) or None; a texel painted in full gets share 0 and no colour."""
     sel = (alpha > 0.5) & ~atlas.is_gut
     if sel.sum() < 100:
         return None
-    m, w = _smooth_mean(atlas, np.where(sel[:, None], paint, 0.0), sel.astype(np.float64), HOLE_CELL, 1)
-    _, wall = _smooth_mean(atlas, np.zeros_like(paint), (~atlas.is_gut).astype(np.float64), HOLE_CELL, 1)
+    at = np.flatnonzero(alpha != 1.0)
+    cells = _Cells(atlas, HOLE_CELL)
+    m, w = _mean_at(cells, _smooth_sums(cells, np.where(sel[:, None], paint, 0.0), sel.astype(np.float64), 1), at)
+    wall = cells.read(_smooth_sums(cells, None, (~atlas.is_gut).astype(np.float64), 1), at)[:, 0]
     frac = w / np.maximum(wall, 1e-9)
-    k = face.smoothstep(HOLE_SHARE[0], HOLE_SHARE[1], frac) * (1.0 - alpha) * (w > 1e-6)
-    return np.clip(k, 0.0, 1.0), np.clip(m, 0.0, 1.0)
+    k, col = np.zeros(len(alpha)), np.zeros((len(alpha), 3))
+    k[at] = np.clip(face.smoothstep(HOLE_SHARE[0], HOLE_SHARE[1], frac) * (1.0 - alpha[at]) * (w > 1e-6), 0.0, 1.0)
+    col[at] = np.clip(m, 0.0, 1.0)
+    return k, col
 
 
 def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray, zt: dict[str, np.ndarray] | None = None,
@@ -1285,8 +1339,12 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
     out = kept
     sel = alpha > 0.5
     if sel.sum() > 100:
-        corr, reach = surface_correction(atlas, np.where(sel[:, None], paint - kept, 0.0), np.where(sel, alpha, 0.0))
-        out = np.clip(kept + corr * reach[:, None], 0, 1)
+        grid = _surface_grid(atlas, np.where(sel[:, None], paint - kept, 0.0), np.where(sel, alpha, 0.0))
+        at = np.flatnonzero(alpha != 1.0)  # nothing under full paint is read
+        corr, reach = _surface_read(atlas, grid, at)
+        del grid  # the fills below make grids of their own
+        out = kept.astype(np.float64)
+        out[at] = np.clip(kept[at] + corr * reach[:, None], 0, 1)
         holes = hole_fill(atlas, paint, alpha)
         if holes is not None:
             hk, hc = holes
@@ -1296,7 +1354,11 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
     if zt is not None:
         fw = zt.get("fill", zt["face"]) * ~zt["keep"]
         if (fw * (1 - alpha) > 0.5).any():
-            out = out * (1 - fw[:, None]) + skin_tone(atlas, kept, paint, alpha, zt) * fw[:, None]
+            at = np.flatnonzero(fw != 0)
+            skin_at = skin_tone(atlas, kept, paint, alpha, zt, at)
+            skin_col = np.zeros(out.shape, skin_at.dtype)
+            skin_col[at] = skin_at
+            out = out * (1 - fw[:, None]) + skin_col * fw[:, None]
         else:
             fw = np.zeros_like(alpha)
         if out_info is not None:
@@ -1318,8 +1380,11 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
                 lab = face.to_lab(paint[None])[0]
                 skin_like = np.linalg.norm((lab - skin) * np.array([0.5, 1.0, 1.0]), axis=1) < SKIN_TOL
                 sel_p = sel_p & (hp | skin_like)
-            field, reach = shaded_fill(atlas, paint, sel_p)
-            took = under * (reach > 0.05)
+            at = np.flatnonzero(under != 0)
+            field, near = np.zeros(out.shape), np.zeros(len(alpha), dtype=bool)
+            field[at], reach = shaded_fill(atlas, paint, sel_p, at)
+            near[at] = reach > 0.05
+            took = under * near
             out = out * (1 - took[:, None]) + field * took[:, None]
             if out_info is not None:
                 out_info["under_fill"] = took * (1 - alpha)
@@ -1926,11 +1991,12 @@ def neck_tone_match(atlas: Atlas, parts: dict[str, Any], zone: dict[str, Any], p
     if both.sum() < 50:
         return paint
     wgt = np.where(both, np.minimum(dh, db) / np.maximum(dh + db, 1e-12), 0.0)
-    shift, reach = surface_correction(atlas, np.where(both[:, None], col_h - col_b, 0.0), wgt)
-    k = reach * band
-    touch = (k > 1e-6) & (db > 1e-9)
+    touch = np.flatnonzero((band > 0) & (db > 1e-9))
+    shift, reach = _surface_read(atlas, _surface_grid(atlas, np.where(both[:, None], col_h - col_b, 0.0), wgt), touch)
+    k = reach * band[touch]
+    touch, shift, k = touch[k > 1e-6], shift[k > 1e-6], k[k > 1e-6]
     out = paint.copy()
-    cb = np.clip(col_b[touch] + shift[touch] * k[touch, None], 0.0, 1.0)
+    cb = np.clip(col_b[touch] + shift * k[:, None], 0.0, 1.0)
     out[touch] = (nh[touch] + cb * db[touch, None]) / np.maximum(dh[touch] + db[touch], 1e-12)[:, None]
     return out
 
@@ -2063,12 +2129,15 @@ def tone_adjust(atlas: Atlas, views: list[View], projs: list[dict[str, np.ndarra
         tex = sel[at]
         delta[tex] = ref_ok - col[at]
         alpha[tex] = np.clip(w[at] / 0.3, 0.0, 1.0)
-        corr, reach = surface_correction(atlas, delta, alpha, JOIN_CELL)
-        far = np.abs(delta[tex] - corr[tex]).max(1) > JOIN_RES
+        grid = _surface_grid(atlas, delta, alpha, JOIN_CELL)
+        far = np.abs(delta[tex] - _surface_read(atlas, grid, tex)[0]).max(1) > JOIN_RES
         if far.any() and (~far).sum() >= TONE_MIN:
             alpha[tex[far]] = 0.0
-            corr, reach = surface_correction(atlas, delta, alpha, JOIN_CELL)
-        fld = np.clip(corr[sel], -JOIN_MAX, JOIN_MAX) * reach[sel][:, None]
+            del grid  # not held while the next one is made
+            grid = _surface_grid(atlas, delta, alpha, JOIN_CELL)
+        corr, reach = _surface_read(atlas, grid, sel)
+        del grid
+        fld = np.clip(corr, -JOIN_MAX, JOIN_MAX) * reach[:, None]
         col = np.clip(col + fld, 0.0, 1.0)
         r["field_median"] = round(float(np.median(np.abs(fld).max(1))), 4)
         r["field_texels"] = int((np.abs(fld).max(1) > 0.005).sum())
@@ -2141,26 +2210,30 @@ def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary
     """Project the fitted views onto this layout, blend them and finish the atlas, with the face region when there is
     one. Returns {projs, paint, alpha, dom, base_color, zone (zone_texels), fill}."""
     atlas.zone = zone_texels(atlas, zone)
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        projs = list(pool.map(lambda v: project_view(atlas, v), views))
-    parts: dict[str, Any] = {}
-    shifts, tone_rec = head_tone_offsets(atlas, views, projs, images)
-    heads_ = [v.name.startswith(HEAD_VIEW) for v in views]
-    layers: list[dict[str, np.ndarray]] | None = [] if JOIN_BLEND else None
-    paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, layers=layers)
-    join_rec = None
-    if layers is not None:  # the views' colours matched where they meet, then blended again with the same weights
-        cols, join_rec = tone_adjust(atlas, views, projs, layers)
-        parts = {}
-        paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, colours=cols)
-    handover = neck_handover(atlas, parts, zone) if zone and zone.get("found") else None
-    if "head" in parts and "body" in parts and zone and zone.get("neck") and zone.get("chin"):
-        paint_ = neck_tone_match(atlas, parts, zone, paint_)
-    extra: dict[str, Any] = {}
-    if atlas.zone is not None:  # which texels the head views painted (the chin fill's colour comes from them, see finish)
-        hv = np.array([v.name.startswith(HEAD_VIEW) for v in views] + [False])
-        atlas.zone["head_painted"] = hv[np.where(dom >= 0, dom, len(views))]
-    new = finish(atlas, tex, paint_, alpha_, atlas.zone, extra)
+    atlas.cells = {}  # what _surface_grid makes once, for as long as compose runs
+    try:
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            projs = list(pool.map(lambda v: project_view(atlas, v), views))
+        parts: dict[str, Any] = {}
+        shifts, tone_rec = head_tone_offsets(atlas, views, projs, images)
+        heads_ = [v.name.startswith(HEAD_VIEW) for v in views]
+        layers: list[dict[str, np.ndarray]] | None = [] if JOIN_BLEND else None
+        paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, layers=layers)
+        join_rec = None
+        if layers is not None:  # the views' colours matched where they meet, then blended again with the same weights
+            cols, join_rec = tone_adjust(atlas, views, projs, layers)
+            parts = {}
+            paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, colours=cols)
+        handover = neck_handover(atlas, parts, zone) if zone and zone.get("found") else None
+        if "head" in parts and "body" in parts and zone and zone.get("neck") and zone.get("chin"):
+            paint_ = neck_tone_match(atlas, parts, zone, paint_)
+        extra: dict[str, Any] = {}
+        if atlas.zone is not None:  # which texels the head views painted (the chin fill's colour comes from them, see finish)
+            hv = np.array([v.name.startswith(HEAD_VIEW) for v in views] + [False])
+            atlas.zone["head_painted"] = hv[np.where(dom >= 0, dom, len(views))]
+        new = finish(atlas, tex, paint_, alpha_, atlas.zone, extra)
+    finally:
+        del atlas.cells  # not held once compose ends, nor when it raises
     return {"projs": projs, "paint": paint_, "alpha": alpha_, "dom": dom, "base_color": new, "zone": atlas.zone,
             "fill": extra.get("fill"), "under_fill": extra.get("under_fill"), "hole_fill": extra.get("hole_fill"), "neck_handover": handover, "head_tone": tone_rec, "join_blend": join_rec}
 

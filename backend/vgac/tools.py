@@ -6,6 +6,7 @@ job context so a cancel can kill it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -21,6 +22,25 @@ log = logging.getLogger("vgac.tools")
 
 class ToolError(RuntimeError):
     pass
+
+
+async def in_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a blocking function in a worker thread, so that the app answers meanwhile. A Stop in that time ends the step
+    once the function is done, as it does when the function runs on the event loop: nothing is still being written into
+    the version's folder after the step has ended."""
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        # Every Stop waits for the function to end, so nothing is still written into the folder when the step ends.
+        while not work.done():
+            try:
+                await asyncio.wait([work])
+            except asyncio.CancelledError:
+                pass
+        if not work.cancelled():
+            work.exception()  # read, or asyncio would report it as never retrieved
+        raise
 
 
 def run_process(cmd: list[str], log_path: Path | None = None, timeout: float | None = None,

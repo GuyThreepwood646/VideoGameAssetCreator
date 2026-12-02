@@ -33,7 +33,7 @@ import numpy as np
 from PIL import Image
 
 from .. import face, hair, hair_outline, hairmat, imaging, quality, srcproject
-from ..tools import ToolError
+from ..tools import ToolError, in_thread
 from .base import StageContext
 
 CATEGORIES = ("humanoid",)  # creatures: see docs/HAIR-RESEARCH.md; off until fur is judged better than the plain coat
@@ -233,18 +233,21 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         hair_tris = found.get("tris") if (found.get("outline") or {}).get("used") else None
         return {"plan": None, "files": files, "hair_tris": hair_tris, "record": {"ran": False, "skipped": found.get("reason") or "error", "find": measures,
                                                          "find_seconds": round(time.time() - t0, 1)}, "t0": t0}
-    mesh = face.load_mesh(glb)
-    T = int(imaging.image_size(base)[0])
-    tpc = hair.texels_per_cm(mesh, found["tris"], T)
-    gain = hair.hair_gain(tpc, T)
     pts = out_dir / "hair_points.json"
-    pts.write_text(json.dumps(hair.hair_points(mesh, found["tris"])), encoding="utf-8")
+
+    def on_mesh() -> tuple[Any, int, float, float, float, float]:
+        mesh = face.load_mesh(glb)
+        T = int(imaging.image_size(base)[0])
+        tpc = hair.texels_per_cm(mesh, found["tris"], T)
+        pts.write_text(json.dumps(hair.hair_points(mesh, found["tris"])), encoding="utf-8")
+        (out_dir / "hair_find.json").write_text(json.dumps({"centres": np.asarray(found["centres"]).round(3).tolist(),
+                                                             "hair_i": found["hair_i"], "skin_i": found["skin_i"]}), encoding="utf-8")
+        return mesh, T, tpc, hair.hair_gain(tpc, T), hair.atlas_share(mesh, found["tris"]), hair.texels_per_cm(mesh, ~found["tris"], T)
+
+    mesh, T, tpc, gain, share, body_tpc = await in_thread(on_mesh)
     sc.register("hair_points", pts)  # a later painted, smoothed or shaped version copies it (the spring chains read it)
-    (out_dir / "hair_find.json").write_text(json.dumps({"centres": np.asarray(found["centres"]).round(3).tolist(),
-                                                         "hair_i": found["hair_i"], "skin_i": found["skin_i"]}), encoding="utf-8")
     record = {"ran": False, "find": measures, "confidence": found.get("confidence"), "texels_per_cm_before": tpc,
-              "atlas_share_before": hair.atlas_share(mesh, found["tris"]), "gain_asked": gain, "texture_size": T,
-              "body_texels_per_cm_before": hair.texels_per_cm(mesh, ~found["tris"], T), "seed": seed,
+              "atlas_share_before": share, "gain_asked": gain, "texture_size": T, "body_texels_per_cm_before": body_tpc, "seed": seed,
               "find_seconds": round(time.time() - t0, 1)}
     plan: dict[str, Any] = {"points": pts, "gain": gain}
     # Hair as its own material (vgac/hairmat.py): decided here, before the face pass lays the texture out, so that a
@@ -566,7 +569,7 @@ async def material(sc: StageContext, glb: Path, maps: dict[str, Path], plan: dic
         baked = {k: Path(p) for k, p in (rep.get("rebake_maps") or {}).items() if Path(p).is_file()}
         t_bake = time.time()
         fj = json.loads((out_dir / "hair_find.json").read_text())
-        mesh = done.get("mesh") or face.load_mesh(glb)
+        mesh = done.get("mesh") or await in_thread(face.load_mesh, glb)
         sc.progress(0.97, "Painting the hair on its own texture")
         res = await asyncio.to_thread(hairmat.paint_atlas, mdir / "bake" / "hair_layout.json", baked, mdir, np.asarray(fj["centres"]),
                                       int(fj["hair_i"]), int(fj["skin_i"]), strength=float(record.get("strength") or 1.0),
@@ -583,12 +586,12 @@ async def material(sc: StageContext, glb: Path, maps: dict[str, Path], plan: dic
         # the hair texture's paint carried into the body texture, where the prep and rig previews read it
         body_arrays = await asyncio.to_thread(hairmat.into_body, mesh, done["after_maps"], done["material_tris"], res["layout"], res["after"],
                                               res["measures"]["texels_per_cm"], float(done.get("hair_texels_per_cm_body") or record.get("texels_per_cm_after") or 0.0))
-        body_files = {k: _write(v, out_dir / f"{k}.png") for k, v in body_arrays.items()}
+        body_files = await in_thread(lambda: {k: _write(v, out_dir / f"{k}.png") for k, v in body_arrays.items()})
         after_maps = {**done["after_maps"], **body_arrays}
         t_body = time.time()
         # the pictures: what was split off, and the hair before and after on its own texture
         T = int(record.get("texture_size") or 2048)
-        split = hair.tri_mask(mesh, hair.match_tris(mesh, json.loads(Path(m["points"]).read_text())), done["mask"].shape[0])
+        split = await in_thread(lambda: hair.tri_mask(mesh, hair.match_tris(mesh, json.loads(Path(m["points"]).read_text())), done["mask"].shape[0]))
         files["hair_mask"] = await asyncio.to_thread(hairmat.split_sheet, mesh, done["before_maps"]["base_color"], done["mask"],
                                                      split & done["mask"], out_dir / "hair_mask.png")
         files["hair_before_after"] = await asyncio.to_thread(hairmat.before_after_sheet, mesh, done["before_maps"], after_maps,

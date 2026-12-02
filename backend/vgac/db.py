@@ -2,23 +2,27 @@
 
 Tables: project, asset, version, job, matching docs/API.md. Ids are uuid4 strings. JSON-valued
 fields are stored as text columns with dict accessors. Schema management is create_all plus a forward-only
-column migration (_ADDED_COLUMNS): new nullable columns are added with ALTER TABLE at startup.
+column migration (_ADDED_COLUMNS): new nullable columns are added with ALTER TABLE at startup. Indexes the models
+declare are created at startup where missing (_ensure_indexes), since create_all skips tables that already exist.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, Text, create_engine, event
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, String, Text, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, object_session, relationship, sessionmaker
 
 from . import skinmetal
 from .config import get_settings
 from .reference import STAGE_ORDER as STAGES  # the one stage tuple (docs/CODE-AUDIT.md D2)
+
+logger = logging.getLogger(__name__)
 VERSION_STATUSES = ("queued", "running", "done", "error", "rejected")
 JOB_STATUSES = ("queued", "running", "done", "error", "cancelled")
 INSTANCES = ("a", "b", "host")
@@ -233,11 +237,15 @@ class Asset(Base):
 
 class Version(Base):
     __tablename__ = "version"
+    __table_args__ = (
+        Index("ix_version_asset_created", "asset_id", "created_at"),
+        Index("ix_version_asset_stage", "asset_id", "stage"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     asset_id: Mapped[str] = mapped_column(ForeignKey("asset.id"), nullable=False, index=True)
     stage: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
-    parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("version.id"), nullable=True)
+    parent_version_id: Mapped[str | None] = mapped_column(ForeignKey("version.id"), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
     params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     files_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
@@ -357,6 +365,7 @@ def init_db() -> None:
     engine = get_engine()
     Base.metadata.create_all(engine)
     _ensure_columns(engine)
+    _ensure_indexes(engine)
     migrate_looks(engine)
     unkeep_stopped_and_failed(engine)
 
@@ -438,6 +447,27 @@ def _ensure_columns(engine) -> None:
             for col, ddl in cols.items():
                 if col not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+
+
+def _ensure_indexes(engine) -> None:
+    """Create every index the models declare that the database lacks. create_all adds an index only to a table it
+    creates, so an index on a column added later, or on a table that already existed, would never be made on an older
+    library. Runs after _ensure_columns, so the columns are there; IF NOT EXISTS keeps it repeatable."""
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.schema import CreateIndex
+
+    # IF NOT EXISTS on an index that is there takes no write lock, so a normal start never waits on a writer. A
+    # missing index needs one; when another process holds the lock the start goes on and the index is built at the
+    # next start (all of them in one transaction, so a failed attempt leaves none half made).
+    try:
+        with engine.begin() as conn:
+            for table in Base.metadata.sorted_tables:
+                for ix in table.indexes:
+                    conn.execute(CreateIndex(ix, if_not_exists=True))
+    except OperationalError as exc:
+        if "locked" not in str(exc).lower():
+            raise
+        logger.warning("Index build skipped, the database is busy: %s", exc)
 
 
 def session_factory() -> sessionmaker[Session]:
