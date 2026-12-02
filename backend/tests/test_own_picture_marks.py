@@ -104,10 +104,33 @@ def test_a_fine_tune_of_a_combined_picture_combines_it_again(tmp_path):
     assert seen["source"] == "compose" and _own(step)
 
 
+@pytest.mark.parametrize("parent", [
+    {"source": "compose_edit"},  # an edit of a combined picture: its folder has no source pictures
+    {"source": "compose", "upscaled_from": "parent"},  # a combined picture made bigger: the same
+])
+def test_a_fine_tune_of_an_edited_or_enlarged_combine_keeps_its_picture(tmp_path, monkeypatch, parent):
+    seen = []
+
+    def version_file(v, key, *a, **k):
+        seen.append(key)
+        return None if key == "compose_1" else tmp_path / "image.png"
+
+    monkeypatch.setattr(library, "version_file", version_file)
+    step = Step(parent, tmp_path)
+    made = _run(step, concept.adjust(step, {}))
+    assert made["source"] == parent["source"] and _own(step) and ("compose_1" in seen) == (parent["source"] == "compose")
+
+
+@pytest.mark.parametrize("parent", [{"source": "compose"}, {"source": "compose_edit"},
+                                    {"source": "compose", "upscaled_from": "parent"}])
+def test_other_words_on_a_combined_picture_are_refused(tmp_path, parent):
+    step = Step(parent, tmp_path)
+    with pytest.raises(ValueError, match="your own picture"):
+        asyncio.run(concept.adjust(step, {"prompt_override": "a red lantern"}))
+
+
 @pytest.mark.parametrize("parent, params", [
-    ({"source": "compose_edit"}, {}),  # its pictures are not kept, so a Fine-tune paints afresh
     ({"source": "upload"}, {"prompt_override": "a red lantern"}),
-    ({"source": "compose"}, {"prompt_override": "a red lantern"}),
     ({"source": "upload_edit", "upscaled_from": "parent"}, {"prompt_override": "a red lantern"}),
 ])
 def test_a_picture_painted_from_words_is_not_the_persons_own(tmp_path, parent, params):

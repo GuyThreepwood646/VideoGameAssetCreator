@@ -1409,6 +1409,8 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
+    if parent.stage == "concept" and (parent.params or {}).get("source") in ("compose", "compose_edit") and aparams.get("prompt_override"):
+        raise HTTPException(409, compose.YOUR_OWN)  # other words would paint over the person's pictures
     _remember_size(db, a, parent.stage, aparams)
     v = pipeline.new_version(db, a, parent.stage, parent, {**redo.carried(db, parent, "tune")[0], **redo.mark_own(parent.stage, aparams)})
     job = pipeline.submit(db, a, v, "adjust", {"params": aparams})

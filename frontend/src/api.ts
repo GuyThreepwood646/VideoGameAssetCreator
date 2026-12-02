@@ -1418,13 +1418,26 @@ export function isSetAside(v: Version): boolean {
 export function isRemovable(asset: AssetSummary, v: Version): boolean {
   if (v.status === 'queued' || v.status === 'running') return false
   if (v.selected || asset.selected?.[v.stage as StageId] === v.id) return false
+  if (holdsOnlyCopy(asset, v)) return false
   return !laterVersions(asset, v).some((x) => x.status === 'queued' || x.status === 'running')
 }
 
+// A step 1 version that keeps the pictures the person gave (combined from them): deleting it deletes the app's copy of them.
+export function holdsYourPictures(v: Version): boolean {
+  return !!v.files?.compose_1
+}
+
+// The version holds the only copy of the person's pictures: no other version of the asset has them or is an upload.
+export function holdsOnlyCopy(asset: AssetSummary, v: Version): boolean {
+  if (!holdsYourPictures(v)) return false
+  return !STAGES.flatMap((s) => versionsOf(asset, s)).some((x) => x.id !== v.id && (holdsYourPictures(x) || x.params?.source === 'upload'))
+}
+
 // The question before removing one version. Only that version goes; versions made from it stay and keep working.
-export function removeVersionQuestion(position: number, failed: boolean): string {
+export function removeVersionQuestion(position: number, failed: boolean, yourPictures = false): string {
   const what = failed ? 'It failed and made no result.' : 'Its pictures and files are deleted.'
-  return `Delete version ${position}? ${what} Only this version is removed; versions made from it stay. This cannot be undone.`
+  const gone = yourPictures ? ' The picture you gave goes with it.' : ''
+  return `Delete version ${position}? ${what}${gone} Only this version is removed; versions made from it stay. This cannot be undone.`
 }
 
 // Every version made from v, at any step (later steps built on it, and changes of it), nearest first.

@@ -627,12 +627,7 @@ def rebuild_with_style(db: Session, a: Asset, kept: Version, style_id: str) -> d
     from .reference import STAGE_ORDER
 
     later = STAGE_ORDER[STAGE_ORDER.index("prep") + 1:]
-    for v in a.versions:
-        if v.stage in later:
-            v.selected = False
-            if v.status == "done":
-                v.status = "rejected"  # built on the old style: rebuilt from the new Clean up
-    db.commit()
+    pipeline.set_aside(db, a, later)  # built on the old style: rebuilt from the new Clean up
     extra = {"hair_style": style_id}
     v = pipeline.new_version(db, a, "prep", kept, {**redo.carried(db, kept, "tune")[0], **extra})
     pipeline.submit(db, a, v, "adjust", {"params": extra})

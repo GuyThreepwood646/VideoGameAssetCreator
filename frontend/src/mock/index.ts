@@ -857,7 +857,7 @@ function checkFeatures(category: string, raw: unknown): Feature[] {
 // One concept version for all the pictures (backend compose.start): one job, so step 1 shows one run.
 function composeConcept(a: Asset, features: Feature[], own: string | null, editAddons?: Record<string, string>) {
   const pics = [...(own ? [{ role: 'character', image: own, note: null }] : []), ...features]
-  const v = newVersion(a, 'concept', null, { source: 'compose', compose_roles: pics.map((f) => ({ role: f.role, note: f.note })), words: a.prompt.trim() || null, model: 'qwen_edit', seed: Math.floor(Math.random() * 100000), ...(editAddons ? { edit_addons: editAddons } : {}) })
+  const v = newVersion(a, 'concept', null, { source: 'compose', compose_roles: pics.map((f) => ({ role: f.role, note: f.note })), words: a.prompt.trim() || null, seed: Math.floor(Math.random() * 100000), ...(editAddons ? { edit_addons: editAddons } : {}) })
   if (editAddons) v.metrics = { ...v.metrics, edit_addons: mockEditRecord(editAddons) }
   pics.forEach((f, i) => (v.files[`compose_${i + 1}`] = putUpload(v, `compose_${i + 1}`, f.image)))
   const job = startJob(a, v, 'concept.compose')

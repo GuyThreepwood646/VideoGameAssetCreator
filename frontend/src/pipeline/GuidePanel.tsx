@@ -3,7 +3,7 @@
 // the page: it lives here, except in the review state where it is the "Yes, keep it"
 // answer next to the picture.
 import { Link } from 'react-router'
-import { api, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version, settingsOf } from '../api'
+import { api, holdsYourPictures, libraryUrl, previousStage, selectedVersion, STAGES, stoppedVersions, versionsOf, type Asset, type AutopilotState, type Job, type StageId, type StageInfo, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, ResumeButton, StopButton, type FixRequest } from '../components/ui'
 import { conceptCountLabel } from '../guide'
@@ -279,10 +279,14 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
           <button type="button" className="link small" disabled={busy} onClick={onDismissStopped} title="Sets the stopped version aside so you can start this step differently or carry on with what you have">
             Leave it stopped
           </button>
-          {' or '}
-          <button type="button" className="link small" disabled={busy} onClick={() => onStartAgain(stoppedVersions(asset, stage))} title="Deletes the stopped version and makes this step again from the start">
-            Delete and start again
-          </button>
+          {!stoppedVersions(asset, stage).some(holdsYourPictures) && (
+            <>
+              {' or '}
+              <button type="button" className="link small" disabled={busy} onClick={() => onStartAgain(stoppedVersions(asset, stage))} title="Deletes the stopped version and makes this step again from the start">
+                Delete and start again
+              </button>
+            </>
+          )}
         </div>
       )
       break
@@ -307,12 +311,14 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
               <pre className="raw-error">{failed.error}</pre>
             </Disclosure>
           ) : null}
-          <div className="muted small">
-            Or{' '}
-            <button type="button" className="link small" disabled={busy} onClick={() => onStartAgain([failed])} title="Deletes the failed version and makes this step again from the start">
-              Delete and start again
-            </button>
-          </div>
+          {!holdsYourPictures(failed) && (
+            <div className="muted small">
+              Or{' '}
+              <button type="button" className="link small" disabled={busy} onClick={() => onStartAgain([failed])} title="Deletes the failed version and makes this step again from the start">
+                Delete and start again
+              </button>
+            </div>
+          )}
         </>
       )
       break
