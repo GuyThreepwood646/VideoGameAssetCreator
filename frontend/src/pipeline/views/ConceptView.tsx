@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { libraryUrl, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { PictureViewer, Zoomable } from '../../components/PictureViewer'
-import { modelLabel } from '../../help'
+import { HOVER_BEFORE_LABEL, hoverEdit, modelLabel } from '../../help'
 import { useRefData } from '../../refdata'
 import { editLoraApplied } from '../../editLoras'
 import { addonsNotUsed } from '../Addons'
@@ -10,10 +10,13 @@ import { PromptSent } from '../Brief'
 
 export function ConceptView({ version }: { version: Version }) {
   const [cutout, setCutout] = useState(false)
-  const [full, setFull] = useState(false)
+  const [full, setFull] = useState<number | null>(null)
   const image = libraryUrl(version.files.image)
   const cut = libraryUrl(version.files.cutout)
   const src = cutout && cut ? cut : image
+  // A vehicle that got the hover pads edit: the painter's own drawing is the viewer's second picture.
+  const hover = hoverEdit(version)
+  const before = hover ? libraryUrl(hover.before) : null
   // Add-ons this run asked for that the painter could not use, or that the app does not know.
   const { ref } = useRefData()
   const catalog = ref?.stages.find((s) => s.id === 'concept')?.adjust_schema.find((p) => p.type === 'addons')?.catalog
@@ -56,7 +59,7 @@ export function ConceptView({ version }: { version: Version }) {
       </div>
       <div className="concept-body single">
         {src ? (
-          <Zoomable className={'concept-image' + (cutout ? ' checker' : '')} label={cutout ? 'the cutout' : 'the picture'} onOpen={() => setFull(true)}>
+          <Zoomable className={'concept-image' + (cutout ? ' checker' : '')} label={cutout ? 'the cutout' : 'the picture'} onOpen={() => setFull(0)}>
             <img src={src} alt="concept" />
           </Zoomable>
         ) : (
@@ -65,7 +68,21 @@ export function ConceptView({ version }: { version: Version }) {
           </div>
         )}
       </div>
-      {full && src && <PictureViewer items={[{ src, label: cutout ? 'Cutout' : 'Picture' }]} checker={cutout} onClose={() => setFull(false)} />}
+      {before && (
+        <div>
+          <button type="button" className="small-btn" disabled={!src} onClick={() => setFull(1)}>
+            {HOVER_BEFORE_LABEL}
+          </button>
+        </div>
+      )}
+      {full !== null && src && (
+        <PictureViewer
+          items={[{ src, label: cutout ? 'Cutout' : 'Picture' }, ...(before ? [{ src: before, label: HOVER_BEFORE_LABEL }] : [])]}
+          start={full}
+          checker={cutout}
+          onClose={() => setFull(null)}
+        />
+      )}
       <PromptSent version={version} />
       {notUsed && (
         <div className="muted small">

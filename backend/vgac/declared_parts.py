@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +282,20 @@ FLOAT_ONLY = ("float", "floats", "floating")  # beside a boat word these mean on
 USUALLY_WHEELED = ("wheelbarrow", "car", "truck", "lorry", "van", "bus", "buggy", "cart", "handcart", "wagon", "bicycle", "bike",
                    "motorbike", "motorcycle", "trolley", "jeep", "tractor", "kart", "carriage",
                    "ambulance", "taxi", "limousine", "scooter", "tricycle", "chariot", "rickshaw", "forklift")
+_GEAR_CUT = re.compile(r"[.,;:(]|\s(?:with|that|which|who)\s", re.I)
+
+
+def gear_noun(*texts: Any) -> str:
+    """The one plain word compose.HOVER names the vehicle by ("the car is now a hover car"): of each text in turn, the part
+    before the first full stop, comma, semicolon, colon, bracket or with/that/which/who, and of it the last word that
+    is in USUALLY_WHEELED; "vehicle" when no text has one. A whole noun line, or a word that holds hover, does not fit
+    the sentence it is said twice in."""
+    for text in texts:
+        head = _GEAR_CUT.split(f" {text or ''} ", maxsplit=1)[0]
+        found = [w for w in _words(head) if w in USUALLY_WHEELED]
+        if found:
+            return found[-1]
+    return "vehicle"
 
 
 def clean_movement(v: Any, category: str | None) -> list[str] | None:
@@ -353,6 +368,17 @@ def movement_prompt(category: dict[str, Any], force: list[str]) -> tuple[str, st
 def floats_clear(force: list[str]) -> bool:
     """True when the picture shows the vehicle off the ground: it hovers and nothing it stands on is ticked."""
     return "hover" in force and not set(force).intersection(GROUND_GEAR)
+
+
+def only_hovers(category: str | None, movement: list[str] | None, name: Any, prompt: Any) -> bool:
+    """A vehicle that hovers and does nothing else: the movement in force is exactly hover, and it was ticked or a word of
+    the name or the description starts with hover or levitat. The float words alone do not count ("a milk float", "a
+    wagon with lanterns floating above it"). The pads edit after a drawing from words and the wheels note ask this."""
+    if movement_in_force(category, movement, name, prompt) != ["hover"]:
+        return False
+    if movement:
+        return True
+    return any(w.startswith(("hover", "levitat")) for w in _words(name or "") + _words(prompt or ""))
 
 
 def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str],

@@ -14,6 +14,7 @@ import { Info } from '../components/Info'
 import { PictureViewer, Zoomable } from '../components/PictureViewer'
 import { Disclosure } from '../components/ui'
 import { conceptCountDefault } from '../guide'
+import { HOVER_SENT_LABEL, hoverEdit } from '../help'
 import { DESCRIPTION_NOTE, DRAW_NEW_STEP_ONE_LABEL } from './descriptionNote'
 
 export function DescriptionEdit({
@@ -213,6 +214,7 @@ export function PromptSent({ version }: { version: Version }) {
   const negative = String(version.params?.negative ?? '').trim()
   const note = String(version.params?.note ?? '').trim()
   const instruction = String(version.params?.instruction ?? '').trim()
+  const hover = hoverEdit(version)
   if (version.params?.source === 'from_model') return null
   if (version.params?.source === 'upload') {
     return note ? (
@@ -247,6 +249,14 @@ export function PromptSent({ version }: { version: Version }) {
             <div className="muted small">
               Told to avoid: <span className="brief-text">{negative}</span>
             </div>
+          )}
+          {hover?.prompt && (
+            <>
+              <div className="small">{HOVER_SENT_LABEL}:</div>
+              <pre className="prompt-text" aria-label={HOVER_SENT_LABEL}>
+                {hover.prompt}
+              </pre>
+            </>
           )}
           <div className="row-gap">
             <button type="button" className="small-btn" onClick={() => void copy()}>

@@ -212,6 +212,20 @@ def compose_graph(image_names: list[str], prompt: str, seed: int, prefix: str, w
     return g
 
 
+def meaning_graph(image_name: str, shown_name: str, prompt: str, seed: int, prefix: str, width: int = 1024,
+                  height: int = 1024, loras: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """An edit of Picture 1 with a Picture 2 that is only understood: both go to the text encoders, which get no vae and
+    so add no reference latent of their own; Picture 1 alone is encoded and is the one reference latent. Picture 2's
+    pixels never reach the sampler, so its shape and colour cannot leak into the picture (compose.HOVER's demo)."""
+    g = compose_graph([image_name, shown_name], prompt, seed, prefix, width=width, height=height, loras=loras)
+    g["e1"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["sc", 0], "vae": ["vae", 0]}}
+    for enc in ("pos", "neg"):
+        del g[enc]["inputs"]["vae"]
+        g[f"rl_{enc}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": [enc, 0], "latent": ["e1", 0]}}
+        g[f"{enc}r"]["inputs"]["conditioning"] = [f"rl_{enc}", 0]
+    return g
+
+
 def reference_prompt(instruction: str) -> str:
     """The edit prompt when a reference picture rides along as Picture 2."""
     return (f"Edit Picture 1. {instruction.strip()} Use Picture 2 only as a reference for what is asked; keep the "

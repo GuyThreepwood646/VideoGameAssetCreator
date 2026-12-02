@@ -334,10 +334,26 @@ async def _generate(sc: StageContext, params: dict[str, Any]) -> None:
     control = await _pose_control(sc, model, params, width, height)
     graph = concept_graph(model, prompt, seed, sc.prefix("image"), width=width, height=height, steps=steps, negative=negative,
                           addons=applied, control=control)
-    entry = await sc.comfy(graph, message="concept image", base=0.05, span=0.6)
-    image = await sc.download_image(entry, save_node(model), sc.dir / "image.png")
+    # A vehicle that only hovers is drawn with wheels whatever its words say: in a look that has won its trial the drawing
+    # is edited once more (compose.HOVER), and the painter's own picture is kept as drawn_whole. The edit is never caught:
+    # a failed one fails the job like a failed drawing, so wheels are never shipped without a word.
+    hover = _style_id(sc) in (sc.category.get("hover_edit") or []) and declared_parts.only_hovers(
+        sc.asset.category, sc.asset.movement, sc.asset.name, _description(sc, params))
+    entry = await sc.comfy(graph, message="concept image", base=0.05, span=0.3 if hover else 0.6)
+    image = await sc.download_image(entry, save_node(model), sc.dir / ("drawn_whole.png" if hover else "image.png"))
+    elapsed = entry.get("elapsed_seconds")
+    if hover:
+        from .. import compose
+
+        sc.register("drawn_whole", image)
+        noun = declared_parts.gear_noun(_description(sc, params), sc.asset.name)
+        image = await compose.hover_pass(sc, image, compose.HOVER.format(n=noun), seed, sc.dir / "image.png",
+                                         *compose.edit_size(width, height))
+        more = ((sc.version.metrics or {}).get("hover_edit") or {}).get("elapsed_seconds")
+        if elapsed is not None and more is not None:
+            elapsed = elapsed + more
     sc.register("image", image)
-    sc.set_metrics(seed=seed, model=model, elapsed_seconds=entry.get("elapsed_seconds"), prompt_id=entry.get("prompt_id"),
+    sc.set_metrics(seed=seed, model=model, elapsed_seconds=elapsed, prompt_id=entry.get("prompt_id"),
                    models=list(sc.models_used.values()))
     await _cutout(sc, image)
 

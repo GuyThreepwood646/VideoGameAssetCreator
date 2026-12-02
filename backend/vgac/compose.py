@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 from . import library, people, pipeline, redo, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
-from .graphs.qwen_edit import COMPOSE_MAX, compose_graph
+from .graphs.qwen_edit import COMPOSE_MAX, compose_graph, meaning_graph
 from .own_images import FACE_CLOSEUP_CATEGORIES, FORM, decode_or_400, image_field, save_face_closeup
 
 # The roles a feature photo can have; "character" is only the main picture of "A picture I have".
@@ -175,6 +175,53 @@ async def run(sc, params: dict[str, Any]) -> None:
                             "sheet": any(len(g) > 1 for g in plan),
                             "crops": [r.get("crop") for r in roles], "whole_with_others": [bool(r.get("whole_with_others")) for r in roles]})
     await concept._cutout(sc, image)
+
+
+# --- hover pads in place of wheels (the pads edit) ------------------------------------------------------------------
+
+# The one edit that takes a vehicle's wheels off, closes its sides and puts hover pads under it. Exact words of the card
+# trial that left no wheels on 28 edited pictures; do not reword. It says "built without wheels" once, because lists of
+# closed panels without it kept the wheels, and otherwise describes the sides that are wanted. It names the front, because
+# wordings that described a hull swallowed bumper, grille and lamps, and it never says stripes, because that word drew
+# some. It is sent alone and as it is: never with the project's rules, look words or light words. {n} is one plain word
+# (declared_parts.gear_noun).
+HOVER = ("Change Picture 1: the {n} is now a hover {n} that was built without wheels. Its doors and painted side panels "
+         "simply continue, flush and unbroken, through the places where wheels would be, down to one straight lower edge "
+         "level with the bottom of the bumpers. Four flat, level, round metal hover pads, one under each corner, are joined "
+         "to the underside by short struts and glow softly underneath. The {n} floats well above the floor on them, with a "
+         "clear gap under it. Picture 2 only shows what such closed sides and pads look like; nothing else is taken from it. "
+         "Everything else in Picture 1 stays exactly the same: the front with its grille, lamps and bumper, the windows, the "
+         "paint, every colour and marking and nothing added to them, the art style, the view, the size and the position, "
+         "plain light grey background.")
+# A grey clay hover van, our own picture, shown to the editor for its meaning only (graphs.qwen_edit.meaning_graph): with
+# it the wheel wells closed more often, and its shape and colour never showed up in a picture.
+HOVER_DEMO = "hover_demo.png"
+
+
+def edit_size(width: int, height: int) -> tuple[int, int]:
+    """The same shape at about 1024 x 1024 pixels of area, each side rounded to 16: the size every trial edit was made at."""
+    scale = (1024 * 1024 / max(1, width * height)) ** 0.5
+    return max(16, round(width * scale / 16) * 16), max(16, round(height * scale / 16) * 16)
+
+
+async def hover_pass(sc, src, prompt: str, seed: int, dest, width: int = 1024, height: int = 1024,
+                     loras: list[dict[str, Any]] | None = None, base: float = 0.35, span: float = 0.3):
+    """The pads edit of `src` (a drawing's raw picture), saved as `dest`: Picture 1 is `src`, Picture 2 the demo picture,
+    understood only. Writes metrics.hover_edit {prompt, prompt_id, elapsed_seconds} and the two models used. Nothing is
+    caught here: a failed edit fails the job, so wheels are never shipped without a word."""
+    from .config import DATA_DIR
+
+    tag = sc.version.id[:8]
+    image = await sc.stage_input(src, f"vgac_{tag}_hover_src.png")
+    shown = await sc.stage_input(DATA_DIR / HOVER_DEMO, f"vgac_{tag}_hover_demo.png")
+    sc.use_model("qwen_edit")
+    sc.use_model("qwen_lightning_lora")
+    graph = meaning_graph(image, shown, prompt, seed, sc.prefix("hover"), width=width, height=height, loras=loras)
+    entry = await sc.comfy(graph, message="putting the hover pads on", base=base, span=span)
+    out = await sc.download_image(entry, "save", dest)
+    sc.set_metrics(hover_edit={"prompt": graph["pos"]["inputs"]["prompt"], "prompt_id": entry.get("prompt_id"),
+                               "elapsed_seconds": entry.get("elapsed_seconds")})
+    return out
 
 
 async def adjust(sc, params: dict[str, Any]) -> None:

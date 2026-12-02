@@ -60,7 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import buildpose, change_words, colourmatch, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
+from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
@@ -873,6 +873,7 @@ async def audit(sc: StageContext) -> None:
     except Exception as e:  # Blender missing or render failed: keep the mesh, record the problem
         sc.set_metrics(audit_error=str(e)[:500])
     await measure_geometry(sc, glb)
+    await measure_wheels(sc, glb)
     if sc.asset.category == "humanoid":
         spikes = await asyncio.to_thread(spikecheck.measure_glb, glb)
         if spikes is not None:
@@ -904,6 +905,38 @@ async def measure_geometry(sc: StageContext, glb: Path) -> None:
         sc.register("grey_sheet", sheet)
     except Exception as e:  # noqa: BLE001  (Blender missing or the render failed: keep the mesh, record the problem)
         sc.set_metrics(geometry_error=str(e)[:500])
+
+
+WHEELS_NOTE_MIN = 2  # a single round thing (a lamp, an engine) is not a wheel
+
+
+async def measure_wheels(sc: StageContext, glb: Path) -> None:
+    """How many wheels the model of a vehicle that only hovers still stands on (metrics.wheels_left): step 5's own search
+    (blender/wheelfit.py, plain numpy, on the host) on the welded model in Blender's frame. Only for a vehicle that hovers
+    and does nothing else, never for the person's own 3D model. It cannot see wheels that stand on pads or above them, so
+    it is a note (judge), never a gate. Never fails the job."""
+    a = sc.asset
+    if redo.used(sc.version).get("engine") == "upload" or not declared_parts.only_hovers(a.category, a.movement, a.name, a.prompt):
+        return
+    sc.progress(0.93, "checking that no wheels are left")
+    try:
+        from .. import colliders
+        from ..blender import wheelfit
+
+        def count() -> int:
+            return len(wheelfit.find(wheelfit.Surface(*colliders.load_glb_zup(glb)))[0])
+
+        sc.set_metrics(wheels_left=await asyncio.to_thread(count))
+    except Exception as e:  # noqa: BLE001  (a note is never worth a failed model)
+        sc.set_metrics(wheels_error=str(e)[:200])
+
+
+def wheels_check(metrics: dict[str, Any]) -> dict[str, Any] | None:
+    """wheels_left, a note (quality.NOTE_CHECKS): the model of a vehicle that should float still has wheels."""
+    n = (metrics or {}).get("wheels_left")
+    if not isinstance(n, int) or isinstance(n, bool) or n < WHEELS_NOTE_MIN:
+        return None
+    return quality.check("wheels_left", False, n, 0)
 
 
 HAIR_RANK_DIR = "hair_rank"
@@ -1070,6 +1103,9 @@ async def judge(sc: StageContext) -> None:
     gc = meshgeom.check(sc.asset.category, sc.version.metrics.get("geometry"), redo.used(sc.version).get("remesh"), extra_builds)
     if gc:
         checks.append(gc)
+    wc = wheels_check(sc.version.metrics)
+    if wc:
+        checks.append(wc)
     sc.set_metrics(**quality.summarise(checks))
 
 
