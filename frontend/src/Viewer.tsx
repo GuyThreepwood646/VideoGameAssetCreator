@@ -1009,6 +1009,8 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
       scene.remove(brushRing)
       brushRing.geometry.dispose()
       ;(brushRing.material as THREE.Material).dispose()
+      // Module-level and shared by every viewer; the Bumps view's GPU program goes with the viewer that closes.
+      normalMaterial.dispose()
       brushRingRef.current = null
       renderer.dispose()
       if (renderer.domElement.parentNode === host) host.removeChild(renderer.domElement)

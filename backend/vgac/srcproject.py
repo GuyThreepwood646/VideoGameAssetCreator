@@ -2169,12 +2169,14 @@ def neck_handover(atlas: Atlas, parts: dict[str, Any], zone: dict[str, Any]) -> 
     top = float(ch["nose_y"]) - 0.5 * float(ch["L"])  # from the chin
     front = (r < 0.7 * ch["width"]) & (atlas.nrm @ fwd > 0.5) & ~atlas.is_gut & ((dh + db) > 1e-9)
     share, hs = [], []
+    on = np.flatnonzero(front)  # each step reads only the front texels, in the same order
+    yf, hf, bf = y[on], dh[on], db[on]
     for yb in np.arange(top, y0 - 0.06, -0.005):
-        s_ = front & (y <= yb) & (y > yb - 0.005)
+        s_ = (yf <= yb) & (yf > yb - 0.005)
         if s_.sum() < 10:
             continue
         hs.append(yb - 0.0025)
-        share.append(float(np.median(dh[s_] / (dh[s_] + db[s_]))))
+        share.append(float(np.median(hf[s_] / (hf[s_] + bf[s_]))))
     if len(share) < 3 or max(share) < 0.9 or min(share) > 0.1:
         return None
     share_, hs_ = np.array(share), np.array(hs)
@@ -3489,16 +3491,25 @@ async def fit_for_glow(sc: Any, glb: Path, current: dict[str, Path], params: dic
                              "seconds": (r.get("metrics") or {}).get("srcproject_seconds")})
 
 
-async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, Any] | None) -> dict[str, Path]:
+async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, Any] | None,
+                    early: dict[str, Any] | None = None) -> dict[str, Path]:
     """After the face pass has packed the texture again (stages/face_detail.py): the same pictures painted onto the new
     layout, so the bake onto it is not the last word on the body's sharpness. `glb` and `maps` are the newly laid out
-    model and its maps; returns the maps with the base colour replaced when it applies. Never fails the step."""
+    model and its maps; returns the maps with the base colour replaced when it applies. Never fails the step.
+
+    early: run ahead of time in the folder early["dir"], which may still be thrown away: nothing outside it is written
+    and kept is not changed. early["commit"]() is then set: it does what this call leaves undone (kept, the metric, the
+    picture moved to its place) and returns the picture's place, or None when nothing was applied."""
     base = maps.get("base_color")
     if not kept or not kept.get("views") or base is None:
         return maps
+    real = kept
+    if early is not None:
+        kept = dict(kept)
     kept.pop("cheek", None)
     t0 = time.time()
-    out = sc.dir / "srcproject" / "base_color_relaid.png"
+    place = sc.dir / "srcproject" / "base_color_relaid.png"
+    out = place if early is None else Path(early["dir"]) / "srcproject" / place.name
 
     def work() -> dict[str, Any]:
         mesh = face.load_mesh(glb)
@@ -3513,7 +3524,22 @@ async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, A
         r = await asyncio.to_thread(work)
     except Exception as e:  # noqa: BLE001
         r = {"applied": False, "reason": f"failed: {str(e)[:200]}"}
-    sc.set_metrics(srcproject_again={**r, "seconds": round(time.time() - t0, 1)})
+    record = {**r, "seconds": round(time.time() - t0, 1)}
+    if early is None:
+        sc.set_metrics(srcproject_again=record)
+    else:
+        def commit() -> Path | None:
+            real.pop("cheek", None)
+            if "cheek" in kept:
+                real["cheek"] = kept["cheek"]
+            sc.set_metrics(srcproject_again=record)
+            if not r["applied"]:
+                return None
+            place.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(out, place)
+            return place
+
+        early["commit"] = commit
     if not r["applied"]:
         return maps
     await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=out)

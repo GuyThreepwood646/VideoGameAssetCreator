@@ -55,12 +55,26 @@ def scrub(text: str) -> tuple[str, int]:
     return out, dropped
 
 
+LOG_BLOCK = 64 * 1024  # bytes read from the end of the log per step until enough lines are in hand
+
+
 def _log_tail(project: Path) -> list[str]:
+    """The last LOG_LINES lines of the backend log, read from the end so a long log is not loaded whole."""
     path = project / "runtime" / "logs" / "backend.log"
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with path.open("rb") as f:
+            pos = f.seek(0, os.SEEK_END)
+            data = b""
+            while pos > 0 and data.count(b"\n") <= LOG_LINES:
+                step = min(LOG_BLOCK, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
     except OSError:
         return [f"(no backend log at {path.name})"]
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    if pos > 0:
+        lines = lines[1:]  # the first line may begin partway through, so it is dropped
     return lines[-LOG_LINES:]
 
 

@@ -117,14 +117,43 @@ def detect(models: Models, img, phrase: str) -> list[tuple[float, list[float]]]:
     return list(zip(res["scores"].tolist(), res["boxes"].tolist()))
 
 
-def segment(models: Models, img, box) -> Any:
-    """The SAM 2.1 mask (bool, H x W) of one box."""
+class SamPicture:
+    """One picture as SAM 2.1 needs it, made once and shared by all of the picture's boxes. The image encoder is the costly
+    step, so it runs on the first box only; each later box reuses the embeddings and the picture's size (which the boxes are
+    scaled from), so the picture is not decoded again per box. Nothing runs until a box needs a mask."""
+
+    def __init__(self, models: Models, img):
+        self.models = models
+        self.img = img
+        self._original_sizes = None
+        self._embeddings = None
+
+    def ready(self) -> tuple[Any, Any]:
+        """The picture's original sizes and its SAM embeddings, computed on the first call."""
+        if self._embeddings is None:
+            import torch
+
+            si = self.models.sproc(images=self.img, return_tensors="pt")
+            with torch.no_grad():
+                self._embeddings = self.models.smodel.get_image_embeddings(si["pixel_values"])
+            self._original_sizes = si["original_sizes"]
+        return self._original_sizes, self._embeddings
+
+    def release(self) -> None:
+        """Drops the embeddings once the picture's view is done, so memory does not grow with the number of views."""
+        self._embeddings = None
+        self._original_sizes = None
+
+
+def segment(models: Models, pic: SamPicture, box) -> Any:
+    """The SAM 2.1 mask (bool, H x W) of one box of `pic`."""
     import torch
 
     sp = models.sproc
-    si = sp(images=img, input_boxes=[[box]], return_tensors="pt")
+    original_sizes, embeddings = pic.ready()
+    si = sp(original_sizes=original_sizes, input_boxes=[[box]], return_tensors="pt")
     with torch.no_grad():
-        so = models.smodel(**si, multimask_output=False)
+        so = models.smodel(**si, image_embeddings=embeddings, multimask_output=False)
     m = sp.post_process_masks(so.pred_masks, si["original_sizes"])[0][0]
     if m.ndim == 3:
         m = m[0]
@@ -282,6 +311,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True, light
     for i in range(count):
         img = Image.open(os.path.join(work, f"view_{i}.png")).convert("RGB")
         W, H = img.size
+        pic = SamPicture(models, img)
         dets = []
         whole = (MAX_BOX_SHARE if windows else OBJECT_MAX_BOX_SHARE) * W * H
         for phrase, kind in GLOW_PHRASES.items():
@@ -311,7 +341,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True, light
         lit_windows = []
         for kind, sc, b in kept:
             share = None
-            m = segment(models, img, b)
+            m = segment(models, pic, b)
             if kind == "light":
                 g, share = light_gain(v, b, m)
                 light = np.maximum(light, g)
@@ -338,6 +368,7 @@ def run_glow(work: str, count: int, models_dir: str, windows: bool = True, light
             g = (m * (PANEL_GAIN + (1 - PANEL_GAIN) * np.clip((v - base - 0.03) / 0.12, 0, 1))).astype(np.float32)
             parts.append(("window", g))
             gain = np.maximum(gain, g)
+        pic.release()
         np.save(os.path.join(work, f"view_{i}_gain.npy"), gain)
         np.save(os.path.join(work, f"view_{i}_light.npy"), light)
         np.savez_compressed(os.path.join(work, f"view_{i}_parts.npz"), kinds=np.array([k for k, _ in parts], dtype="U8"),
@@ -365,6 +396,7 @@ def run_sign(work: str, count: int, models_dir: str, panels_from: int) -> None:
     for i in range(count):
         img = Image.open(os.path.join(work, f"view_{i}.png")).convert("RGB")
         W, H = img.size
+        pic = SamPicture(models, img)
         found = {phrase: detect(models, img, phrase) for phrase in SIGN_PHRASES}
         boxes = [(sc, b) for phrase in SIGN_PHRASES for sc, b in found[phrase] if sc >= SIGN_MIN_SCORE and share(b, img) < MAX_BOX_SHARE]
         mask = np.zeros((H, W), bool)
@@ -373,10 +405,11 @@ def run_sign(work: str, count: int, models_dir: str, panels_from: int) -> None:
             if any(abs(b[0] - k[0]) + abs(b[1] - k[1]) + abs(b[2] - k[2]) + abs(b[3] - k[3]) < 0.04 * (W + H) for _, k in kept):
                 continue   # the same board found by both phrases
             kept.append((sc, b))
-            mask |= segment(models, img, b)
+            mask |= segment(models, pic, b)
         np.save(os.path.join(work, f"view_{i}_sign.npy"), mask)
         report[i] = [{"score": round(s, 3), "box": [round(x) for x in b]} for s, b in kept]
         if i < panels_from:
+            pic.release()
             continue
         dets = []
         for phrase, (kind, least) in PANELS.items():
@@ -386,9 +419,10 @@ def run_sign(work: str, count: int, models_dir: str, panels_from: int) -> None:
         for sc, kind, b in sorted(dets, key=lambda d: -d[0]):
             if all(iou(b, k[2]) < 0.8 for k in panels):
                 panels.append((sc, kind, b))
-        masks = np.array([segment(models, img, b) for _, _, b in panels], bool).reshape(len(panels), H, W)
+        masks = np.array([segment(models, pic, b) for _, _, b in panels], bool).reshape(len(panels), H, W)
         np.save(os.path.join(work, f"view_{i}_panels.npy"), masks)
         panel_report[i] = [{"kind": k, "score": round(s, 3), "box": [round(x) for x in b]} for s, k, b in panels]
+        pic.release()
     with open(os.path.join(work, "sign_report.json"), "w") as fh:
         json.dump(report, fh)
     with open(os.path.join(work, "panel_report.json"), "w") as fh:
@@ -413,7 +447,9 @@ def run_hair(views_dir: str, phrase: str, models_dir: str, views: list[str]) -> 
             np.save(os.path.join(views_dir, f"{v}_mask.npy"), np.zeros((H, W), dtype=bool))
             continue
         score, box = max(keep, key=lambda t: t[0])
-        mask = segment(models, img, box)
+        pic = SamPicture(models, img)
+        mask = segment(models, pic, box)
+        pic.release()
         np.save(os.path.join(views_dir, f"{v}_mask.npy"), mask)
         detections[v] = {"box": [round(x, 1) for x in box], "score": round(score, 3), "pixels": int(mask.sum())}
     with open(os.path.join(views_dir, "detection.json"), "w", encoding="utf-8") as fh:

@@ -338,7 +338,60 @@ def atlas_used(labels: np.ndarray) -> float:
 
 def island_gaps(labels: np.ndarray, max_px: int) -> np.ndarray:
     """For each island that covers at least one texel, the smallest number of empty texels between it and any other
-    island (8-neighbour steps), capped at 2 * max_px + 1 when no other island is that close."""
+    island (8-neighbour steps), capped at 2 * max_px + 1 when no other island is that close. Each step walks only the
+    texels the step before reached (the same order of neighbours, so the same owner wins); the whole-sheet walk
+    (_island_gaps_sheet) where there is no island or the labels are not 2-D or below 0."""
+    if labels.ndim != 2 or not (labels > 0).any() or labels.min() < 0:
+        return _island_gaps_sheet(labels, max_px)
+    h, w = labels.shape
+    width = w + 2
+    lab = labels > 0
+    full = np.ones((h + 2, width), bool)  # taken: an island's texel, or outside the sheet
+    full[1:-1, 1:-1] = lab
+    taken = full.ravel()
+    own = np.zeros((h + 2, width), labels.dtype)
+    own[1:-1, 1:-1] = labels
+    owner = own.ravel()
+    d = np.full((h + 2, width), -1, np.int32)
+    d[1:-1, 1:-1][lab] = 0
+    dist = d.ravel()
+    edge = np.zeros((h, w), bool)
+    for dy, dx in _neighbours():
+        edge |= ~full[1 + dy:h + 1 + dy, 1 + dx:w + 1 + dx]
+    y, x = np.nonzero(edge & lab)
+    front = (y + 1) * width + x + 1
+    for step in range(1, int(max_px) + 1):
+        reached = []
+        for dy, dx in _neighbours():
+            t = front + (dy * width + dx)
+            k = np.flatnonzero(~taken[t])
+            if len(k):
+                src, t = front[k], t[k]
+                taken[t] = True
+                owner[t] = owner[src]
+                dist[t] = step
+                reached.append(t)
+        if not reached:
+            break
+        front = np.concatenate(reached)
+    n = int(labels.max())
+    cap = 2 * int(max_px) + 1
+    gaps = np.full(n + 1, cap, dtype=np.int64)
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        a, b = own[1:-1, 1:-1], own[1 - dy:h + 1 - dy, 1 - dx:w + 1 - dx]
+        yy, xx = np.nonzero((a != b) & (a > 0) & (b > 0))
+        if not len(yy):
+            continue
+        g = d[yy + 1, xx + 1] + d[yy + 1 - dy, xx + 1 - dx]
+        np.minimum.at(gaps, a[yy, xx], g)
+        np.minimum.at(gaps, own[yy + 1 - dy, xx + 1 - dx], g)
+    present = np.bincount(labels.ravel(), minlength=n + 1) > 0
+    present[0] = False
+    return gaps[present]
+
+
+def _island_gaps_sheet(labels: np.ndarray, max_px: int) -> np.ndarray:
+    """island_gaps, every step over the whole sheet."""
     owner = labels.copy()
     dist = np.where(labels > 0, 0, -1).astype(np.int32)
     for step in range(1, int(max_px) + 1):

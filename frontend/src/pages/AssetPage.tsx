@@ -17,6 +17,7 @@ import { ViewerLookContext, ViewerPausedContext } from '../previewLight'
 import { categoryLabel, useRefData, type RefData } from '../refdata'
 import { hoverOn } from '../pipeline/hover'
 import { MovementSetting } from '../pipeline/MovementQuestion'
+import { AnswerGate } from '../assetAnswer'
 
 // A narrow window lets the whole page scroll instead of the step's own box (styles.css), so the step box only
 // scrolls when its overflow says so.
@@ -47,6 +48,9 @@ export default function AssetPage() {
   const [apDismissed, setApDismissed] = useState<string | null>(null) // updated_at of a dismissed paused card
   const [apBusy, setApBusy] = useState(false)
   const reloadTimer = useRef<number | null>(null)
+  // Asset answers: the asset the page shows now, and the gate that drops answers for any other asset or older ones.
+  const pageAidRef = useRef(aid)
+  const answers = useRef(new AnswerGate())
   const followRef = useRef<string | null>(null) // the autopilot stage the page last followed to
   const jobStatusRef = useRef(new Map<string, JobStatus>()) // last seen status per job id
   const autopilot = asset && asset.id === aid ? (asset.autopilot ?? null) : null
@@ -119,20 +123,29 @@ export default function AssetPage() {
   }, [])
 
   const reload = useCallback(async () => {
+    const ticket = answers.current.issue(aid)
     try {
       const a = await api.getAsset(aid)
+      // An answer for another asset, or older than one already shown, is dropped (the page may have moved on).
+      if (!answers.current.accept(ticket, pageAidRef.current)) return
       // A reload that started before a newer websocket state must not undo it.
       setAsset((cur) => (cur && cur.id === a.id && cur.autopilot ? { ...a, autopilot: newerAutopilot(cur.autopilot, a.autopilot ?? null) } : a))
       setError(null)
       if ('autopilot' in a) setApAvailable(true)
     } catch (e) {
-      setError(e)
+      if (answers.current.isCurrent(ticket, pageAidRef.current)) setError(e)
     }
   }, [aid])
 
   // Load the asset, then read the autopilot state once (this also finds out whether
   // the backend has the autopilot at all). After that the websocket pushes it.
   useEffect(() => {
+    // The page now shows this asset: a reload timer still pending for the last one would reload that one.
+    pageAidRef.current = aid
+    if (reloadTimer.current != null) {
+      window.clearTimeout(reloadTimer.current)
+      reloadTimer.current = null
+    }
     setApAvailable(null)
     setApDismissed(null)
     followRef.current = null

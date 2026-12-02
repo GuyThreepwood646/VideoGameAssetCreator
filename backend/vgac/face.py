@@ -445,7 +445,50 @@ def resize(img: np.ndarray, size: int, resample: int = Image.BOX) -> np.ndarray:
 
 
 def grow(seed: np.ndarray, allowed: np.ndarray, max_steps: int = 4000) -> np.ndarray:
-    """The part of `allowed` connected (4-neighbour) to `seed`."""
+    """The part of `allowed` connected (4-neighbour) to `seed`, at most max_steps steps from it: the connected parts of
+    allowed that the seed touches (cv2), or step by step (_grow_steps) where that could differ: an empty or not 2-D
+    array, a mask that is not boolean, no seed inside allowed, or a texel further than max_steps from the seed."""
+    cur = seed & allowed
+    if cur.dtype != bool or cur.ndim != 2 or cur.size == 0 or not cur.any():
+        return _grow_steps(seed, allowed, max_steps)
+    import cv2
+
+    n, lab = cv2.connectedComponents(allowed.astype(np.uint8), connectivity=4, ltype=cv2.CV_32S)
+    hit = np.zeros(n, bool)
+    hit[lab[cur]] = True
+    hit[0] = False
+    out = hit[lab]
+    if int(out.sum()) - int(cur.sum()) > max_steps and _further_than(cur, out, max_steps):
+        return _grow_steps(seed, allowed, max_steps)
+    return out
+
+
+def _further_than(start: np.ndarray, region: np.ndarray, steps: int) -> bool:
+    """Does some texel of region lie more than `steps` 4-neighbour steps from start, going through region only? Each
+    step reads only the texels the step before reached."""
+    h, w = region.shape
+    width = w + 2
+    inside = np.zeros((h + 2, width), bool)
+    inside[1:-1, 1:-1] = region
+    flat = inside.ravel()
+    seen = np.zeros_like(flat)
+    y, x = np.nonzero(start)
+    front = (y + 1) * width + x + 1
+    seen[front] = True
+    for _ in range(steps):
+        nb = np.concatenate([front + 1, front - 1, front + width, front - width])
+        nb = nb[flat[nb] & ~seen[nb]]
+        if nb.size == 0:
+            return False
+        nb = np.unique(nb)
+        seen[nb] = True
+        front = nb
+    nb = np.concatenate([front + 1, front - 1, front + width, front - width])
+    return bool((flat[nb] & ~seen[nb]).any())
+
+
+def _grow_steps(seed: np.ndarray, allowed: np.ndarray, max_steps: int = 4000) -> np.ndarray:
+    """grow, one texel ring per step over the whole array."""
     cur = seed & allowed
     for _ in range(max_steps):
         nxt = cur.copy()

@@ -29,11 +29,14 @@ from PIL import Image
 
 MODEL = "mediapipe_face_fp32.safetensors"
 TIMEOUT_S = 60.0
+# A card that timed out or failed is not asked again for this long; pictures in that time use the darkest-spot finder.
+DOWN_SECONDS = 300.0
 _card: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("facemarks_card", default=None)
 _local: contextvars.ContextVar[bool] = contextvars.ContextVar("facemarks_local", default=False)
 _local_lock = threading.Lock()  # one MediaPipe landmarker is shared by the threads that ask
 _cache: dict[str, dict[str, Any] | None] = {}
 _CACHE_MAX = 64
+_down: dict[str, float] = {}  # base_url -> monotonic time of its last timeout or failed run
 stats = {"asked": 0, "found": 0, "failed": 0}
 
 
@@ -144,13 +147,19 @@ def ask(img: np.ndarray, base_url: str, input_dir: str) -> dict[str, Any] | None
     key = hashlib.md5(arr.tobytes()).hexdigest()
     if key in _cache:
         return _cache[key]
+    went_down = _down.get(base_url)
+    if went_down is not None and time.monotonic() - went_down < DOWN_SECONDS:
+        stats["failed"] += 1  # the card did not answer lately: no wait for this picture
+        return None
     stats["asked"] += 1
     name = f"vgac_marks_{key[:12]}.png"
     path = Path(input_dir) / name
     out: dict[str, Any] | None = None
+    answered = False  # only an answer from the card is kept; a timeout or a failed run is asked again next time
     try:
         Image.fromarray(arr).save(path)
-        with httpx.Client(base_url=base_url, timeout=15.0) as c:
+        # Certificates are checked only for https: a plain http card has none to check.
+        with httpx.Client(base_url=base_url, timeout=15.0, verify=not base_url.startswith("http://")) as c:
             r = c.post("/prompt", json={"prompt": graph(name)})
             r.raise_for_status()
             pid = r.json()["prompt_id"]
@@ -171,18 +180,23 @@ def ask(img: np.ndarray, base_url: str, input_dir: str) -> dict[str, Any] | None
                 data = c.get("/view", params=im).content
                 masks.append(np.asarray(Image.open(io.BytesIO(data)).convert("L")) > 127)
         out = from_masks(*masks)
+        answered = True
         stats["found" if out else "failed"] += 1
-    except Exception:  # noqa: BLE001  (no card, no model: the darkest-spot finder is used)
+        _down.pop(base_url, None)
+    except Exception:  # noqa: BLE001  (no card, no model, timeout: the darkest-spot finder is used for this call)
         stats["failed"] += 1
+        _down[base_url] = time.monotonic()
         out = None
     finally:
         try:
             path.unlink(missing_ok=True)
         except OSError:
             pass
-    if len(_cache) >= _CACHE_MAX:
-        _cache.pop(next(iter(_cache)))
-    _cache[key] = out
+    # A timeout or a failed run is not an answer: keeping it would make this picture "no face" until a restart.
+    if answered:
+        if len(_cache) >= _CACHE_MAX:
+            _cache.pop(next(iter(_cache)))
+        _cache[key] = out
     return out
 
 
