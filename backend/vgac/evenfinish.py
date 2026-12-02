@@ -1,0 +1,230 @@
+"""Take the light out of a finished model's base colour (the finish pass). Nothing calls this module yet.
+
+numpy, OpenCV, Pillow and the app's own rasteriser (vgac.face). No card call is made here; the caller asks the card for the two
+copies of the contact sheet (an albedo copy, then a flat redraw) and hands them to solve().
+
+1. render()  eight orthographic pictures of the base colour with no lamp: six round the model at 12 degrees, one from above, one
+             from below. They go on one contact sheet of 512 px cells, exactly like the step 2 pictures.
+2. the card  the albedo copy of that sheet and, optionally, the flat redraw.
+3. stray()   read on the albedo copy before tidy: the share of each cell that is drawn away from the cut-out.
+4. tidy()    the albedo copy sometimes holds stray marks on the empty background: they are painted out away from the subject, so
+             only the subject's own outline decides the match.
+5. solve()   the step 2 recipe (evenlight) on the eight pictures as one set: registers, levels per material over all eight,
+             guards, two passes.
+6. bake()    every picture's change (a smooth gain per pixel, log2, per channel) is read at every texel that picture sees,
+             weighted by how squarely it faces the picture, faded to zero at outlines and depth steps, and averaged. Texels no
+             picture sees take the gain of the nearest seen texels that face the same way. The gain goes on the texture's own
+             pixels, so its detail stays.
+Only the base colour changes. Emission, normal, roughness, metallic and alpha are never touched. When solve() refuses (a cell
+under MATCH_MIN, or stray over STRAY_MAX) the texture is left byte for byte.
+
+bake() is cut in gains, fill and put so that a second texture on the same mesh (a separate hair map) can reuse the same
+pictures: gains reads the views, fill spreads the gain to texels no view sees from a chosen source, put writes it on a texture.
+"""
+from __future__ import annotations
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from . import evenlight as R
+from . import face
+
+METHOD = 1                          # the version of this recipe, written to the record
+SIZE = 768                          # pixels per render
+VIEWS = [(0, 12), (60, 12), (120, 12), (180, 12), (240, 12), (300, 12), (0, 72), (180, -50)]   # (yaw, tilt) degrees; front first
+TEXELS = 1024                       # the gain is worked out on this atlas and enlarged to the texture
+EDGE = 6                            # pixels over which a view fades out at outlines and depth steps
+DEPTH = .012                        # a texel is seen when it is within this share of the size of the nearest surface
+STEP = .04                          # a jump in depth larger than this share of the size is an outline
+SEEN = .08                          # under this weight a texel is filled from its neighbours
+MOST = 3.0                          # stops; evenlight itself stops at its CAP
+STRAY_MAX = 0.05                    # share of a cell drawn away from its cut-out above which the sheet is refused
+STRAY_DIFF = 26                     # a pixel this far from the empty background's median counts as drawn
+FILL_SEED = 5                       # OpenCV's random state right before the neighbour index is built: the same bytes every run
+
+
+def cameras(mesh, views=VIEWS, size=SIZE):
+    lo, hi = mesh["verts"].min(0), mesh["verts"].max(0)
+    c, r = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
+    out = []
+    for yaw, tilt in views:
+        cam = face.Camera(target=c, yaw_deg=yaw, scale=r, size=size, tilt_deg=tilt)
+        p, _ = cam.project(mesh["verts"])
+        s = max(np.ptp(p[:, 0]), np.ptp(p[:, 1])) / size
+        right, up, _ = cam.basis
+        mid = (p.min(0) + p.max(0)) / 2 - size / 2
+        target = c + right * mid[0] * r / size - up * mid[1] * r / size
+        out.append(face.Camera(target=target, yaw_deg=yaw, scale=r * s * 1.12, size=size, tilt_deg=tilt))
+    return out
+
+
+def render(mesh, tex, cam) -> Image.Image:
+    """One unlit picture as an RGBA cut-out, drawn at twice the size and brought down."""
+    big = face.Camera(target=cam.target, yaw_deg=cam.yaw_deg, scale=cam.scale, size=cam.size * 2, tilt_deg=cam.tilt_deg)
+    v = face.render_view(mesh, tex.astype(np.float64) / 255, big, 0)
+    z = lambda a: cv2.resize(a.astype(np.float32), (cam.size, cam.size), interpolation=cv2.INTER_AREA)
+    m = z(v["mask"])
+    rgb = np.stack([z(v["image"][..., k] * v["mask"]) for k in range(3)], -1) / np.maximum(m, 1e-4)[..., None]
+    return Image.fromarray(np.dstack([np.clip(rgb * 255 + .5, 0, 255).astype(np.uint8), np.clip(m * 255 + .5, 0, 255).astype(np.uint8)]), "RGBA")
+
+
+def sheet(cutouts) -> Image.Image:
+    return R.contact_sheet([R.over_grey(c)[0] for c in cutouts])
+
+
+def _far(m: np.ndarray, w: int) -> np.ndarray:
+    """Pixels of a cell that lie away from the cut-out (its alpha m, at the cell's size w)."""
+    return cv2.dilate((m > 8).astype(np.uint8), np.ones((2 * (w // 40) + 1,) * 2, np.uint8)) == 0
+
+
+def _cell_alpha(c: Image.Image, w: int) -> np.ndarray:
+    return cv2.resize(np.asarray(c.convert("RGBA").getchannel("A")), (w, w), interpolation=cv2.INTER_AREA)
+
+
+def tidy(albedo: Image.Image, cutouts) -> Image.Image:
+    a = np.asarray(albedo.convert("RGB")).copy()
+    cols = R.COLS[len(cutouts)]
+    w = a.shape[1] // cols
+    for i, c in enumerate(cutouts):
+        y, x = i // cols * w, i % cols * w
+        far = _far(_cell_alpha(c, w), w)
+        cell = a[y:y + w, x:x + w]
+        cell[far] = np.median(cell[far], 0) if far.any() else R.GREY
+    return Image.fromarray(a)
+
+
+def stray(albedo: Image.Image, cutouts) -> list[float]:
+    """Per cell, read on the albedo copy before tidy: the share of the cut-out's area that is drawn away from the cut-out, in
+    marks that touch it. tidy paints out the part of a wrong subject that lies outside the outline, which is the part that would
+    fail it, so a moved, too big or different subject has to be seen here."""
+    a = np.asarray(albedo.convert("RGB"))
+    cols = R.COLS[len(cutouts)]
+    w = a.shape[1] // cols
+    out = []
+    for i, c in enumerate(cutouts):
+        y, x = i // cols * w, i % cols * w
+        cell = a[y:y + w, x:x + w]
+        m = _cell_alpha(c, w)
+        far = _far(m, w)
+        bg = np.median(cell[far], 0) if far.any() else np.full(3, R.GREY, np.float64)
+        drawn = (np.abs(cell.astype(np.float32) - bg.astype(np.float32)).max(-1) > STRAY_DIFF).astype(np.uint8)
+        drawn = cv2.morphologyEx(drawn, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        n, lab = cv2.connectedComponents(drawn, connectivity=8)
+        touching = np.unique(lab[(m > 128) & (drawn > 0)])
+        touching = touching[touching > 0]
+        keep = np.isin(lab, touching) if len(touching) else np.zeros(drawn.shape, bool)
+        area = max(int((m > 128).sum()), 1)
+        out.append(float((keep & far).sum()) / area)
+    return out
+
+
+def texels(mesh, T=TEXELS):
+    ras = face.rasterise(face.uv_pixels(mesh["uv"], T), np.zeros(len(mesh["uv"])), mesh["faces"], T)
+    cov = ras["tri"] >= 0
+    X = face.interpolate(mesh["verts"], mesh["faces"], ras)[cov]
+    N = face.interpolate(mesh["vnormals"], mesh["faces"], ras)[cov]
+    return cov, X, N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
+
+
+def gather(mesh, X, N, cam, img, alpha):
+    """A view's pixels read at every texel: the value, and a weight (facing, seen, away from outlines)."""
+    ras = face.view_raster(mesh, cam)
+    m = ras["tri"] >= 0
+    z = np.where(m, ras["z"], 1e9)
+    p, dep = cam.project(X)
+    x, y = p[:, 0], p[:, 1]
+    xi, yi = np.clip(x.astype(int), 0, cam.size - 1), np.clip(y.astype(int), 0, cam.size - 1)
+    size = np.ptp(mesh["verts"], axis=0).max()
+    near = cv2.erode(np.where(m, z, -1e9).astype(np.float32), np.ones((3, 3), np.uint8))
+    far = cv2.dilate(np.where(m, z, 1e9).astype(np.float32), np.ones((3, 3), np.uint8))
+    inside = cv2.distanceTransform(((far - near < STEP * size) & (near > -1e8) & (alpha > .95)).astype(np.uint8), cv2.DIST_L2, 3)
+    seen = (dep <= z[yi, xi] + DEPTH * size) & (x > 1) & (y > 1) & (x < cam.size - 2) & (y < cam.size - 2)
+    w = np.where(seen, np.clip((cam.cos_to_camera(N, X) - .12) / .88, 0, 1) ** 2 * np.clip(inside[yi, xi] / EDGE, 0, 1), 0)
+    return face.sample(img, x, y), w
+
+
+def gains(mesh, X, N, cutouts, evened, views=VIEWS) -> tuple[np.ndarray, np.ndarray]:
+    """The views' gains (log2 stops, per channel) averaged at every texel: (g, W), W the summed weight."""
+    G, W = np.zeros((len(X), 3)), np.full(len(X), 1e-9)
+    for c, o, cam in zip(cutouts, evened, cameras(mesh, views, cutouts[0].width)):
+        a, b = np.asarray(c).astype(np.float32), np.asarray(o).astype(np.float32)
+        q = np.clip(np.log2((R.to_linear(b[..., :3]) + .003) / (R.to_linear(a[..., :3]) + .003)), -MOST, MOST)
+        v, w = gather(mesh, X, N, cam, q, a[..., 3] / 255)
+        G += v * w[:, None]
+        W += w
+    return G / W[:, None], W
+
+
+def fill(g, W, X, N, source, size: float | None = None) -> np.ndarray:
+    """Texels no view sees (W under SEEN) take the gain of the nearest source texels that face the same way. source holds
+    indices of seen texels; a sample of at most 40,000 of them builds the index. size is the model's largest extent (the
+    texel positions' own extent when None). Returns a new array."""
+    g = g.copy()
+    size = float(np.ptp(X, axis=0).max()) if size is None else size
+    ok = source[np.random.default_rng(0).choice(len(source), min(40000, len(source)), replace=False)]
+    key = lambda i: np.ascontiguousarray(np.c_[X[i] / size, N[i] * .12], np.float32)
+    cv2.setRNGSeed(FILL_SEED)
+    tree = cv2.flann.Index(key(ok), dict(algorithm=1, trees=4))
+    q = np.flatnonzero(W < SEEN)
+    for i in range(0, len(q), 100000):
+        part = q[i:i + 100000]
+        jj, dd = tree.knnSearch(key(part), 12, params=dict(checks=128))
+        k = 1 / (np.sqrt(np.maximum(dd, 0)) + 1e-3) ** 2
+        f = (g[ok][jj] * k[..., None]).sum(1) / k.sum(1, keepdims=True)
+        a = np.clip(W[part] / SEEN, 0, 1)[:, None]
+        g[part] = g[part] * a + f * (1 - a)
+    return g
+
+
+def put(tex, cov, g) -> np.ndarray:
+    """The gain spread past the island edges, enlarged to the texture, and 2 ** gain laid on its linear colour."""
+    T = cov.shape[0]
+    full = np.zeros((T, T, 3), np.float32)
+    full[cov] = g
+    _, lb = cv2.distanceTransformWithLabels((~cov).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    first = np.zeros((lb.max() + 1, 3), np.float32)
+    first[lb[cov]] = full[cov]
+    full = cv2.resize(np.where(cov[..., None], full, first[lb]), tex.shape[1::-1], interpolation=cv2.INTER_LINEAR)
+    return R.to_srgb(R.to_linear(tex) * 2 ** full)
+
+
+def bake(mesh, tex, cutouts, evened, views=VIEWS) -> np.ndarray:
+    cov, X, N = texels(mesh)
+    g, W = gains(mesh, X, N, cutouts, evened, views)
+    ok = np.flatnonzero(W > 1e-3)
+    if len(ok) < 100:
+        return tex
+    return put(tex, cov, fill(g, W, X, N, ok, float(np.ptp(mesh["verts"], axis=0).max())))
+
+
+def solve(cutouts, albedo: Image.Image, flat: Image.Image | None) -> tuple[list[Image.Image] | None, dict]:
+    """The step 2 recipe on the eight cut-outs as one set. albedo and flat are the card's copies of sheet(cutouts); flat may be
+    None. Returns the evened cut-outs (None when refused) and the record: why and match when refused, else match, match_flat
+    and passes. One group is built directly: two equal pictures must stay two cells."""
+    st = stray(albedo, cutouts)
+    pm = [R.over_grey(c) for c in cutouts]
+    g = R.Group([str(i) for i in range(len(cutouts))], list(cutouts), [p for p, _ in pm], [m for _, m in pm])
+    g.placed = R.place(g.pics, g.masks, tidy(albedo, cutouts))
+    m = R.matches(g.placed)
+    if min(m) < R.MATCH_MIN or round(max(st), 3) > STRAY_MAX:
+        return None, dict(why="match", match=min(m), stray=round(max(st), 3))
+    flats = [flat] if flat is not None else None
+    out, rec = R.solve([g], flats)
+    mf = rec["match_flat"]
+    return out[0], dict(match=min(m), match_flat=min(mf.values()) if mf else None, passes=rec["passes"],
+                        stray=round(max(st), 3), before=rec["before"], after=rec["after"])
+
+
+def wanted(params: dict, category_key: bool, engine: str | None, is_material: bool = False) -> bool:
+    """Whether the pass is asked for. The person's setting (params["even_finish"]) wins when it is set. Unset, it is off for an
+    imported model and when the person kept the light (params["delight"] == "keep"); else the category's own key. Never for a
+    material."""
+    if is_material:
+        return False
+    v = params.get("even_finish")
+    if v is not None:
+        return bool(v)
+    if engine == "upload" or params.get("delight") == "keep":
+        return False
+    return bool(category_key)
