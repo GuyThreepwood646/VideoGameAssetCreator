@@ -197,6 +197,7 @@ namespace Vgac.Starter
         {
             comfyInstall = new BackendComfyInstall(delegate(string a, int ms, Func<bool> c) { return RunComfyCli(a, ms, c); });
             root = projectRoot; this.port = port; this.gate = gate; this.exitAfter = exitAfter; this.stateOut = stateOut; this.keepStatus = keepStatus;
+            LogRoll.RollIfLarge(Path.Combine(root, "runtime", "logs", "setup.log"), LogRoll.MaxBytes, DateTime.Now);
             log = new SetupLog(root);
             Text = "VGAC status";
             Icon = AppIcon.Get(32);

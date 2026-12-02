@@ -70,6 +70,8 @@ public static partial class T
         SecondStartReachesTheFirst();
         HealthAnswersAreRead();
         BackendLivenessNeedsTwoMisses();
+        ReloadOnlyForANewBackend();
+        LogIsRenamedWhenLarge();
         RestartIsAskedWhenSomethingWouldBeLost();
         KillerWorksOnARealTree();
         SmallQuitAndStartRules();
@@ -471,6 +473,65 @@ public static partial class T
         Check(!mixed.Observe(false), "a miss after the reset is again one miss");
         Check(mixed.Up, "still up after a single miss following a reset");
         Check(!mixed.Observe(false) && !mixed.Up, "two misses in a row after the reset: down");
+    }
+
+    // The page reloads when a different backend process answers, not when the same one answered late. A slow backend
+    // (counted down, then answering as itself) keeps the page; a restart (new pid or start time) reloads it.
+    static void ReloadOnlyForANewBackend()
+    {
+        var slow = new BackendLiveness();
+        Check(!slow.ObserveBackend(true, "100|2026-12-01T10:00:00+00:00"), "the first answer loads nothing new");
+        Check(!slow.ObserveBackend(false, null) && !slow.ObserveBackend(false, null), "a slow spell: two misses");
+        Check(!slow.Up, "the slow backend counts as down");
+        Check(!slow.ObserveBackend(true, "100|2026-12-01T10:00:00+00:00"), "the same backend answers again: no reload");
+        Check(slow.Up, "and is up again");
+
+        var restarted = new BackendLiveness();
+        restarted.ObserveBackend(true, "100|2026-12-01T10:00:00+00:00");
+        restarted.ObserveBackend(false, null); restarted.ObserveBackend(false, null);
+        Check(restarted.ObserveBackend(true, "205|2026-12-01T10:05:00+00:00"), "a new backend after a down spell reloads");
+        Check(!restarted.ObserveBackend(true, "205|2026-12-01T10:05:00+00:00"), "and it does not reload again");
+
+        var quick = new BackendLiveness();
+        quick.ObserveBackend(true, "100|t1");
+        Check(quick.ObserveBackend(true, "101|t2"), "a backend that changed while up (a quick restart) reloads");
+        Check(!quick.ObserveBackend(true, "101|t2"), "the same new backend: no reload");
+
+        var unknown = new BackendLiveness();
+        unknown.ObserveBackend(true, "");
+        unknown.ObserveBackend(false, null); unknown.ObserveBackend(false, null);
+        Check(unknown.ObserveBackend(true, ""), "a backend with no identity reloads after a down spell, as before");
+
+        Check(!BackendIdentity.Differs("a|1", "a|1"), "equal identities are the same backend");
+        Check(BackendIdentity.Differs("a|1", "b|2"), "different identities are a new backend");
+        Check(BackendIdentity.Differs("", "a|1") && BackendIdentity.Differs("a|1", ""), "an unknown identity is taken as new");
+
+        Eq(HealthReader.Identity("{\"ok\":true,\"backend\":{\"pid\":4242,\"started_at\":\"2026-12-01T10:00:00+00:00\",\"restart_id\":null}}"),
+           "4242|2026-12-01T10:00:00+00:00", "the identity is pid and start time from /api/health");
+        Eq(HealthReader.Identity("{\"ok\":true}"), "", "no backend part: no identity");
+        Eq(HealthReader.Identity("not json"), "", "an unreadable answer: no identity");
+    }
+
+    // The setup log is renamed at start once it is over the size limit, and not before.
+    static void LogIsRenamedWhenLarge()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "vgac-logroll-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string log = Path.Combine(dir, "setup.log");
+            File.WriteAllText(log, new string('x', 2000));
+            Check(LogRoll.RollIfLarge(log, 1000, new DateTime(2026, 12, 1, 9, 30, 0)) != null, "a log over the limit is moved");
+            Check(!File.Exists(log), "the log name is free for a new log");
+            string moved = Path.Combine(dir, "setup-20261201-093000.log");
+            Check(File.Exists(moved) && new FileInfo(moved).Length == 2000, "the old content is kept under a dated name");
+
+            File.WriteAllText(log, new string('y', 500));
+            Check(LogRoll.RollIfLarge(log, 1000, DateTime.Now) == null, "a log under the limit stays");
+            Check(File.Exists(log), "and is not moved");
+            Check(LogRoll.RollIfLarge(Path.Combine(dir, "missing.log"), 1000, DateTime.Now) == null, "no log, nothing to move");
+        }
+        finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
     }
 
     static void HealthAnswersAreRead()
