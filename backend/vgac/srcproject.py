@@ -2169,12 +2169,14 @@ def neck_handover(atlas: Atlas, parts: dict[str, Any], zone: dict[str, Any]) -> 
     top = float(ch["nose_y"]) - 0.5 * float(ch["L"])  # from the chin
     front = (r < 0.7 * ch["width"]) & (atlas.nrm @ fwd > 0.5) & ~atlas.is_gut & ((dh + db) > 1e-9)
     share, hs = [], []
+    on = np.flatnonzero(front)  # each step reads only the front texels, in the same order
+    yf, hf, bf = y[on], dh[on], db[on]
     for yb in np.arange(top, y0 - 0.06, -0.005):
-        s_ = front & (y <= yb) & (y > yb - 0.005)
+        s_ = (yf <= yb) & (yf > yb - 0.005)
         if s_.sum() < 10:
             continue
         hs.append(yb - 0.0025)
-        share.append(float(np.median(dh[s_] / (dh[s_] + db[s_]))))
+        share.append(float(np.median(hf[s_] / (hf[s_] + bf[s_]))))
     if len(share) < 3 or max(share) < 0.9 or min(share) > 0.1:
         return None
     share_, hs_ = np.array(share), np.array(hs)
