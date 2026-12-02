@@ -93,3 +93,25 @@ def test_report_endpoint_answers_and_404s_an_unknown_job(client, monkeypatch):
     r = client.get("/api/report")
     assert r.status_code == 200 and "VGAC bug report" in r.json()["text"]
     assert client.get("/api/report", params={"job_id": "no-such-job"}).status_code == 404
+
+
+def test_log_tail_is_the_last_lines_read_from_the_end(tmp_path, monkeypatch):
+    # A small block and a short tail, so the read crosses block boundaries inside multi-byte characters.
+    monkeypatch.setattr(report, "LOG_LINES", 5)
+    monkeypatch.setattr(report, "LOG_BLOCK", 7)
+    lines = [f"line {n} \u00e9\u00e8 end" for n in range(60)]
+    _write_log(tmp_path, lines)
+    assert report._log_tail(tmp_path) == lines[-5:]
+
+
+def test_log_tail_does_not_read_the_whole_log(tmp_path, monkeypatch):
+    _write_log(tmp_path, [f"entry {n} " + "x" * 300 for n in range(5000)])  # about 1.5 MB
+
+    def whole(self, *a, **kw):
+        raise AssertionError("the whole log was read")
+
+    monkeypatch.setattr(report.Path, "read_text", whole)
+    tail = report._log_tail(tmp_path)
+    assert len(tail) == report.LOG_LINES
+    assert tail[-1].startswith("entry 4999 ")
+    assert tail[0].startswith("entry 4800 ")
