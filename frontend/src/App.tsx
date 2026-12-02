@@ -120,7 +120,7 @@ function FirstRunOverlay() {
             </div>
           </li>
         </ol>
-        <div className="muted small">The "Your next step" card on every asset tells you what to do. Hover any "i" for what a word means, or open the Glossary at the top.</div>
+        <div className="muted small">The "Your next step" card on every asset tells you what to do. Tap or point at any "i" for what a word means, or open the Glossary at the top.</div>
         <div className="row-gap">
           <button type="button" className="primary" onClick={closeGuide} autoFocus>
             Got it

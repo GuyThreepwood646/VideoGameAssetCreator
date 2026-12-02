@@ -64,7 +64,7 @@ export default function ModelsPanel({ onChanged, onClose }: { onChanged?: () => 
         prompt: 'a simple friendly knight standing straight, arms slightly out, plain background',
       })
       await api.recordTestCharacter(asset.id, null)
-      await api.startAutopilot(asset.id)
+      await api.startAutopilot(asset.id, { stop_on: 'block', until_stage: 'export' })
       for (let i = 0; i < 720; i++) {
         await new Promise((r) => setTimeout(r, 5000))
         const st = await api.getAutopilot(asset.id)
