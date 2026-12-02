@@ -28,6 +28,8 @@ import struct
 from pathlib import Path
 from typing import Any
 
+from . import atomicfile
+
 import numpy as np
 from PIL import Image
 
@@ -62,7 +64,7 @@ def flip_green_png(src: Path | str, dest: Path | str | None = None) -> Path:
     """Invert the green channel of a normal map PNG; in place without dest."""
     out = Path(dest) if dest is not None else Path(src)
     data, _ = _flip_image_bytes(Path(src).read_bytes())
-    out.write_bytes(data)
+    atomicfile.write_bytes_atomic(out, data)
     return out
 
 
@@ -97,7 +99,7 @@ def _write_glb(p: Path, gltf: dict[str, Any], views: list[dict[str, Any]], bin_d
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((4 - len(js) % 4) % 4)
     total = 12 + 8 + len(js) + 8 + len(new_bin)
-    p.write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
+    atomicfile.write_bytes_atomic(p, struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
                   + struct.pack("<I", len(new_bin)) + b"BIN\x00" + bytes(new_bin))
 
 
@@ -129,7 +131,7 @@ def glb_flip_normal_green(glb: Path | str, dest: Path | str | None = None) -> in
     idx = glb_normal_images(p) if got is not None else []
     if not idx:
         if out != p:
-            shutil.copy2(p, out)
+            atomicfile.copy_atomic(p, out)
         return 0
     gltf, bin_data = got
     images, views = gltf["images"], gltf.get("bufferViews") or []

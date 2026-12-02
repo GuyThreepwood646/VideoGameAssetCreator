@@ -17,6 +17,8 @@ from typing import Any, Iterable
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import atomicfile
+
 VIEW_YAW = {"front": 0, "left": 90, "back": 180, "right": 270}
 
 
@@ -827,7 +829,7 @@ def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, me
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((4 - len(js) % 4) % 4)
     total = 12 + 8 + len(js) + 8 + len(new_bin)
-    p.write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
+    atomicfile.write_bytes_atomic(p, struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
                   + struct.pack("<I", len(new_bin)) + b"BIN\x00" + bytes(new_bin))
     return True
 

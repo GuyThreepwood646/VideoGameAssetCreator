@@ -877,6 +877,8 @@ export type RefineBody = { instruction: string; view?: string; views?: string[];
 // POST /api/versions/{vid}/fix-plan: the one redraw instruction for the ticked failed checks. `dropped` are ticks that could not be joined.
 export type FixPlan = { instruction: string | null; used: string[]; snippets: string[]; dropped: { check: string; reason: string; text: string }[]; words: number; max_changes: number }
 export type DeleteResult = { ok: boolean; deleted: string }
+// The 409 body of a delete while work is going on: which steps of which assets, and whether a stop is still under way.
+export type BusyAsset = { asset_id: string; asset_name: string; category: string; steps: { stage: StageId | null; status: 'queued' | 'running' | 'autopilot' }[] }
 export type RunResult = { job: Job; version: Version }
 // The Shape tab (WP-26): the parameters sent to the server, the preview's cut start per arm, and the log a separated
 // version carries (metrics.shape_log).
@@ -923,6 +925,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       const d = detail as { detail?: unknown; error?: unknown; message?: unknown }
       const text = d?.detail ?? d?.error ?? d?.message
       if (typeof text === 'string') message = text
+      else if (typeof (text as { message?: unknown } | undefined)?.message === 'string') message = (text as { message: string }).message
       else if (text) message = JSON.stringify(text)
     } catch {
       // not JSON
@@ -1079,7 +1082,10 @@ export const api = {
   getProject: (id: string) => get<Project>(`/api/projects/${id}`),
   updateProject: (id: string, body: Partial<Pick<Project, 'name' | 'style_lock' | 'platform_target' | 'unity_project_path' | 'unity_settings'>>) =>
     put<Project>(`/api/projects/${id}`, body),
-  deleteProject: (id: string) => del<DeleteResult>(`/api/projects/${id}`),
+  deleteProject: (id: string, stop = false) => del<DeleteResult>(`/api/projects/${id}${stop ? '?stop=true' : ''}`),
+  assetBusy: (id: string) => get<{ busy: BusyAsset[] }>(`/api/assets/${id}/busy`),
+  projectBusy: (id: string) => get<{ busy: BusyAsset[] }>(`/api/projects/${id}/busy`),
+  stopProject: (id: string) => post<{ stopped: string[]; assets: string[] }>(`/api/projects/${id}/stop`, {}),
 
   // Folders inside a project (PL-195)
   listFolders: (pid: string) => get<ProjectFolder[]>(`/api/projects/${pid}/folders`),
@@ -1136,7 +1142,7 @@ export const api = {
   createVariant: (aid: string, body: { change: string; name?: string }) => post<VariantResult>(`/api/assets/${aid}/variants`, body),
   updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>> & { size?: AssetSize }) =>
     put<Asset>(`/api/assets/${id}`, body),
-  deleteAsset: (id: string) => del<DeleteResult>(`/api/assets/${id}`),
+  deleteAsset: (id: string, stop = false) => del<DeleteResult>(`/api/assets/${id}${stop ? '?stop=true' : ''}`),
 
   // Autopilot
   startAutopilot: (aid: string, body: AutopilotBody = {}) => post<AutopilotState>(`/api/assets/${aid}/autopilot`, body),

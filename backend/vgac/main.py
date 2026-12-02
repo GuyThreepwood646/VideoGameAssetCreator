@@ -12,7 +12,7 @@ import shutil
 from contextlib import asynccontextmanager
 from email.utils import formatdate
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import psutil
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session, selectinload
 from . import restart as restart_mod
 from . import serverlog
 from . import report as bug_report_mod
-from . import __version__, asset_size, autopilot, cardmem, change_resolve, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, read_change, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, read_change, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -928,13 +928,60 @@ def delete_folder(fid: str, db: Session = Depends(get_session)) -> dict[str, Any
     return {"ok": True, "deleted": fid}
 
 
+async def _delete_busy_aware(ids: list[str], what: str, stop: bool, remove: Callable[[Session], None]) -> None:
+    """The shared delete of an asset or a project. Busy work is refused with the list of busy steps (409); with `stop`
+    it is stopped first, the delete waits up to assetdelete.WAIT_LIMIT for running steps to end, and answers 409
+    "still stopping" if some do not. The final check and the delete run under the queue's lock."""
+    try:
+        if not stop:
+            assetdelete.refuse_if_busy(ids, what)
+        else:
+            assetdelete.stop_now(ids)
+            await asyncio.to_thread(assetdelete.wait_until_idle, ids)
+        await asyncio.to_thread(assetdelete.delete_when_idle, ids, what, remove)
+    except assetdelete.Busy as e:
+        raise HTTPException(409, e.payload) from e
+
+
 @app.delete("/api/projects/{pid}")
-def delete_project(pid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    p = _project(db, pid)
-    db.delete(p)
-    db.commit()
+async def delete_project(pid: str, stop: bool = False) -> dict[str, Any]:
+    with session_factory()() as db:
+        _project(db, pid)
+        ids = list(db.scalars(select(Asset.id).where(Asset.project_id == pid)))
+
+    def remove(db: Session) -> None:
+        p = db.get(Project, pid)
+        if p is None:
+            raise HTTPException(404, "project not found")
+        db.delete(p)
+        db.commit()
+
+    await _delete_busy_aware(ids, "project", stop, remove)
     library.remove_tree(library.project_dir(pid))
     return {"ok": True, "deleted": pid}
+
+
+@app.get("/api/projects/{pid}/busy")
+def project_busy(pid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """What is going on in the project's assets (the same `busy` list the delete answers 409 with); empty when idle."""
+    _project(db, pid)
+    return {"busy": assetdelete.busy_steps(db, list(db.scalars(select(Asset.id).where(Asset.project_id == pid))))}
+
+
+@app.get("/api/assets/{aid}/busy")
+def asset_busy(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    _asset(db, aid)
+    return {"busy": assetdelete.busy_steps(db, [aid])}
+
+
+@app.post("/api/projects/{pid}/stop")
+async def stop_project(pid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Stop all: the autopilot and every queued or running step of every asset in the project. Nothing made is lost."""
+    _project(db, pid)
+    ids = list(db.scalars(select(Asset.id).where(Asset.project_id == pid)))
+    busy = assetdelete.busy_steps(db, ids)
+    stopped = assetdelete.stop_now([b["asset_id"] for b in busy])
+    return {"stopped": stopped, "assets": [b["asset_id"] for b in busy]}
 
 
 # ---------------------------------------------------------------------------
@@ -1135,13 +1182,18 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
 
 
 @app.delete("/api/assets/{aid}")
-def delete_asset(aid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    a = _asset(db, aid)
-    pid = a.project_id
-    # Items come off the characters that list them; a deleted character leaves its items unlinked.
-    items.forget_asset(db, a)
-    db.delete(a)
-    db.commit()
+async def delete_asset(aid: str, stop: bool = False) -> dict[str, Any]:
+    with session_factory()() as db:
+        pid = _asset(db, aid).project_id
+
+    def remove(db: Session) -> None:
+        a = _asset(db, aid)
+        # Items come off the characters that list them; a deleted character leaves its items unlinked.
+        items.forget_asset(db, a)
+        db.delete(a)
+        db.commit()
+
+    await _delete_busy_aware([aid], "asset", stop, remove)
     library.remove_tree(library.asset_dir(pid, aid))
     return {"ok": True, "deleted": aid}
 

@@ -33,7 +33,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from . import face
+from . import atomicfile, face
 
 K_LAB = np.array([0.5, 1.0, 1.0])  # Lab distances count lightness half, as face.py does
 
@@ -1348,7 +1348,7 @@ def glb_replace_normal(glb: Path | str, normal_png: Path | str) -> bool:
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((4 - len(js) % 4) % 4)
     total = 12 + 8 + len(js) + 8 + len(new_bin)
-    p.write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
+    atomicfile.write_bytes_atomic(p, struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I", len(js)) + b"JSON" + js
                   + struct.pack("<I", len(new_bin)) + b"BIN\x00" + bytes(new_bin))
     return True
 

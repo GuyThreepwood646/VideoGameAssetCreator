@@ -1970,3 +1970,25 @@ export function jobKindPlain(kind: string, instance: string, gpuName?: string | 
   const where = instance === 'host' ? 'on this PC' : gpuName ? `on ${gpuName}` : `on graphics card ${instance}`
   return `${what}, ${where}`
 }
+
+// Deleting an asset or a project while its steps are queued or running (PL-290): the dialog names what is going on,
+// says what deleting does, and offers to stop first.
+export const DELETE_BUSY_TEXT = {
+  assetTitle: 'This asset is still working',
+  projectTitle: 'This project is still working',
+  assetBody: 'Deleting stops these first, and what they have made so far is lost.',
+  projectBody: 'Deleting stops all of them first, and what they have made so far is lost.',
+  waiting: 'waiting',
+  running: 'running',
+  autopilot: 'running by itself',
+  autopilotName: 'The autopilot',
+  otherStep: 'Another job',
+  assetDelete: 'Stop and delete',
+  projectDelete: 'Stop all and delete',
+  assetStop: 'Stop only',
+  projectStop: 'Stop all',
+  cancel: 'Cancel',
+  stopping: 'Stopping...',
+  stillStopping: 'It is still stopping. Nothing was deleted.',
+  tryAgain: 'Try again',
+}

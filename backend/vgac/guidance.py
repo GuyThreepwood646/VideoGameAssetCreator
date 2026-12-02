@@ -1893,3 +1893,11 @@ NODE_PACK = {
             "ComfyUI you linked, press Node packs, then Go ahead. The old files are backed up first; then restart ComfyUI."),
     "updated": "vgac-nodes was updated. Restart ComfyUI so it loads the new nodes.",
 }
+
+
+# Deleting an asset or a project while a step is queued or running would leave files behind and let the step keep
+# writing into a folder being removed (PL-290). The answer lists the busy steps; the dialog offers to stop them first.
+DELETE_BUSY_ASSET = "This asset is still working. Deleting it stops its work first, and what that work has made so far is lost."
+DELETE_BUSY_PROJECT = "This project is still working. Deleting it stops the work of its assets first, and what that work has made so far is lost."
+DELETE_STILL_STOPPING = "It is still stopping. Nothing was deleted. Try again in a moment."
+ASSET_GONE = "This asset was deleted, so nothing more can be started for it."

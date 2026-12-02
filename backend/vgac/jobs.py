@@ -55,7 +55,7 @@ from typing import Any, Awaitable, Callable
 import psutil
 from sqlalchemy import func, select
 
-from . import cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
+from . import assetlock, cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
 from .comfy import JOB_PROMPTS, ComfyClient, withdraw_job_prompts
 from .config import Settings, get_settings
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Job, Version, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
@@ -1437,7 +1437,12 @@ class JobQueue:
         if instance not in self.instances():
             raise ValueError(f"unknown instance {instance!r}; known: {self.instances()}")
         parse_kind(kind)
-        with session_factory()() as db:
+        with assetlock.lock, session_factory()() as db:   # the lock a delete takes: no job for an asset that is going
+            if not assetlock.asset_exists(db, asset_id):
+                from . import guidance  # late: guidance loads the data files
+                from .pipeline import Conflict  # late: pipeline imports this module
+
+                raise Conflict(guidance.ASSET_GONE)
             job = Job(instance=instance, kind=kind, asset_id=asset_id, version_id=version_id, status="queued",
                       payload_json=json.dumps(payload or {}), message=message or "")
             cardlog.planned(job)
