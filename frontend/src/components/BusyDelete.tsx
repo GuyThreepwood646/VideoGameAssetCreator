@@ -1,24 +1,14 @@
-// Delete for an asset or a project that may be working (PL-290). An idle one is deleted after the usual confirmation.
-// A busy one answers 409 with the steps that are going; this dialog names them and offers "Stop and delete", "Stop only"
-// and "Cancel". Deleting with stop waits for the steps to end; if some do not end in time the dialog says so and offers
-// another try.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, ApiError, type BusyAsset, type StageInfo } from '../api'
+// The dialog for deleting an asset or a project while its steps are queued or running. It names the steps that are
+// going and offers "Stop and delete", "Stop only" and "Cancel" (the project's: "Stop all and delete", "Stop all").
+import { useEffect, useRef } from 'react'
+import type { BusyAsset, StageInfo } from '../api'
 import { DELETE_BUSY_TEXT as T, stagePlainFor } from '../help'
 import { useRefData } from '../refdata'
-import { useConfirm, type ConfirmOptions } from './Confirm'
 
 export type BusyTarget = { kind: 'asset' | 'project'; id: string; name: string }
 export type BusyResult = 'deleted' | 'stopped' | 'cancelled'
 
-type Shown = { target: BusyTarget; busy: BusyAsset[]; message: string; phase: 'ask' | 'stopping' | 'still' | 'error'; resolve: (r: BusyResult) => void }
-
-function busyFrom(e: unknown): { busy: BusyAsset[]; message: string; still: boolean } | null {
-  if (!(e instanceof ApiError) || e.status !== 409) return null
-  const d = (e.body as { detail?: { busy?: BusyAsset[]; message?: string; still_stopping?: boolean } } | null)?.detail
-  if (!d || !Array.isArray(d.busy)) return null
-  return { busy: d.busy, message: d.message ?? '', still: !!d.still_stopping }
-}
+export type Shown = { target: BusyTarget; busy: BusyAsset[]; message: string; phase: 'ask' | 'stopping' | 'still' | 'error'; resolve: (r: BusyResult) => void }
 
 function stepText(status: string): string {
   return status === 'queued' ? T.waiting : status === 'autopilot' ? T.autopilot : T.running
@@ -31,77 +21,7 @@ function stepLine(a: BusyAsset, stages: StageInfo[] | undefined): string {
     .join(', ')
 }
 
-// `confirmFirst` is today's confirmation for an idle one.
-export function useBusyDelete(): { run: (t: BusyTarget, confirmFirst: ConfirmOptions) => Promise<BusyResult>; dialog: ReactNode } {
-  const confirm = useConfirm()
-  const [shown, setShown] = useState<Shown | null>(null)
-  const del = (t: BusyTarget, stop: boolean) => (t.kind === 'asset' ? api.deleteAsset(t.id, stop) : api.deleteProject(t.id, stop))
-
-  const attempt = async (t: BusyTarget, stop: boolean, resolve: (r: BusyResult) => void) => {
-    setShown((s) => (s ? { ...s, phase: stop ? 'stopping' : s.phase } : s))
-    try {
-      await del(t, stop)
-      setShown(null)
-      resolve('deleted')
-    } catch (e) {
-      const b = busyFrom(e)
-      if (b) setShown({ target: t, busy: b.busy, message: b.message, phase: b.still ? 'still' : 'ask', resolve })
-      else setShown({ target: t, busy: [], message: e instanceof Error ? e.message : String(e), phase: 'error', resolve })
-    }
-  }
-
-  const run = useCallback(
-    async (t: BusyTarget, confirmFirst: ConfirmOptions): Promise<BusyResult> => {
-      // Nothing is deleted before the person has chosen: the busy state is read first. Busy shows the busy dialog;
-      // idle shows the usual confirmation, and a busy answer to the delete itself (the state changed meanwhile) shows
-      // the busy dialog too.
-      let busy: BusyAsset[] = []
-      try {
-        busy = (await (t.kind === 'asset' ? api.assetBusy(t.id) : api.projectBusy(t.id))).busy
-      } catch {
-        busy = []
-      }
-      return new Promise<BusyResult>((resolve) => {
-        if (busy.length > 0) {
-          setShown({ target: t, busy, message: '', phase: 'ask', resolve })
-          return
-        }
-        void (async () => {
-          if (!(await confirm.ask(confirmFirst))) return resolve('cancelled')
-          await attempt(t, false, resolve)
-        })()
-      })
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [confirm.ask],
-  )
-
-  const close = (r: BusyResult) => {
-    shown?.resolve(r)
-    setShown(null)
-  }
-  const stopOnly = async () => {
-    if (!shown) return
-    try {
-      await (shown.target.kind === 'asset' ? api.stopAsset(shown.target.id) : api.stopProject(shown.target.id))
-      close('stopped')
-    } catch (e) {
-      setShown({ ...shown, phase: 'error', message: e instanceof Error ? e.message : String(e) })
-    }
-  }
-
-  return {
-    run,
-    dialog: (
-      <>
-        {confirm.dialog}
-        {shown && <BusyDialog shown={shown} onDelete={() => void attempt(shown.target, true, shown.resolve)} onStopOnly={() => void stopOnly()} onCancel={() => close('cancelled')} />}
-      </>
-    ),
-  }
-}
-
-function BusyDialog({ shown, onDelete, onStopOnly, onCancel }: { shown: Shown; onDelete: () => void; onStopOnly: () => void; onCancel: () => void }) {
+export function BusyDialog({ shown, onDelete, onStopOnly, onCancel }: { shown: Shown; onDelete: () => void; onStopOnly: () => void; onCancel: () => void }) {
   const isAsset = shown.target.kind === 'asset'
   const { ref: refData } = useRefData()
   const ref = useRef<HTMLDivElement>(null)

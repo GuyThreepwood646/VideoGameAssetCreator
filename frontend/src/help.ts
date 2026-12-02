@@ -1971,7 +1971,7 @@ export function jobKindPlain(kind: string, instance: string, gpuName?: string | 
   return `${what}, ${where}`
 }
 
-// Deleting an asset or a project while its steps are queued or running (PL-290): the dialog names what is going on,
+// Deleting an asset or a project while its steps are queued or running: the dialog names what is going on,
 // says what deleting does, and offers to stop first.
 export const DELETE_BUSY_TEXT = {
   assetTitle: 'This asset is still working',

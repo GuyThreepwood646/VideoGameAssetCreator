@@ -1,4 +1,4 @@
-"""Deleting an asset or a project while work is going on (PL-290).
+"""Deleting an asset or a project while work is going on.
 
 A delete never removes files a step is still writing. Without `stop` a busy asset is refused with the list of its
 busy steps; with `stop` its work is stopped first, the delete waits a limited time for running steps to end, and then

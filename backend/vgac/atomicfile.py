@@ -1,4 +1,4 @@
-"""Replacing a file in one step, so a reader sees the old file or the new one and never half of it (PL-290).
+"""Replacing a file in one step, so a reader sees the old file or the new one and never half of it.
 A leaf module (no imports from this package) because the picture and model code that needs it is itself imported by
 the database module."""
 

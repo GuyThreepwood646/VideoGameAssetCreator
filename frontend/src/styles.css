@@ -5700,7 +5700,7 @@ textarea::placeholder {
 .bugreport-actions button, .bugreport-start button { min-height: 44px; }
 .bugreport-actions a { min-height: 44px; display: inline-flex; align-items: center; }
 
-/* Delete while work is going on (PL-290): the step list and the three buttons, which wrap on a narrow window. */
+/* Delete while work is going on: the step list and the three buttons, which wrap on a narrow window. */
 .busy-steps {
   margin: 0 0 var(--s2);
   padding-left: var(--s4);

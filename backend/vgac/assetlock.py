@@ -1,5 +1,5 @@
 """The one lock that queueing a job and deleting an asset both take, so a delete never lands between "nothing is
-running" and a new step being queued for the same asset (PL-290)."""
+running" and a new step being queued for the same asset."""
 
 from __future__ import annotations
 
