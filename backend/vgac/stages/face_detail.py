@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .. import cheekfill, face, facecloseup, facemarks, imaging, quality, srcproject
+from .. import cheekfill, face, facecloseup, facemarks, imaging, quality, srcproject, steptime
 from ..tools import ToolError
 from ..comfy import ComfyClient, ComfyError
 from ..graphs.qwen_edit import compose_graph, edit_graph
@@ -1568,9 +1569,12 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
     except Exception:  # noqa: BLE001  (no card: the darkest-spot finder)
         token = None
     before = dict(facemarks.stats)
+    early: list[Early] = []
     try:
-        out = await _run(sc, glb, maps, rec, params, hair_plan, face_detail_seed, after_relayout, body_painted)
+        out = await _run(sc, glb, maps, rec, params, hair_plan, face_detail_seed, after_relayout, body_painted, early)
     finally:
+        for e in early:  # not taken (other arguments, a stop or an error): its Blender is not left running
+            e.stop()
         facemarks.done(token)
         HEAD_YAW.reset(yaw_token)
     fd = (out.get("metrics") or {}).get("face_detail")
@@ -1582,7 +1586,7 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
 
 async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any], params: dict[str, Any],
                hair_plan: dict[str, Any] | None = None, face_detail_seed: int | None = None,
-               after_relayout: Any = None, body_painted: bool = False) -> dict[str, Any]:
+               after_relayout: Any = None, body_painted: bool = False, early: list[Early] | None = None) -> dict[str, Any]:
     """The pass on the prepared model `glb` (changed in place) with the current maps. Returns {files: {key: path},
     metrics: {"face_detail": {...}}, relayout: bool, base_color_size: int, layout: the relayout report or None}. Never
     raises for a reason that should not fail the clean-up step (those are recorded as skipped); Stop still stops it.
@@ -1593,7 +1597,8 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     after_relayout: async (glb, maps) -> maps, called once the texture has been packed again and every map baked onto
     the new layout, before the face is painted: prep paints the picture onto the body again there (vgac/srcproject.py
     run_again), because that bake softens it. body_painted: prep painted the model from its pictures, so the painted
-    face fades out earlier on the cheeks (FACING_OVER_PICTURES)."""
+    face fades out earlier on the cheeks (FACING_OVER_PICTURES). early: the Early started here is put in it, for the
+    caller to stop."""
     t0 = time.time()
     out_dir = sc.dir / "face"
     cutout = srcproject.pass_picture(sc)
@@ -1641,6 +1646,13 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     guide = guide_picture(sc, params, own) if reachable else None
     closeup: dict[str, Any] = {"wanted": guide is not None or own is not None or closeup_wanted(params, crop_px, wanted),
                                "needed_texels": wanted}
+    if closeup["wanted"] and after_relayout is not None and early is not None:
+        # The relayout and the body's second paint, while the close-up is made: with the plan a used close-up leads to
+        # (facecloseup.guard counts the face's pixels on the model's front, as inspect does); kept only when it holds.
+        guess = plan_density(choice, budget_tex, atlas, round(float(found["face_width_px"]), 1))
+        args = relayout_args(face_gain(found, guess, atlas), hair_plan, atlas)
+        if args is not None:
+            early.append(Early(sc, Path(glb), dict(maps), found["face_triangles"], args, out_dir, after_relayout))
 
     def use_closeup(guard: dict[str, Any], fallback: Path) -> Path:
         # the close-up with any feature that sat a little off moved back onto the painting's place
@@ -1865,25 +1877,24 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     # B. How many texels the face gets, and the layout to give them.
     src_px = closeup.get("source_face_px") if source == "closeup" else crop_px
     plan = plan_density(choice, budget_tex, atlas, src_px)
-    scale = plan["ship"] / atlas  # the face's texels across at the shipped size, per texel at the atlas size
-    gain = face.gain_needed(found["face_width_texels"] * scale, plan["target"], HIGH_GAIN_MOST if plan["level"] == "high" else 3.0)
+    gain = face_gain(found, plan, atlas)
     work_glb, work_maps, relayout = Path(glb), dict(maps), None
     layout_report: dict[str, Any] | None = None
     hair_wants = bool(hair_plan) and float(hair_plan.get("gain") or 1.0) > 1.0
-    if gain >= GAIN_MIN or hair_wants:
+    args = relayout_args(gain, hair_plan, atlas)
+    ahead = await early[0].take(args) if early else None
+    if args is not None:
         sc.progress(0.82, "Giving the face more of the texture" if not hair_wants else "Giving the face and the hair more of the texture")
-        (out_dir / "face_points.json").write_text(json.dumps(found["face_triangles"]), encoding="utf-8")
-        (out_dir / "face_maps.json").write_text(json.dumps({k: str(p) for k, p in maps.items()}), encoding="utf-8")
         new_glb = out_dir / "face.glb"
-        hair_args: list[Any] = ["--hair-points", hair_plan["points"], "--hair-gain", hair_plan["gain"]] if hair_wants else []
-        try:
-            await sc.blender("faceuv.py", [glb, new_glb, "--points", out_dir / "face_points.json", "--maps", out_dir / "face_maps.json",
-                                           "--gain", round(gain, 3) if gain >= GAIN_MIN else 1.0, "--tex", atlas,
-                                           "--padding", imaging.unwrap_padding(atlas),
-                                           "--margin", imaging.dilation_px(atlas), "--max-loss", MAX_LOSS, *hair_args], log_name="faceuv.log")
-            faceuv_error = None
-        except ToolError as e:  # a script error keeps the texture layout as it is, as a missing report did; recorded
-            faceuv_error = str(e)[-500:]
+        faceuv_error = None
+        if ahead is None:
+            (out_dir / "face_points.json").write_text(json.dumps(found["face_triangles"]), encoding="utf-8")
+            (out_dir / "face_maps.json").write_text(json.dumps({k: str(p) for k, p in maps.items()}), encoding="utf-8")
+            try:
+                await sc.blender("faceuv.py", [glb, new_glb, "--points", out_dir / "face_points.json", "--maps", out_dir / "face_maps.json",
+                                               *args], log_name="faceuv.log")
+            except ToolError as e:  # a script error keeps the texture layout as it is, as a missing report did; recorded
+                faceuv_error = str(e)[-500:]
         rep_path = out_dir / "face_report.json"
         relayout = json.loads(rep_path.read_text()) if rep_path.is_file() and faceuv_error is None else None
         layout_report = relayout if faceuv_error is None else {"layout_mode": "unchanged", "error": faceuv_error}
@@ -1893,7 +1904,10 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         else:
             relayout = None
     if relayout and after_relayout is not None:
-        work_maps = await after_relayout(work_glb, work_maps)
+        if ahead is None:
+            work_maps = await after_relayout(work_glb, work_maps)
+        elif ahead["relaid"] is not None:  # painted while the close-up was made (Early)
+            work_maps = {**work_maps, "base_color": ahead["relaid"]}
     if plan["ship"] > atlas:
         # 4096 base colour where the platform allows it: the atlas's base colour enlarged, then the face painted at 4096
         up = out_dir / "base_color_atlas_up.png"
@@ -2042,6 +2056,133 @@ def side_pictures(sc: StageContext) -> dict[str, Path]:
         if p is not None and Path(p).is_file():
             out[name] = Path(p)
     return out
+
+
+def face_gain(found: dict[str, Any], plan: dict[str, Any], atlas: int) -> float:
+    """How many times the face's texels across must grow for the plan (face.gain_needed)."""
+    scale = plan["ship"] / atlas  # the face's texels across at the shipped size, per texel at the atlas size
+    return face.gain_needed(found["face_width_texels"] * scale, plan["target"], HIGH_GAIN_MOST if plan["level"] == "high" else 3.0)
+
+
+def relayout_args(gain: float, hair_plan: dict[str, Any] | None, atlas: int) -> list[Any] | None:
+    """The arguments of blender/faceuv.py after its files, or None when the layout is left alone."""
+    hair_wants = bool(hair_plan) and float(hair_plan.get("gain") or 1.0) > 1.0
+    if not (gain >= GAIN_MIN or hair_wants):
+        return None
+    hair_args: list[Any] = ["--hair-points", hair_plan["points"], "--hair-gain", hair_plan["gain"]] if hair_wants else []
+    return ["--gain", round(gain, 3) if gain >= GAIN_MIN else 1.0, "--tex", atlas, "--padding", imaging.unwrap_padding(atlas),
+            "--margin", imaging.dilation_px(atlas), "--max-loss", MAX_LOSS, *hair_args]
+
+
+EARLY_DIR = "early"  # the face folder's own folder for the relayout made while the close-ups are drawn
+EARLY_LOG = "faceuv_early.log"
+
+
+class Early:
+    """The relayout and the body's second paint (after_relayout) run while the close-ups are drawn, in their own folder,
+    with the arguments the close-up is expected to lead to. take() gives them to the pass only when its own arguments
+    turn out the same, by moving the files to where the pass would have written them; otherwise, and on a stop or an
+    error, stop() kills its Blender and nothing of it is read (a second paint already under way ends in its folder)."""
+
+    def __init__(self, sc: StageContext, glb: Path, maps: dict[str, Path], points: list[Any], args: list[Any],
+                 out_dir: Path, after_relayout: Any):
+        self.sc, self.args, self.out_dir, self.dir = sc, args, out_dir, out_dir / EARLY_DIR
+        self.procs: list[Any] = []
+        self.record: dict[str, Any] = {"dir": self.dir}
+        self.taken = False
+        self.task = asyncio.ensure_future(self._work(glb, maps, points, after_relayout))
+
+    def _started(self, proc: Any) -> None:
+        self.procs.append(proc)
+        self.sc.ctx.register_process(proc)  # a stop of the job kills it too
+
+    async def _work(self, glb: Path, maps: dict[str, Path], points: list[Any], after_relayout: Any) -> dict[str, Any] | None:
+        from ..tools import run_blender
+
+        d = self.dir
+        (d / "srcproject").mkdir(parents=True, exist_ok=True)
+        (d / "face_points.json").write_text(json.dumps(points), encoding="utf-8")
+        (d / "face_maps.json").write_text(json.dumps({k: str(p) for k, p in maps.items()}), encoding="utf-8")
+        new_glb = d / "face.glb"
+        try:
+            await asyncio.to_thread(run_blender, self.sc.settings, "faceuv.py",
+                                    [glb, new_glb, "--points", d / "face_points.json", "--maps", d / "face_maps.json", *self.args],
+                                    self.sc.dir / EARLY_LOG, 3600, self._started)
+        except ToolError:
+            return None  # the pass meets the same error on its own path
+        rep_path = d / "face_report.json"
+        if not rep_path.is_file():
+            return None
+        rep = json.loads(rep_path.read_text())
+        if rep.get("layout_mode") == "unchanged" or not new_glb.is_file():
+            return {"maps": None}
+        maps_ = {k: Path(p) for k, p in (rep.get("rebake_maps") or {}).items() if Path(p).is_file()}
+        t0 = time.monotonic()
+        await after_relayout(new_glb, maps_, early=self.record)
+        return {"maps": maps_, "seconds": time.monotonic() - t0}
+
+    def stop(self) -> None:
+        """Kill its Blender if it still runs, end the task and remove its folder and log; harmless once it has been
+        taken. A second paint already under way finds its folder gone and writes nothing."""
+        for p in self.procs:
+            try:
+                if p.poll() is None:
+                    p.kill()
+            except Exception:  # noqa: BLE001  (already gone)
+                pass
+        if not self.task.done():
+            self.task.cancel()
+        if not self.taken:
+            shutil.rmtree(self.dir, True)
+            (self.sc.dir / EARLY_LOG).unlink(missing_ok=True)
+
+    def _move(self) -> None:
+        """Every file the relayout wrote, to the face folder, its report naming the files where they now are."""
+        src, dst = os.path.abspath(self.dir), os.path.abspath(self.out_dir)  # as blender/faceuv.py writes them
+
+        def moved(v: Any) -> Any:
+            if isinstance(v, str) and v.startswith(src):
+                return dst + v[len(src):]
+            if isinstance(v, dict):
+                return {k: moved(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [moved(x) for x in v]
+            return v
+
+        for f in self.dir.iterdir():
+            if f.is_file():
+                os.replace(f, self.out_dir / f.name)
+        rep = self.out_dir / "face_report.json"
+        report = moved(json.loads(rep.read_text()))
+        with open(rep, "w") as f:
+            json.dump(report, f, indent=1)
+        log = self.sc.dir / EARLY_LOG
+        if log.is_file():
+            os.replace(log, self.sc.dir / "faceuv.log")
+
+    async def take(self, args: list[Any] | None) -> dict[str, Any] | None:
+        """When this relayout is the one the pass asks for (args): its files moved to the face folder and
+        {relaid: the body's second paint (its place) or None}. Otherwise None, and the pass makes its own."""
+        if args != self.args:
+            self.stop()
+            return None
+        try:
+            got = await self.task
+        except (JobCancelled, asyncio.CancelledError):
+            raise
+        except Exception:  # noqa: BLE001  (the pass's own path makes it again, and meets the error itself)
+            got = None
+        if got is None:
+            return None
+        self.taken = True
+        await asyncio.to_thread(self._move)
+        relaid = None
+        if got["maps"] is not None:
+            commit = self.record.get("commit")
+            relaid = commit() if commit is not None else None
+            steptime.add(self.sc, "second_compose", got["seconds"])
+        await asyncio.to_thread(shutil.rmtree, self.dir, True)  # emptied: nothing of it is left to read
+        return {"relaid": relaid}
 
 
 def _skipped(reason: str, t0: float, extra: dict[str, Any] | None = None) -> dict[str, Any]:

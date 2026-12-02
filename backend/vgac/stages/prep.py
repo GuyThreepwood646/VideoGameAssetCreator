@@ -519,7 +519,9 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                                                look, surface["delight"], surface["pbr_fix"], light_after, keep_normal, head_args)
             body_views.pop("cheek", None)  # it was measured on the layout before the shrink
 
-        async def paint_body_again(glb_: Path, maps_: dict[str, Path]) -> dict[str, Path]:
+        async def paint_body_again(glb_: Path, maps_: dict[str, Path], early: dict[str, Any] | None = None) -> dict[str, Path]:
+            if early is not None:  # ahead of time, beside the close-up draws: the face pass times it when it is used
+                return await srcproject.run_again(sc, glb_, maps_, body_views, early)
             with steptime.part(sc, "second_compose"):
                 return await srcproject.run_again(sc, glb_, maps_, body_views)
 

@@ -3489,16 +3489,25 @@ async def fit_for_glow(sc: Any, glb: Path, current: dict[str, Path], params: dic
                              "seconds": (r.get("metrics") or {}).get("srcproject_seconds")})
 
 
-async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, Any] | None) -> dict[str, Path]:
+async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, Any] | None,
+                    early: dict[str, Any] | None = None) -> dict[str, Path]:
     """After the face pass has packed the texture again (stages/face_detail.py): the same pictures painted onto the new
     layout, so the bake onto it is not the last word on the body's sharpness. `glb` and `maps` are the newly laid out
-    model and its maps; returns the maps with the base colour replaced when it applies. Never fails the step."""
+    model and its maps; returns the maps with the base colour replaced when it applies. Never fails the step.
+
+    early: run ahead of time in the folder early["dir"], which may still be thrown away: nothing outside it is written
+    and kept is not changed. early["commit"]() is then set: it does what this call leaves undone (kept, the metric, the
+    picture moved to its place) and returns the picture's place, or None when nothing was applied."""
     base = maps.get("base_color")
     if not kept or not kept.get("views") or base is None:
         return maps
+    real = kept
+    if early is not None:
+        kept = dict(kept)
     kept.pop("cheek", None)
     t0 = time.time()
-    out = sc.dir / "srcproject" / "base_color_relaid.png"
+    place = sc.dir / "srcproject" / "base_color_relaid.png"
+    out = place if early is None else Path(early["dir"]) / "srcproject" / place.name
 
     def work() -> dict[str, Any]:
         mesh = face.load_mesh(glb)
@@ -3513,7 +3522,22 @@ async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, A
         r = await asyncio.to_thread(work)
     except Exception as e:  # noqa: BLE001
         r = {"applied": False, "reason": f"failed: {str(e)[:200]}"}
-    sc.set_metrics(srcproject_again={**r, "seconds": round(time.time() - t0, 1)})
+    record = {**r, "seconds": round(time.time() - t0, 1)}
+    if early is None:
+        sc.set_metrics(srcproject_again=record)
+    else:
+        def commit() -> Path | None:
+            real.pop("cheek", None)
+            if "cheek" in kept:
+                real["cheek"] = kept["cheek"]
+            sc.set_metrics(srcproject_again=record)
+            if not r["applied"]:
+                return None
+            place.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(out, place)
+            return place
+
+        early["commit"] = commit
     if not r["applied"]:
         return maps
     await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=out)
