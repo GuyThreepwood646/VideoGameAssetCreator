@@ -236,8 +236,10 @@ def test_grid_knobs_and_size_knob_by_category():
     # The grid replaces the size knob and the pivot knob for scenery; the surface knobs stay.
     assert "environment" not in prep["size_m"]["categories"] and "environment" not in prep["size_m"]["by_category"]
     assert "environment" not in prep["pivot"]["categories"]
-    for name in ("face_yaw", "symmetric", "delight", "pbr_fix", "rebake"):
+    for name in ("face_yaw", "delight", "pbr_fix", "rebake"):
         assert "environment" in prep[name]["categories"], name
+    # Mirroring the halves would double a building, so scenery does not offer it.
+    assert "environment" not in prep["symmetric"]["categories"]
     v = reference.validate_params("prep", {"grid_m": "1", "grid_footprint": "2x1", "grid_height": "0.5", "size_m": 2.0, "pivot": "base"},
                                   category="environment")
     assert v == {"grid_m": 1, "grid_footprint": "2x1", "grid_height": 0.5}
