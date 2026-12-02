@@ -369,7 +369,7 @@ async def _cutout(sc: StageContext, image: Path) -> None:
 async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
     """Is the picture ready for 3D? One subject, whole in frame, big enough, and for people arms away from the body
     (readiness.concept_checks, all warnings). Written as metrics.checks with the gate summary."""
-    from .. import quality, readiness
+    from .. import compose, quality, readiness
 
     cutout = cutout or sc.file("cutout")
     if cutout is None:
@@ -379,7 +379,7 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
         held = getattr(getattr(sc, "asset", None), "held_item", None) or {}
         checks = await asyncio.to_thread(readiness.concept_checks, cutout, sc.category,
                                          (held.get("label") or "item") if held else None,
-                                         getattr(getattr(sc, "asset", None), "face_matters", None) is not False)
+                                         compose.face_matters(sc) is not False)
     except (OSError, ValueError) as e:  # an unreadable cutout: no readiness checks, never a failed picture
         sc.set_metrics(readiness_error=str(e)[:200])
         return
@@ -390,7 +390,8 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
     if light is not None:
         checks.append(light)
     params = getattr(getattr(sc, "version", None), "params", None) or {}
-    if params.get("source") == "compose":
+    # A drawing from the person's one picture changes it on purpose, so it is not compared with it; nor is a copy of one.
+    if params.get("source") == "compose" and not compose.drawn(getattr(sc, "version", None)):
         pics = [(r.get("role", "other"), sc.file(f"compose_{i}")) for i, r in enumerate(params.get("compose_roles") or [], start=1)]
         match = await asyncio.to_thread(compose_check, [(r, f) for r, f in pics if f is not None], cutout)
         if match is not None:
@@ -410,9 +411,9 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
 def _hair_check(sc: StageContext, cutout: Path) -> dict[str, Any] | None:
     """Hair over the eyes (vgac/hairpic.py), for characters with head hair whose description does not ask for it,
     and not when the face does not matter. Never fails the picture: anything unexpected means no check."""
-    from .. import hairpic
+    from .. import compose, hairpic
 
-    if getattr(getattr(sc, "asset", None), "face_matters", None) is False:
+    if compose.face_matters(sc) is False:
         return None
     try:
         params = getattr(getattr(sc, "version", None), "params", None) or {}
@@ -603,10 +604,12 @@ async def _face_check(sc: StageContext, cutout: Path) -> dict[str, Any] | None:
     """The face is drawn (vgac/hairpic.face_check): for the looks whose face block asks for the check, a close-up of the
     head goes to the local vision model (graphs.judge, Gemma 3) on the judge's card. Never fails the picture: anything
     unexpected means no check; only a cancelled job stops it."""
-    from .. import hairpic
+    from .. import compose, hairpic
     from ..comfy import ComfyClient
     from ..graphs.judge import judge_graph
 
+    if compose.completed(getattr(sc, "version", None)) and compose.face_matters(sc) is False:
+        return None  # the drawing's own answer: the asset does not have it yet while the drawing is checked
     try:
         params = getattr(getattr(sc, "version", None), "params", None) or {}
         text = (params.get("prompt_override") or "").strip() or (getattr(sc.asset, "prompt", "") or "")
@@ -811,7 +814,14 @@ def _has_compose_pictures(sc: StageContext) -> bool:
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
+    from .. import compose
+
     parent = sc.parent
+    if compose.drawn(parent):
+        # A drawing from the person's picture is drawn again from that picture (Draw it again), never fine-tuned.
+        from .. import guidance
+
+        raise ValueError(guidance.PARTIAL_NO_FINE_TUNE)
     source = (parent.params or {}).get("source") if parent is not None else None
     if source in ("compose", "compose_edit") and params.get("prompt_override"):
         # Other words would paint over the person's pictures; the autopilot's Fix path does not pass through main.py.

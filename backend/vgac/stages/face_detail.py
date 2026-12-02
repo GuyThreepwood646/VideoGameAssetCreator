@@ -740,7 +740,15 @@ def guided_tries(photo: bool) -> list[tuple[str, str]]:
 
 
 def compose_face_picture(sc: StageContext) -> Path | None:
-    """The face feature photo, when the first picture was combined from feature photos and one of them was the face."""
+    """The face feature photo, when the first picture was combined from feature photos and one of them was the face; or
+    the face of the person's picture a drawing was made from (files.face_crop), also through edits and upscales of it."""
+    from .. import library
+
+    for v in sc.iter_lineage(include_self=False):
+        if v.stage == "concept" and (v.files or {}).get("face_crop"):
+            p = library.version_file(v, "face_crop", sc.settings)
+            if p is not None and Path(p).is_file():
+                return Path(p)
     for v in sc.iter_lineage(include_self=False):
         if v.stage != "concept":
             continue

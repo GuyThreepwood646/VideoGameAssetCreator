@@ -1,6 +1,7 @@
 // "Start this step over": the plain rules behind its button and form. No React here, so the rules can be tested alone.
 import { STAGES, type Asset, type AutopilotState, type StageId, type Version } from '../api'
 import type { GuideState } from './GuidePanel'
+import { isDrawn } from '../pictureBuild'
 
 // The button's shape in each state. `reason` is shown next to a button that cannot be used, in plain words.
 export type StartOverState = { kind: 'open' } | { kind: 'stop' } | { kind: 'disabled'; reason: string } | { kind: 'link'; reason: string }
@@ -67,11 +68,19 @@ export function redoNote(asset: Asset, from: StageId, name: (s: StageId) => stri
   return `Your own ${what} is kept: ${notRun} not run again. Made again: ${again}. ${instead}`
 }
 
-// What kind of step 1 picture this is, for Try again (backend compose.repeat): the person's own, one combined from their
-// pictures, or null for a picture the app painted (also one made bigger, which "Upscale it" marks as an upload).
-export function pictureKind(asset: Asset, picture: Version | null | undefined): 'own' | 'combined' | null {
+// What kind of step 1 picture this is, for Try again (backend compose.repeat): drawn by the app from the person's one
+// picture (the mark says so, on the picture, the one it was made bigger from, or the drawing it is an edit of; a failed,
+// stopped or copied drawing too), the person's own, one combined from their pictures, or null for a picture the app
+// painted (also one made bigger, which "Upscale it" marks as an upload).
+export function pictureKind(asset: Asset, picture: Version | null | undefined): 'own' | 'combined' | 'drawn' | null {
   if (!picture) return null
   const byId = new Map((asset.stages?.concept ?? []).map((v) => [v.id, v]))
+  const climbed = new Set<string>()
+  for (let d: Version | undefined = picture; d && !climbed.has(d.id); ) {
+    climbed.add(d.id)
+    if (isDrawn(d)) return 'drawn'
+    d = byId.get(d.params?.upscaled_from as string) ?? (d.params?.source === 'compose_edit' && d.parent_version_id ? byId.get(d.parent_version_id) : undefined)
+  }
   const seen = new Set<string>()
   let v = picture
   for (;;) {

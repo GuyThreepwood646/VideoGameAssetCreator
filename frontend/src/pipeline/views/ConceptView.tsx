@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { libraryUrl, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { PictureViewer, Zoomable } from '../../components/PictureViewer'
-import { HOVER_BEFORE_LABEL, hoverEdit, modelLabel } from '../../help'
+import { DRAWN, HOVER_BEFORE_LABEL, hoverEdit, modelLabel } from '../../help'
+import { isDrawn } from '../../pictureBuild'
 import { useRefData } from '../../refdata'
 import { editLoraApplied } from '../../editLoras'
 import { addonsNotUsed } from '../Addons'
@@ -17,6 +18,8 @@ export function ConceptView({ version }: { version: Version }) {
   // A vehicle that got the hover pads edit: the painter's own drawing is the viewer's second picture.
   const hover = hoverEdit(version)
   const before = hover ? libraryUrl(hover.before) : null
+  // A drawing from the person's picture: the painter's own picture before the background was taken out.
+  const raw = isDrawn(version) ? libraryUrl(version.files.drawn) : null
   // Add-ons this run asked for that the painter could not use, or that the app does not know.
   const { ref } = useRefData()
   const catalog = ref?.stages.find((s) => s.id === 'concept')?.adjust_schema.find((p) => p.type === 'addons')?.catalog
@@ -75,9 +78,16 @@ export function ConceptView({ version }: { version: Version }) {
           </button>
         </div>
       )}
+      {raw && (
+        <div>
+          <button type="button" className="small-btn" disabled={!src} onClick={() => setFull(before ? 2 : 1)}>
+            {DRAWN.raw}
+          </button>
+        </div>
+      )}
       {full !== null && src && (
         <PictureViewer
-          items={[{ src, label: cutout ? 'Cutout' : 'Picture' }, ...(before ? [{ src: before, label: HOVER_BEFORE_LABEL }] : [])]}
+          items={[{ src, label: cutout ? 'Cutout' : 'Picture' }, ...(before ? [{ src: before, label: HOVER_BEFORE_LABEL }] : []), ...(raw ? [{ src: raw, label: DRAWN.raw }] : [])]}
           start={full}
           checker={cutout}
           onClose={() => setFull(null)}

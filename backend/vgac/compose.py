@@ -19,6 +19,12 @@ pictures, nothing is redrawn: the person's picture is step 1 as it came and the 
 The edit model reads at most three pictures (COMPOSE_MAX). With more, the first two (in role order: character, face,
 body, outfit, other) go in on their own and the rest are laid side by side on one sheet as the third picture; the
 prompt says so and the version records it (metrics.compose).
+
+A step 1 picture drawn from the person's one picture (vgac/partial.py: the whole thing from part of it, or the whole picture
+changed as asked) is the same job with one picture and a mark, metrics.drawn {for, replaces, applied, answers, shows,
+category, guide}, written when the version is made. `_complete` draws it; the answers reach the asset only when the drawing
+succeeds and is kept (`after_drawing`, and pipeline.select through `apply`); `draw` is the one way a drawing is started
+again.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import library, people, pipeline, redo, uploads
+from . import guidance, library, partial, people, pipeline, redo, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
 from .graphs.qwen_edit import COMPOSE_MAX, compose_graph, meaning_graph
@@ -141,6 +147,9 @@ async def run(sc, params: dict[str, Any]) -> None:
         if f is None:
             raise FileNotFoundError(f"picture {i + 1} to combine is missing")
         paths.append(f)
+    if mark(sc.version).get("shows"):
+        await _complete(sc, p, paths[0])
+        return
     plan = plan_inputs(roles)
     seed = int(p.get("seed") or random_seed())
     width = int(p.get("width") or 1024)
@@ -224,9 +233,77 @@ async def hover_pass(sc, src, prompt: str, seed: int, dest, width: int = 1024, h
     return out
 
 
+async def _complete(sc, p: dict[str, Any], original) -> None:
+    """Draw the step 1 picture the mark asks for from the person's one picture: the whole thing from a part (a person to
+    the app's stick figure), or the whole picture changed as asked. Then the cut-out, which must have kept the drawing,
+    on plain grey as image.png, and for a person's part the face of the given picture kept as face_crop (only the guide of
+    the step 4 close-up)."""
+    from . import pose_control
+    from .graphs.qwen_edit import edit_graph
+    from .stages import concept
+    from .stages.base import random_seed
+    from .stages.picture_loras import edit_loras
+
+    m = mark(sc.version)
+    if m.get("category") != sc.asset.category:
+        raise ValueError(guidance.PARTIAL_KIND_CHANGED)
+    given = m.get("answers") or {}
+    part = (given.get("build") or {}).get("shows") == "part"
+    seed = int(p.get("seed") or random_seed())
+    if part:
+        width, height = partial.size(sc.asset.category)
+    else:
+        with Image.open(original) as im:
+            width, height = edit_size(*im.size)
+    tag = sc.version.id[:8]
+    names = [await sc.stage_input(original, f"vgac_{tag}_compose_1.png")]
+    guide = part and bool(m.get("guide"))
+    if guide:
+        g = sc.dir / "compose_guide.png"
+        pose_control.skeleton(width, height).save(g)
+        sc.register("compose_guide", g)
+        names.append(await sc.stage_input(g, f"vgac_{tag}_compose_guide.png"))
+    prompt = partial.prompt(sc, m, p.get("words"), len(names) if guide else None)
+    sc.set_params(seed=seed, width=width, height=height, prompt=prompt, model="qwen_edit", source="compose")
+    sc.use_model("qwen_edit")
+    sc.use_model("qwen_lightning_lora")
+    loras = await edit_loras(sc, "edit_addons", p)
+    message = "drawing the whole thing from your picture" if part else "changing your picture as you asked"
+    sc.progress(0.05, message)
+    if part:
+        graph = compose_graph(names, prompt, seed, sc.prefix("compose"), width=width, height=height, loras=loras)
+    else:
+        graph = edit_graph(names[0], prompt, seed, sc.prefix("compose"), width=width, height=height, loras=loras)
+    entry = await sc.comfy(graph, message=message, base=0.05, span=0.6)
+    drawn_png = await sc.download_image(entry, "save", sc.dir / "drawn.png")
+    sc.register("drawn", drawn_png)
+    roles = list(p.get("compose_roles") or [])[:1]
+    sc.set_metrics(seed=seed, model="qwen_edit", source="compose", elapsed_seconds=entry.get("elapsed_seconds"),
+                   prompt_id=entry.get("prompt_id"), prompt_final=prompt, models=list(sc.models_used.values()),
+                   compose={"pictures": 1, "inputs": [[r["role"] for r in roles]], "sheet": False,
+                            "crops": [r.get("crop") for r in roles],
+                            "whole_with_others": [bool(r.get("whole_with_others")) for r in roles]})
+    await concept._cutout(sc, drawn_png)
+    cut = sc.file("cutout")
+    if cut is None or not partial.cut_ok(cut, guide):
+        raise ValueError(guidance.PARTIAL_NOT_CUT)
+    with Image.open(cut) as c:
+        image = uploads.save_png(uploads.flatten(c.copy()), sc.dir, "image.png")
+    sc.register("image", image)
+    if (part and sc.asset.category == "humanoid" and roles and roles[0].get("role") == "character"
+            and partial.head_shown(sc.asset.prompt, given.get("face_matters"))):
+        with Image.open(original) as im:
+            rgb = im.convert("RGB")
+        box = partial.face_box(rgb)
+        if box is not None:
+            sc.register("face_crop", uploads.save_png(rgb.crop(box), sc.dir, "face_crop.png"))
+
+
 async def adjust(sc, params: dict[str, Any]) -> None:
     """Fine-tune of a combined picture: the same pictures again (copied from the parent) with the changed settings."""
     parent = sc.parent
+    if drawn(parent):
+        raise ValueError(guidance.PARTIAL_NO_FINE_TUNE)
     roles = list((parent.params or {}).get("compose_roles") or [])
     for i in range(len(roles)):
         src = library.version_file(parent, f"compose_{i + 1}", sc.settings)
@@ -320,6 +397,18 @@ def repeat(db: Session, a: Asset, v: Any) -> list[dict[str, Any]] | None:
         seen.add(origin)
         v = db.get(Version, origin)
     source = (v.params or {}).get("source")
+    found = origin_of(db, v)
+    if found is not None and drawn(found):
+        refuse(db, a)
+        newest = answers(a)
+        if newest is None:
+            raise pipeline.Conflict(guidance.PARTIAL_OTHER_KIND)
+        roles, files = originals(db, v)
+        if len(files) != 1:
+            raise pipeline.Conflict(guidance.PARTIAL_SEVERAL)
+        with Image.open(files[0]) as im:
+            picture = im.copy()
+        return [draw(db, a, picture, roles[0], newest, None)]
     if source in ("upload", "upload_edit", "from_model"):
         raise pipeline.Conflict(YOUR_OWN)
     if source not in ("compose", "compose_edit"):
@@ -341,9 +430,12 @@ def repeat(db: Session, a: Asset, v: Any) -> list[dict[str, Any]] | None:
 
 
 def start(db: Session, a: Asset, features: Checked, picture: Image.Image | None, seed: int | None = None,
-          edit_addons: dict[str, str] | None = None) -> dict[str, Any]:
+          edit_addons: dict[str, str] | None = None, answers: dict[str, Any] | None = None, replaces: str = "",
+          applied: bool = False, role: dict[str, Any] | None = None) -> dict[str, Any]:
     """The one step 1 picture combined from the feature photos (the person's main picture first, as "character"):
-    {job, version}. The asset's description gives the words; `edit_addons` is the person's LoRAs for combining."""
+    {job, version}. The asset's description gives the words; `edit_addons` is the person's LoRAs for combining.
+    With `answers` (a drawing from the one picture, partial.py) the version gets its mark before the job is queued, and
+    the words are the person's own words for that drawing; `role` keeps the picture's role (a lone face photo)."""
     from .stages.base import random_seed
 
     if edit_addons is None:
@@ -354,17 +446,220 @@ def start(db: Session, a: Asset, features: Checked, picture: Image.Image | None,
         by_default = list(edit_addons or {})
     else:
         by_default = []
-    pairs = ([({"role": "character", "note": None}, picture)] if picture is not None else []) + list(features)
+    first_role = dict(role) if role else {"role": "character", "note": None}
+    pairs = ([(first_role, picture)] if picture is not None else []) + list(features)
     roles = [r for r, _ in pairs]
     words = (a.prompt or "").strip() or None
+    build = (answers or {}).get("build")
+    if build:
+        words = partial.own_words(a, build) or None
     v = pipeline.new_version(db, a, "concept", None, {"source": "compose", "compose_roles": roles, "words": words,
                                                        "seed": int(seed if seed is not None else random_seed()),
                                                        "readiness_block": True,
                                                        **({"edit_addons": edit_addons} if edit_addons else {}),
                                                        **({"edit_addons_by_default": by_default} if by_default else {})})
+    if answers is not None:
+        drawn_mark = {"for": v.id, "replaces": replaces, "applied": applied, "answers": dict(answers)}
+        if build:
+            drawn_mark.update(shows=build["shows"], drawing=bool(build.get("drawing")), category=a.category,
+                              guide=build["shows"] == "part" and partial.guided(a.category))
+        library.update_metrics(v, drawn=drawn_mark)
+        db.commit()
     folder = library.version_dir(a, v, get_settings())
     for i, (_, img) in enumerate(pairs, start=1):
         _register(db, v, f"compose_{i}", uploads.save_png(uploads.flatten(img) if img.mode == "RGBA" else img, folder, f"compose_{i}.png"))
     job = pipeline.submit(db, a, v, "compose", {"params": {}})
     db.refresh(v)
     return {"job": job_to_dict(job), "version": version_to_dict(v)}
+
+
+# --- a step 1 picture drawn from the person's one picture (partial.py) ---------------------------------------------------
+
+ANSWER_KEYS = ("build", "movement", "face_matters", "wears_armour")
+DRAWN_KINDS = ("concept.compose", "concept.upload")
+
+
+def mark(v: Any) -> dict[str, Any]:
+    """The version's metrics.drawn: what was asked of a drawing from the person's one picture, or of using it as it is."""
+    return dict(((getattr(v, "metrics", None) or {}).get("drawn")) or {})
+
+
+def drawn(v: Any) -> bool:
+    """A picture drawn from the person's one picture, or a copy of one (a variant)."""
+    return bool(mark(v).get("shows"))
+
+
+def completed(v: Any) -> bool:
+    """Drawn, and this very version is the drawing (not a variant's copy of it)."""
+    m = mark(v)
+    return bool(m.get("shows")) and m.get("for") == getattr(v, "id", None)
+
+
+def _newest_drawn(a: Asset) -> Version | None:
+    found = [v for v in a.versions if v.stage == "concept" and drawn(v)]
+    return max(found, key=lambda v: v.created_at) if found else None
+
+
+def answers(a: Asset) -> dict[str, Any] | None:
+    """The newest answers: the build of the newest drawn step 1 version, whatever its status, with the other answers from
+    the same mark while it is not applied and from the asset once it is; `edit_addons` that version's, {} when none.
+    None when nothing was drawn, or it was drawn for another kind of asset."""
+    v = _newest_drawn(a)
+    if v is None:
+        return None
+    m = mark(v)
+    if m.get("category") != a.category:
+        return None
+    given = m.get("answers") or {}
+    out: dict[str, Any] = {"build": given.get("build")}
+    if m.get("applied"):
+        out.update(movement=a.movement, face_matters=a.face_matters, wears_armour=a.wears_armour)
+    else:
+        out.update({k: given.get(k) for k in ANSWER_KEYS[1:]})
+    out["edit_addons"] = dict((v.params or {}).get("edit_addons") or {})
+    return out
+
+
+def face_matters(sc: Any) -> bool | None:
+    """The answer to The face matters: the mark's on a completion (not on the asset yet while it is checked), else the
+    asset's."""
+    v = getattr(sc, "version", None)
+    if completed(v):
+        return (mark(v).get("answers") or {}).get("face_matters")
+    return getattr(getattr(sc, "asset", None), "face_matters", None)
+
+
+def origin_of(db: Session, v: Any) -> Version | None:
+    """The version whose own folder holds the person's picture(s) this one comes from: up through upscales, then
+    parents, to the one with compose_1 or a plain upload."""
+    seen: set[str] = set()
+    while v is not None and v.id not in seen:
+        seen.add(v.id)
+        params = v.params or {}
+        if library.version_file(v, "compose_1") is not None or params.get("source") == "upload":
+            return v
+        nxt = params.get("upscaled_from") or v.parent_version_id
+        v = db.get(Version, nxt) if nxt else None
+    return None
+
+
+def originals(db: Session, v: Any) -> tuple[list[dict[str, Any]], list]:
+    """(roles, files) of the person's picture(s) behind `v`; a plain upload gives its own image as the character."""
+    o = origin_of(db, v)
+    if o is None:
+        return [], []
+    roles = list((o.params or {}).get("compose_roles") or [])
+    if roles:
+        files = [library.version_file(o, f"compose_{i}") for i in range(1, len(roles) + 1)]
+        return (roles, files) if all(files) else ([], [])
+    img = library.version_file(o, "image")
+    return ([{"role": "character", "note": None}], [img]) if img is not None else ([], [])
+
+
+def redrawing(a: Asset) -> Version | None:
+    """A step 1 version with a mark that is queued or running."""
+    return next((v for v in a.versions if v.stage == "concept" and v.status in ("queued", "running") and mark(v)), None)
+
+
+def own_model(db: Session, a: Asset) -> bool:
+    """The asset's kept 3D model is the person's own (model_import.py)."""
+    mesh = pipeline.selected(db, a.id, "mesh")
+    return mesh is not None and redo.used(mesh).get("engine") == "upload"
+
+
+def refuse(db: Session, a: Asset) -> None:
+    """The refusals a drawing and Draw it again share (pipeline.Conflict): the automatic build runs, step 1 is being
+    drawn, the asset is built on the person's own 3D model, or no card can run step 1 now."""
+    from . import autopilot, firstrun
+
+    if autopilot.get_state(a).get("status") == "running":
+        raise pipeline.Conflict(guidance.PARTIAL_BUILD_RUNNING)
+    if redrawing(a) is not None:
+        raise pipeline.Conflict(guidance.PARTIAL_DRAWING_NOW)
+    if own_model(db, a):
+        raise pipeline.Conflict(guidance.PARTIAL_OWN_MODEL)
+    q = pipeline.queue()
+    found = firstrun.blockers(q.settings, "concept", a.category, None, q.supervisor, disabled=q.disabled)
+    if found:
+        raise pipeline.Conflict(firstrun.sentence(found))
+
+
+def draw(db: Session, a: Asset, picture: Image.Image, role: dict[str, Any], given: dict[str, Any],
+         edit_addons: dict[str, str] | None) -> dict[str, Any]:
+    """Draw step 1 from the person's one picture with these answers, or use it as it is when the build is None: the one
+    place behind the complete endpoint and Try again. A build is checked again (a look that left the list is a 400) and
+    one that now asks nothing is a 409. edit_addons None: those of the given answers."""
+    from . import own_images
+
+    given = dict(given)
+    addons = given.pop("edit_addons", None)
+    build = given.get("build")
+    if build is not None:
+        build = partial.recheck(a.category, a.style_preset, build)
+        if build is None:
+            raise pipeline.Conflict(guidance.PARTIAL_NOTHING_ASKED)
+        given["build"] = build
+    kept = pipeline.selected(db, a.id, "concept")
+    replaces = kept.id if kept is not None else ""
+    asked = {k: given.get(k) for k in ANSWER_KEYS}
+    if build is None:
+        return own_images.start_concept_from_picture(db, a, picture, replaces=replaces, answers=asked)
+    return start(db, a, [], picture, edit_addons=edit_addons if edit_addons is not None else (addons or {}),
+                 answers=asked, replaces=replaces, role={"role": role.get("role", "character"), "note": role.get("note")})
+
+
+def apply(db: Session, a: Asset, v: Any) -> None:
+    """The answers of the drawing behind `v` go onto the asset, once: when its origin's mark is its own and not applied,
+    and a drawing was made for this kind of asset. Only the answers the mark holds."""
+    from . import declared_parts
+
+    o = origin_of(db, v) if getattr(v, "id", None) else None
+    m = mark(o)
+    if not m or m.get("for") != o.id or m.get("applied"):
+        return
+    if m.get("shows") and m.get("category") != a.category:
+        return
+    given = m.get("answers") or {}
+    if "build" in given:
+        build = given["build"]
+        a.build = build
+        if build and build.get("what") and not (a.prompt or "").strip():
+            a.prompt = build["what"]
+    if given.get("movement") is not None:
+        declared_parts.apply_movement(a, given["movement"], keep_parts=False, keep_hover=False)
+    if given.get("face_matters") is not None:
+        a.face_matters = given["face_matters"]
+    if given.get("wears_armour") is not None:
+        a.wears_armour = given["wears_armour"]
+    m["applied"] = True
+    library.update_metrics(o, drawn=m)
+    db.commit()
+
+
+def after_drawing(kind: str, version_id: str | None, asset_id: str | None) -> None:
+    """The finished-job hook (jobs.FINISHED_HOOKS): a drawing, or a picture used as it is, that took over from the kept
+    step 1 picture puts its answers on the asset, is kept, sets the later steps aside and moves the automatic build's
+    card to it. Only while its job is the one finishing, only when the kept picture is none, itself or the one it
+    replaces, and never on an asset built on the person's own 3D model."""
+    if kind not in DRAWN_KINDS or not version_id or not asset_id:
+        return
+    from .db import session_factory
+
+    with session_factory()() as db:
+        v = db.get(Version, version_id)
+        a = db.get(Asset, asset_id)
+        if v is None or a is None or v.status not in ("queued", "running"):
+            return
+        m = mark(v)
+        if "replaces" not in m or m.get("for") != v.id:
+            return
+        kept = pipeline.selected(db, a.id, "concept")
+        if kept is not None and kept.id not in (v.id, m.get("replaces")):
+            return
+        if own_model(db, a):
+            return
+        apply(db, a, v)
+        old = pipeline.supersede(db, a, v)
+        from . import autopilot
+
+        autopilot.show_drawn(a.id, old, v.id)

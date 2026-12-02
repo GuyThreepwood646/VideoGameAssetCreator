@@ -1,7 +1,12 @@
 import { SizeSetting } from '../components/SizeField'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { api, ApiError, STAGES, stageState, stepsFor, stoppedVersions, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Job, type JobStatus, type StageId, type Suggestion } from '../api'
+import { api, ApiError, STAGES, stageState, stepsFor, stoppedVersions, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type CompleteBody, type Job, type JobStatus, type StageId, type Suggestion, type Version } from '../api'
+import { useConfirm } from '../components/Confirm'
+import { DRAWN, REDRAW_QUESTION } from '../help'
+import { redrawQuestion, resumeBringsRedraw } from '../pictureBuild'
+import { lostByRebuild } from '../pipeline/startOver'
+import { drawnRequest, type DrawnRequest } from '../pipeline/drawnRequest'
 import { Info } from '../components/Info'
 import { JobLog } from '../components/JobLog'
 import { Disclosure, ErrorText, Field, SubmitTextarea, type FixRequest, PanelClose } from '../components/ui'
@@ -47,6 +52,8 @@ export default function AssetPage() {
   const [apAvailable, setApAvailable] = useState<boolean | null>(null)
   const [apDismissed, setApDismissed] = useState<string | null>(null) // updated_at of a dismissed paused card
   const [apBusy, setApBusy] = useState(false)
+  // Asked before a new step 1 picture sets later steps aside, and before a Resume brings back a stopped redraw.
+  const confirm = useConfirm()
   const reloadTimer = useRef<number | null>(null)
   // Asset answers: the asset the page shows now, and the gate that drops answers for any other asset or older ones.
   const pageAidRef = useRef(aid)
@@ -325,11 +332,46 @@ export default function AssetPage() {
       setApBusy(false)
     }
   }
+  // A new step 1 picture from the person's picture (Draw it again, Change the answers, Use my picture as it is): one
+  // function, which asks first when later steps are finished and would be set aside once the new picture is ready.
+  const stageName = (s: StageId) => stagePlain(s, ref?.stages.find((x) => x.id === s) ?? null)
+  const askRedraw = async (confirmLabel?: string): Promise<boolean> => {
+    if (!asset) return false
+    const q = redrawQuestion(asset, stageName, lostByRebuild(asset, 'concept'), confirmLabel)
+    return q ? confirm.ask(q) : true
+  }
+  const drawCall = async (body: CompleteBody, confirmLabel?: string): Promise<boolean> => {
+    if (!(await askRedraw(confirmLabel))) return false
+    setApBusy(true)
+    try {
+      await api.completeConcept(aid, body)
+      setError(null)
+      reloadSoon()
+      return true
+    } catch (e) {
+      setError(e)
+      return false
+    } finally {
+      setApBusy(false)
+    }
+  }
+  // A Resume that brings back a stopped redraw asks the same question first.
+  const askResume = async (stage: StageId | null): Promise<boolean> => (asset && resumeBringsRedraw(asset, stage) ? askRedraw(REDRAW_QUESTION.resume) : true)
+  // Change the answers and Edit this drawing open on the step 1 page, wherever the button was pressed.
+  const openDrawn = (action: DrawnRequest['action'], v: Version) => navigate(`/assets/${aid}/concept`, { state: drawnRequest(action, v.id) })
   const autopilotActions: AutopilotActions = {
     start: (body?: AutopilotBody) => void apCall(() => api.startAutopilot(aid, body ?? autopilotKeep(autopilot))),
     // Stop acts now: the autopilot pauses and the step in progress stops. Resume carries on from that step.
     stop: () => void apCall(async () => (await api.stopAsset(aid)).autopilot),
-    resume: () => void apCall(async () => (await api.resumeAsset(aid)).autopilot),
+    resume: () =>
+      void askResume(autopilot?.stopped_by_user ? autopilotStage(autopilot) : null).then((ok) => {
+        if (ok) void apCall(async () => (await api.resumeAsset(aid)).autopilot)
+      }),
+    complete: (body: CompleteBody) => drawCall(body, body.build === null ? DRAWN.asItIs : undefined),
+    redraw: (v: Version) => drawCall({ from_version: v.id }),
+    useAsIs: (v: Version) => drawCall({ from_version: v.id, build: null }, DRAWN.asItIs),
+    changeAnswers: (v: Version, part?: boolean) => openDrawn(part ? 'part' : 'answers', v),
+    editDrawing: (v: Version) => openDrawn('edit', v),
     resumeFrom: (from: StageId) =>
       void apCall(() => {
         return api.startAutopilot(aid, { ...autopilotKeep(autopilot), from_stage: from })
@@ -375,7 +417,10 @@ export default function AssetPage() {
     }
   }
   const stopStep = (s: StageId) => void stepCall(() => api.stopAsset(aid, s))
-  const resumeStep = (s: StageId) => void stepCall(() => api.resumeAsset(aid, s))
+  const resumeStep = (s: StageId) =>
+    void askResume(s).then((ok) => {
+      if (ok) void stepCall(() => api.resumeAsset(aid, s))
+    })
   const dismissStopped = (s: StageId) => void stepCall(() => api.dismissStopped(aid, s))
 
   const cancelJob = async (id: string) => {
@@ -556,6 +601,7 @@ export default function AssetPage() {
         )}
         {hair.panel && autopilot?.status !== 'running' && <HairRebuildNote asset={asset} panel={hair.panel} jobs={jobs} busy={apBusy} onRebuild={(from) => autopilotActions.resumeFrom(from)} />}
         <ErrorText error={error} />
+        {confirm.dialog}
         <StagePanel
           key={stage}
           asset={asset}

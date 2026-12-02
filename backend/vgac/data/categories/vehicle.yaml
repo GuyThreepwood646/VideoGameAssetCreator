@@ -59,3 +59,15 @@ budgets:
   high: {triangles: 100000, texture: 4096}
 # Lit parts (lamps, screens, thrusters, glowing magic) become a glow map, emission.png (vgac/glow.py); the base colour is not changed.
 emission_map: true
+# A step 1 picture drawn from the person's one picture (vgac/partial.py), as in humanoid.yaml. Empty lists offer nothing.
+# No `change`: a whole vehicle changed in words lost its card trial to today's edit, so it keeps today's route.
+complete:
+  part: []
+  drawing: []
+  size: [1024, 1024]
+  chips:
+    - {label: Spoiler, text: "It has a large rear spoiler."}
+    - {label: Roof rack, text: "It has a roof rack."}
+    - {label: Blue paint, text: "The body paint is deep blue."}
+    - {label: Flat bed, text: "Behind the cab is a long flat bed with low wooden side boards."}
+    - {label: Worn, text: "The paint is worn and scratched."}

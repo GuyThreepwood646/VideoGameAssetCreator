@@ -314,6 +314,9 @@ export type Asset = {
   body_is_metal?: boolean
   wears_armour_set?: boolean
   body_is_metal_set?: boolean
+  // What the person's own picture shows and what should be added or different (backend partial.py), as applied last;
+  // null or absent: today's route (the picture used as it is, or combined with feature photos).
+  build?: PictureBuild | null
   selected: Partial<Record<StageId, string>>
   stages: Partial<Record<StageId, Version[]>>
 }
@@ -413,6 +416,9 @@ export type Category = {
   size_word?: string | null
   // Whether Automatic evens out the light in the finished colours for this kind of asset (category key even_finish).
   even_finish?: boolean
+  // The looks in which a picture of part of it is drawn whole (part), a whole picture is changed as asked (change), and
+  // a drawing is finished (drawing), with the chips of "What should be added or different?". Null: none of it.
+  complete?: { part: string[]; change: string[]; drawing: string[]; chips: { label: string; text: string }[] } | null
 }
 
 export type StylePreset = { id: string; label: string; model: string; prompt_block: string }
@@ -894,13 +900,35 @@ export type ShapeLog = {
   engine: { ok: boolean; changed: boolean; cuts: number; skipped: string[]; open_edges: number | null; bad_edges: number | null; pieces: number | null; new_crossings: number | null; caps_placed: number }
   messages: string[]
 }
+// A step 1 picture drawn again from the person's own picture (POST /api/assets/{aid}/stages/concept/complete). build null: the
+// picture used as it is. Every answer left out comes from the newest answers (the newest drawn version's mark).
+export type CompleteBody = { image?: string; from_version?: string; build?: PictureBuild | null; movement?: string[]; wears_armour?: boolean; face_matters?: boolean; edit_addons?: Record<string, EditChoice> }
+
 // A feature photo given with a new asset (backend vgac/compose.py): what the person's own picture is of.
 export type FeatureRole = 'face' | 'body' | 'outfit' | 'other'
 export type FeaturePhoto = { role: FeatureRole; image: string; note?: string; crop?: PersonBox; people_found?: number }
 // A box in a picture's own pixels (people.py): the person the form suggests, or the box the person set.
 export type PersonBox = { x: number; y: number; w: number; h: number }
 // The people the form found in a feature photo (POST /api/people). Only status ok has people and a suggested box.
-export type PeopleResult = { status: 'ok' | 'none' | 'unavailable' | 'failed'; picture: { width: number; height: number }; people: { box: PersonBox; score: number }[]; main: number | null; suggested: PersonBox | null }
+// shows: how much of the main person the picture shows (the nudge on the form); null when nobody was found.
+export type PeopleResult = { status: 'ok' | 'none' | 'unavailable' | 'failed'; picture: { width: number; height: number }; people: { box: PersonBox; score: number }[]; main: number | null; suggested: PersonBox | null; shows?: PeopleShows | null }
+export type PeopleShows = 'face' | 'chest' | 'thighs' | 'knees' | 'whole'
+// What the person's picture shows (backend partial.py BUILD_KEYS): only part of it, drawn whole, or the whole thing with
+// changes. what: the noun line with its article ("a red sports car", at most 120 letters; "" for a person or the whole
+// thing); details: what should be added or different (at most 400 letters).
+export type PictureBuild = { shows: 'part' | 'whole'; drawing: boolean; what: string; details: string }
+// The mark on a step 1 version drawn from the person's picture, or that picture used as it is (metrics.drawn). Drawn:
+// shows is there; completed: drawn, and `for` is the version's own id (a variant's copy names another).
+export type DrawnMark = {
+  for?: string
+  replaces?: string
+  applied?: boolean
+  answers?: { build?: PictureBuild | null; movement?: string[] | null; face_matters?: boolean | null; wears_armour?: boolean | null }
+  shows?: 'part' | 'whole'
+  drawing?: boolean
+  category?: string
+  guide?: boolean
+}
 export type VariantResult = { asset: Asset; job: Job; version: Version }
 
 export class ApiError extends Error {
@@ -1101,7 +1129,7 @@ export const api = {
     pid: string,
     // image: start from a picture (a data: URL); the prompt may then be empty. features: feature photos; step 1 is
     // then one picture combined from them (compose), and a human's face photo is kept as the face close-up.
-    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize },
+    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize; build?: PictureBuild | null },
   ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean; face_closeup_too_small?: boolean }>(`/api/projects/${pid}/assets`, body),
 
   // The people in a feature photo, for the suggested box (backend vgac/people.py). Never blocks the form: a failure is a status.
@@ -1109,6 +1137,8 @@ export const api = {
 
   // Your own pictures
   uploadConcept: (aid: string, body: { image: string; note?: string }) => post<RunResult>(`/api/assets/${aid}/stages/concept/upload`, body),
+  // Step 1 drawn whole or changed from the person's one picture, or that picture used as it is (build null).
+  completeConcept: (aid: string, body: CompleteBody) => post<RunResult>(`/api/assets/${aid}/stages/concept/complete`, body),
   uploadView: (vid: string, view: string, image: string) => post<RunResult>(`/api/versions/${vid}/views/${view}/upload`, { image }),
   // Your own 3D model on step 3 (backend vgac/model_import.py): GLB, glTF, FBX, OBJ or a zip with its pictures.
   uploadModel: (aid: string, file: File, onProgress?: (fraction: number) => void) => uploadModelFile(aid, file, onProgress),

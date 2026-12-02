@@ -381,6 +381,43 @@ def only_hovers(category: str | None, movement: list[str] | None, name: Any, pro
     return any(w.startswith(("hover", "levitat")) for w in _words(name or "") + _words(prompt or ""))
 
 
+def apply_movement(a: Any, movement: list[str] | None, keep_parts: bool, keep_hover: bool,
+                    keep_move: bool = False) -> None:
+    """A changed answer to "How does it move?": the wheels part and Hover follow it. Parts the person named and a
+    hover they have tuned stay, except under "Does not move", which takes every moving part and the hover off."""
+    from . import reference
+
+    if a.category != MOVEMENT_CATEGORY or movement == a.movement:
+        return
+    before = default_hover(a.category, a.name, a.prompt, a.movement)
+    was_still = a.movement == ["none"]
+    a.movement = movement
+    still = "none" in (movement or [])
+    if not keep_parts:
+        fallback = [str(n) for n in (reference.category(a.category).get("parts_default") or [])]
+        defaults = item_defaults(a.category, a.name, a.prompt, fallback, movement)
+        wheel_names = ("wheel", WHEEL_PART)
+        kept = [p for p in a.parts
+                if not (p["kind"] == "spin" and p["name"].lower() in wheel_names)
+                and not (still and p["kind"] in MOVING_KINDS)]
+        have = {p["name"].lower() for p in kept}
+        a.parts = kept + [p for p in defaults if p["name"].lower() not in have]
+    if not keep_move:
+        # A vehicle that does not move has nothing for step 5 to make.
+        if still and not any(p["kind"] in MOVING_KINDS for p in a.parts):
+            a.make_it_move = False
+        elif was_still and not still:
+            a.make_it_move = True
+    if not keep_hover:
+        after = default_hover(a.category, a.name, a.prompt, movement)
+        untouched = bool(before) and a.hover == hover_values(before)
+        if after and (not hover_on(a.hover) or untouched):
+            a.hover = hover_values(after)
+            a.make_it_move = True
+        elif not after and (before or still):
+            a.hover = None
+
+
 def item_defaults(category: str | None, name: Any, prompt: Any, fallback: list[str],
                   movement: list[str] | None = None) -> list[dict[str, str]]:
     """The parts a new asset starts with when the person named none: the moving part the item's own name names (a

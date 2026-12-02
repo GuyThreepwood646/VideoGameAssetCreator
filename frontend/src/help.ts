@@ -171,11 +171,14 @@ export const PICTURE_POSITION_GUIDE =
 // the person brought cannot be made again.
 // One picture comes of it, so the count of pictures is not asked.
 export const COMBINE_AGAIN = 'Combine your pictures again'
-export function tryAgainLabel(stage: StageId, opts: { count?: number; picture?: 'own' | 'combined' | null } = {}): string | null {
+// A picture drawn from the person's one picture (whole from a part, or changed as asked): drawn again from that picture.
+export const DRAW_IT_AGAIN = 'Draw it again'
+export function tryAgainLabel(stage: StageId, opts: { count?: number; picture?: 'own' | 'combined' | 'drawn' | null } = {}): string | null {
   if (stage === 'concept') {
     // Never a new picture from the description in place of the person's own.
     if (opts.picture === 'own') return null
     if (opts.picture === 'combined') return COMBINE_AGAIN
+    if (opts.picture === 'drawn') return DRAW_IT_AGAIN
     const n = opts.count ?? 1
     return `Draw ${n} new picture${n > 1 ? 's' : ''} from the description`
   }
@@ -263,6 +266,11 @@ export function fmtDuration(seconds: number, prefix = 'about '): string {
 
 // Model labels come from GET /api/models (the backend's data/models.yaml). These are used until it has loaded, or
 // when it cannot be reached (the mock).
+// The picture editor is named in plain words wherever it shows (drawn by ...), never by its model name.
+const PLAIN_MODEL_LABEL: Record<string, string> = {
+  qwen_edit: 'the picture editor',
+}
+
 const MODEL_LABEL_FALLBACK: Record<string, string> = {
   zturbo: 'Z-Image Turbo',
   zbase: 'Z-Image Base',
@@ -301,7 +309,7 @@ export const MODEL_HELP: Record<string, Omit<HelpEntry, 'plain'>> = {
 export function modelLabel(id: string | null | undefined): string {
   if (!id) return ''
   if (!apiModels) void loadModels()
-  return apiModels?.[id]?.label || MODEL_LABEL_FALLBACK[id] || id
+  return PLAIN_MODEL_LABEL[id] || apiModels?.[id]?.label || MODEL_LABEL_FALLBACK[id] || id
 }
 
 export function modelHelp(id: string): HelpEntry | null {
@@ -665,6 +673,18 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   people_box: H('Box round the person', 'A box round the main person in a photo you give, suggested for you when the app finds people in it.', 'It keeps the other people, and anything else in the picture, off the character. You can drag it, use the keyboard, or use the whole photo instead. With the whole photo and more than one person in it, the form warns you before the build.', 'POST /api/people (MediaPipe pose landmarker, up to 4 people; the largest, most central person is the main one); the box is sent as crop with the photo and cut before the first picture is drawn'),
   start_from: H('Start from', 'Whether the first picture is painted from your words, is a picture you already have, or comes from a 3D model you already have.', 'With your own picture the app skips painting and goes straight to cutting it out and checking it is ready for 3D. With any of the three you can add feature photos (a face, a body, an outfit).', 'POST /api/projects/{id}/assets with image'),
   what_is_it_note: H('What is it?', 'A few words about your picture, such as "a knight in red armour".', 'Optional. Later steps, such as changing something, read these words, so a short description helps them.', 'asset prompt (note)'),
+  picture_shows: H(
+    'What does your picture show?',
+    'Whether your picture shows the whole thing, or only part of it: a face, a bust, half a car.',
+    'With Only part of it, step 1 draws one complete picture from yours in this project\'s look, and makes up what your picture does not show; you see the two side by side before the 3D steps. With The whole thing, your picture is used as it is, or changed as you ask under Choose the details.',
+    'build.shows (part or whole)',
+  ),
+  picture_details: H(
+    'What should be added or different?',
+    'A few sentences about what step 1 should add to your picture or change in it, such as "It has a large rear spoiler."',
+    'Say what is added rather than what is missing. Everything you do not mention stays as your picture shows it. The chips under the box add a ready sentence that you can change.',
+    'build.details (at most 400 letters)',
+  ),
   own_picture: H('Use my own picture', 'Start this step from a picture you already have instead of drawing one.', 'Your picture is cut out and checked like a drawn one; then every later step builds on it.', 'POST /api/assets/{id}/stages/concept/upload'),
   your_picture: H('Your picture', 'A version made from a picture you added, not drawn by the app.', 'It goes through the same cutout and checks as a painted picture.', 'params.source = upload'),
   ready_for_3d: H('Ready for 3D', 'Checks that the picture suits the 3D step: one subject, all of it in the picture, big enough, and for people arms away from the body.', 'They only warn; you can keep a picture that fails one. "Redraw it ready for 3D" asks the image edit model to redraw it in the standard pose.', 'readiness checks (one_subject, in_frame, big_enough, arms_away)'),
@@ -2026,3 +2046,102 @@ export const DELETE_BUSY_TEXT = {
   stillStopping: 'It is still stopping. Nothing was deleted.',
   tryAgain: 'Try again',
 }
+
+// --- A whole asset from part of a picture, or a whole picture changed as asked (backend partial.py, compose.py) ---------
+// The question on the New asset form, on "Use my own picture" and in Change the answers (components/PictureBuild.tsx).
+export const PICTURE_BUILD = {
+  heading: 'What does your picture show?',
+  whole: 'The whole thing',
+  // The New asset form, where feature photos can be added; step 1 and Change the answers have none.
+  wholeHintPhotos: 'It is used as it is, changed as you ask below, or combined with your feature photos.',
+  wholeHint: 'It is used as it is, or changed as you ask below.',
+  part: 'Only part of it',
+  partHint: 'A face, a bust, half a car. Step 1 draws the rest. One thing per picture: crop the photo first if there is more in it.',
+  // The last sentence of the picture hint where the category offers it.
+  pictureHint: 'Only part of it? You can say so below and step 1 draws the rest.',
+  // The category offers it, but not in the chosen look.
+  notInLook: (look: string) => `Drawing the rest from part of a picture is not offered in the ${look} look yet. Another look may offer it.`,
+  whatLabel: 'What is the whole thing?',
+  whatHint: 'For example: a sports car. Colours and changes go below.',
+  whatPlaceholder: 'a sports car',
+  whatNeeded: 'Say in a few words what the whole thing is, so the missing part can be drawn.',
+  nounLine: 'Step 1 draws all of:',
+  nounLineHint: 'Read from your words. Change it if it is wrong.',
+  fold: 'Choose the details (optional)',
+  details: 'What should be added or different? (optional)',
+  // One example per kind of asset: people wear things, vehicles have them.
+  detailsPlaceholder: (category: string) =>
+    category === 'humanoid'
+      ? 'Say what is added. For example: They wear a long red cloak.'
+      : category === 'vehicle'
+        ? 'Say what is added. For example: It has a large rear spoiler.'
+        : 'Say what is added. For example: It has a brass handle.',
+  adult: 'The body is drawn with adult proportions.',
+  foldPartNone: 'As in your picture; the rest is made up to match.',
+  foldWholeNone: 'Used as it is.',
+  partBelow: "Step 1 draws one complete picture from yours, in this project's look. What your picture does not show is made up.",
+  changeBelow: 'Step 1 changes your picture as you ask and keeps the rest.',
+  photosNotUsed: 'These photos are not used when step 1 is drawn from one picture.',
+  removePhotos: 'Remove',
+  movesOn: 'What does it move on? (optional)',
+  movesOnPartHint: 'Choose Hover only when your picture shows the hover pads. With nothing chosen the app may draw wheels.',
+  footerPart: 'Next: step 1 draws the whole thing.',
+  footerChange: 'Next: step 1 changes your picture as you asked.',
+  footerWaits: ', then waits for you to look at it.',
+  drawWhole: 'Draw the whole thing',
+  changePicture: 'Change this picture',
+} as const
+
+// A hint on the form while The whole thing is chosen, when the person finder sees only part of a person. Never blocks.
+export const NUDGE: Record<'face' | 'chest' | 'thighs' | 'knees', string> = {
+  face: 'It looks like the picture shows only a face. Choose Only part of it to have the rest drawn.',
+  chest: 'It looks like the picture stops at the chest. Choose Only part of it to have the rest drawn.',
+  thighs: 'It looks like the picture stops at the thighs. Choose Only part of it to have the rest drawn.',
+  knees: 'It looks like the picture stops at the knees. Choose Only part of it to have the rest drawn.',
+}
+
+// The stop card, the error card and the step 1 panel of a picture drawn from the person's picture.
+export const DRAWN = {
+  yours: 'Your picture',
+  drawn: 'Drawn from it',
+  pairLabel: 'Your picture and the picture drawn from it, side by side',
+  muted: 'Draw it again makes a new drawing from your picture with the same answers.',
+  continue: 'Looks right, continue',
+  again: DRAW_IT_AGAIN,
+  answers: 'Change the answers',
+  edit: 'Edit this drawing',
+  asItIs: 'Use my picture as it is',
+  dismiss: 'Dismiss',
+  redrawFailed: 'The new drawing did not finish, so your earlier one is still here.',
+  panel: 'What it was drawn from',
+  panelNote: 'Draw it again starts from your picture with the newest answers. Nothing is replaced until the new drawing has finished.',
+  chip: 'Drawn from your picture',
+  chipTitle: 'Drawn by the app from a picture you added',
+  raw: 'The drawing before the background was taken out',
+  answersSend: 'Draw it again with these answers',
+  cancel: 'Cancel',
+  sentPart: 'Your picture is Picture 1. The app wrote these lines from your answers and added the look and the pose for 3D.',
+  sentWhole: 'The app wrote these lines from your answers.',
+  offerLine: 'Does your picture show only part of it?',
+  // Step 1's card after a drawing failed: the ways on are under What it was drawn from.
+  failedNow: 'Draw it again, or change the answers or use your picture as it is under What it was drawn from.',
+} as const
+
+// Asked before a picture drawn from the person's picture takes over step 1 while later steps are finished.
+export const REDRAW_QUESTION = {
+  title: 'Draw step 1 again?',
+  body: (names: string, lost: string | null) =>
+    `When the new picture is ready it becomes step 1, and the steps made from the old one (${names}) are set aside. They stay in the history. If the drawing fails, your picture and the steps made from it stay; your answers are kept.${lost ? ` ${lost}` : ''}`,
+  confirm: DRAW_IT_AGAIN,
+  resume: 'Resume',
+} as const
+
+// The answers of a drawing, in plain words (the step 1 panel "What it was drawn from").
+export const ANSWER_WORDS = {
+  part: (what: string) => (what ? `Your picture shows only part of ${what.replace(/[.!?\s]*$/, '')}.` : 'Your picture shows only part of it.'),
+  whole: 'Your picture shows the whole thing.',
+  details: (d: string) => `Added or different: ${d.replace(/[.!?\s]*$/, '')}.`,
+  movement: (m: string) => `It moves on: ${m}.`,
+  noMovement: 'It does not move.',
+  faceOff: 'The face does not matter.',
+} as const

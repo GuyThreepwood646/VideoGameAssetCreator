@@ -62,3 +62,19 @@ budgets:
   mobile_low: {triangles: 5000, texture: 1024}
   pc_mid: {triangles: 20000, texture: 2048}
   high: {triangles: 60000, texture: 4096}
+# A step 1 picture drawn from the person's one picture (vgac/partial.py): the looks in which "part" (the whole thing
+# from part of it), "change" (the whole picture changed as asked) and "drawing" have won their in-app trial. Empty lists
+# offer nothing. size is the drawing's canvas; guide: skeleton sends the app's A-pose stick figure as the last picture.
+complete:
+  part: []
+  change: []
+  drawing: []
+  size: [1024, 1216]
+  guide: skeleton
+  chips:
+    - {label: Boots, text: "They wear brown leather boots."}
+    - {label: Jeans, text: "They wear dark blue jeans."}
+    - {label: Armour, text: "They wear plate armour on the arms and legs."}
+    - {label: Cloak, text: "They wear a long cloak down the back."}
+    - {label: Hat, text: "They wear a wide straw hat."}
+    - {label: Bare feet, text: "Their feet are bare."}

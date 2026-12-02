@@ -58,10 +58,13 @@ def _register(db: Session, v: Version, key: str, path) -> None:
 # --- start an asset from a picture ---------------------------------------------------------------------------------
 
 
-def start_concept_from_picture(db: Session, a: Asset, img: Image.Image, note: str | None = None) -> dict[str, Any]:
+def start_concept_from_picture(db: Session, a: Asset, img: Image.Image, note: str | None = None, replaces: str | None = None,
+                               answers: dict[str, Any] | None = None) -> dict[str, Any]:
     """A concept version from the person's picture: files.image (on plain light grey when it has see-through parts;
     the see-through original is kept as files.original), params.source = "upload", then a job that cuts it out like
-    a painted picture and checks it is ready for 3D. The note fills an empty asset description."""
+    a painted picture and checks it is ready for 3D. The note fills an empty asset description. With `replaces` ("Use my
+    picture as it is" after a drawing) the version gets the mark {for, replaces, applied, answers} before its job is
+    queued, so it takes over the way a drawing does (compose.after_drawing)."""
     note = (note or "").strip()[:1000] or None
     if note and not (a.prompt or "").strip():
         a.prompt = note
@@ -72,6 +75,9 @@ def start_concept_from_picture(db: Session, a: Asset, img: Image.Image, note: st
     if img.mode == "RGBA":
         _register(db, v, "original", uploads.save_png(img, folder, "original.png"))
     _register(db, v, "image", uploads.save_png(uploads.flatten(img), folder, "image.png"))
+    if replaces is not None:
+        library.update_metrics(v, drawn={"for": v.id, "replaces": replaces, "applied": False, "answers": dict(answers or {})})
+        db.commit()
     job = pipeline.submit(db, a, v, "upload", {"params": {}})
     db.refresh(v)
     return {"job": job_to_dict(job), "version": version_to_dict(v)}

@@ -9,7 +9,7 @@ import { Disclosure, ResumeButton, StopButton, type FixRequest } from '../compon
 import { conceptCountLabel } from '../guide'
 import { attentionItems, verdictLine } from './finish'
 import { TieredChecks } from './TieredChecks'
-import { failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, plainJargon, stageEstimate, stageGerund, stageHelp, stagePlain, stageVerb, tryAgainLabel } from '../help'
+import { DRAWN, failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, plainJargon, stageEstimate, stageGerund, stageHelp, stagePlain, stageVerb, tryAgainLabel } from '../help'
 import { mergeStepParams } from './stepSettings'
 import { AutopilotCard, FinishCard, isAutopilotActive, isFinished, MakeItAction, type AutopilotActions } from './AutopilotPanel'
 import { MOVEMENT_CATEGORY, movementLabels, movementNotes } from './movement'
@@ -297,7 +297,7 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
       const retry = tryAgainLabel(stage, { count: 1, picture })
       happened = retry ? humanError(failed.error) : humanError(failed.error).replace(/ Try again\.$/, '')
       // The person's own picture cannot be drawn again, so no button that would be refused.
-      now = retry ? 'Try again, or change the description.' : 'Add your picture again, describe the change again, or draw one from the description.'
+      now = picture === 'drawn' ? DRAWN.failedNow : retry ? 'Try again, or change the description.' : 'Add your picture again, describe the change again, or draw one from the description.'
       action = retry ? (
         <button type="button" className="primary try-again" disabled={busy} onClick={() => onRetry(failed)} data-try-again>
           {retry}
