@@ -80,6 +80,7 @@ Files that come with the app. Moves can end up inside your characters.
 | [Light picture: Overcast (overcast_soil)](https://polyhaven.com/a/overcast_soil) | The Overcast lighting choice in the viewer and previews. | Sergej Majboroda (Poly Haven) | CC0 1.0 | no | no |
 | [Light picture: Night (dikhololo_night)](https://polyhaven.com/a/dikhololo_night) | The Night lighting choice in the viewer and previews. | Greg Zaal (Poly Haven) | CC0 1.0 | no | no |
 | [MediaPipe face landmarker (face_landmarker.task)](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker) | Finds the eyes and mouth on the picture so the face is painted onto the 3D head in the right place. Lives in the project's runtime/models folder, not in ComfyUI. | Google (MediaPipe) | Apache-2.0 | no | no |
+| Hover demo picture (hover_demo.png) | A grey clay hover van the picture editor is shown so that it knows what closed sides and pads look like; made by this app's own tools. | Runtime Forge LLC | GPL-3.0-or-later (the app's own licence) (Drawn with FLUX.2 Klein, listed under models. The editor only reads it; its pixels never reach your picture.) | no | no |
 
 ## Hairstyles (the hair library)
 

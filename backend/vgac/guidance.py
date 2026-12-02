@@ -625,6 +625,13 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                           if _var(c, "route") == "buildings" and _var(c, "rebuild") is False else None),
         "fix_label": "Build the 3D model again with Remesh on",
     },
+    # A note, never a fault (quality.NOTE_CHECKS): a vehicle that should only float still stands on wheels (stages/mesh.py
+    # measure_wheels). Written only at 2 wheels or more; wheels that stand on pads are not seen, so a pass proves nothing.
+    "wheels_left": {
+        "severity": "warn",
+        "ok": "No wheels were found on this floating vehicle.",
+        "fail": "The app found {value:n} wheels on this vehicle, which should float.",
+    },
     "degenerate_faces": {
         "severity": "warn",
         "ok": "No triangles are squashed flat.",

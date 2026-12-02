@@ -42,7 +42,7 @@ def check(id_: str, ok: bool, value: Any, limit: Any, vars: dict[str, Any] | Non
 
 # Checks that are a note, not a verdict: one that did not pass is not counted as failed, so it never turns gate_ok false
 # (autopilot and the pages read it) and the passed count stays the number of checks that passed.
-NOTE_CHECKS = ("views_even", "paint_even")
+NOTE_CHECKS = ("views_even", "paint_even", "wheels_left")
 
 
 def not_measured(id_: str, what: str, why: str, vars: dict[str, Any] | None = None) -> Check:

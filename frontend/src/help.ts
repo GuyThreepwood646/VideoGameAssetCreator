@@ -465,6 +465,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   delight: H('Remove painted-on shadows (delight)', "Takes out the shadows and highlights from the original picture that ended up painted into the model's colours. Games call this delight.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
   even_finish: H('Even out the light in the colours', 'When the model is painted, shadows and uneven light are taken down in its colours (a design that is dark on purpose comes out lighter). It goes further than Remove painted-on shadows: it looks at the whole finished model, all the way round. Glow, surface detail and shape do not change. Automatic leaves the light in when Remove painted-on shadows is set to Keep them. Changing this cleans the model up again.', "Light painted into the colours stays there in every scene and every pose. Even colours let your game's own lights do the shading.", 'even_finish: eight renders of the base colour, read by Marigold V2 (on Qwen-Image-Edit 2511) and FLUX.2 Klein as guides only; a smooth gain on the texture\'s own pixels; the colour before is base_color_lit'),
   paint_even: H('Light evened out', 'Whether the light could be evened out in the colours, when that was asked for.', 'It is a note, not a fault: the model is fine to use, its colours just keep the light the pictures painted in.', 'paint_even (vgac/evenfinish.py): why the finished-model pass was not made (no_model, card, match, error)'),
+  wheels_left: H('Wheels left on a floating vehicle', 'Whether the 3D model of a vehicle that should only float still has wheels it stands on.', 'It is a note, not a fault: round lamps and engines can be counted too, and wheels that stand on hover pads are not seen, so look at the model yourself.', 'wheels_left (stages/mesh.py measure_wheels): blender/wheelfit.py find on the welded model, noted at 2 or more'),
   baked_light: H('Painted-on shadows (baked lighting)', "Shadows and highlights from the original picture that ended up in the model's colours.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
   face_detail: H('Match the face to the picture', 'Paint the face from the picture onto the model, so the eyes, brows and mouth are sharp and look like the picture.', 'The 3D builder makes up the face from one picture and blurs it; this puts the painted face back.', 'Front render, painted head sharpened by Qwen-Image-Edit, fitted to the render, projected through the UVs'),
   source_project: H('Paint the picture onto the model', 'Puts the picture\'s own colours and detail onto the side of the model the picture shows, and for a character the drawn views onto the other sides, so the model looks like the picture. Adds about 2 minutes.', 'The 3D builder makes up its colours and they come out soft. Automatic does this for characters, buildings and rigid props on smooth looks (not Retro 64, Low-poly or a fixed palette); On tries it on any model; Off keeps the builder\'s own colours, for example if the drawn views leave patches.', 'Picture fitted to a render by outline and optical flow, projected through the UVs with depth, edge and stretch limits'),
@@ -889,6 +890,7 @@ const CHECK_TEXT: Record<string, CheckText> = {
     return `The hair has its own material: ${n0(v)} texels per cm against ${n0(l)} in the body texture, at one more draw call.`
   },
   hair_material_shipped: (v, _l, ok) => (ok ? 'The files carry the hair as its own material.' : `The files that ship have ${n0(v)} material(s), not the hair's own.`),
+  wheels_left: (v, _l, ok) => (ok ? 'No wheels were found on this floating vehicle.' : `The app found ${n0(v)} wheels on this vehicle, which should float.`),
   paint_even: (_v, _l, ok, _ctx, vars) =>
     ok ? 'The light was evened out in the colours.' : `The light was not evened out, because ${typeof vars.why === 'string' && vars.why ? vars.why : 'something went wrong while the light was evened out'}.`,
   // Hair from the library (the backend writes these sentences; these are the fallback, and the passing ones show).
@@ -1141,7 +1143,7 @@ export function checkPassed(check: Check): boolean {
 export function checkSeverity(check: Check): 'block' | 'warn' {
   if (check.severity === 'warn' || check.severity === 'block') return check.severity
   const id = check.id ?? check.name
-  if (/^(texture_.+_budget|lod\d+_ratio|height_ratio|hist_dist|coverage|mirror_iou|clips|legs_moved|wings_found|hitbox_.+|movement_shape|collider_triangles|collider_count|openings_clear|bake_matches|normal_map_upright|texture_padding|atlas_used|face_matches_picture|hair_matches_picture|hair_material|hair_material_shipped|baked_light|albedo_range|metal_mixed|look_applied|one_subject|in_frame|big_enough|arms_away|hair_off_eyes|soft_light|compose_match|face_drawn|even_lighting|straight_on|clips_face_forward|bald_picture|hair_fit|hair_skin_through|hair_triangles|hair_bound|paint_even|views_even)$/.test(id)) return 'warn'
+  if (/^(texture_.+_budget|lod\d+_ratio|height_ratio|hist_dist|coverage|mirror_iou|clips|legs_moved|wings_found|hitbox_.+|movement_shape|collider_triangles|collider_count|openings_clear|bake_matches|normal_map_upright|texture_padding|atlas_used|face_matches_picture|hair_matches_picture|hair_material|hair_material_shipped|baked_light|albedo_range|metal_mixed|look_applied|one_subject|in_frame|big_enough|arms_away|hair_off_eyes|soft_light|compose_match|face_drawn|even_lighting|straight_on|clips_face_forward|bald_picture|hair_fit|hair_skin_through|hair_triangles|hair_bound|paint_even|views_even|wheels_left)$/.test(id)) return 'warn'
   return 'block'
 }
 
@@ -1927,9 +1929,20 @@ export function humanError(raw: string | null | undefined): string {
 
 // A check that is a note, not a verdict (backend quality.NOTE_CHECKS): one that did not pass says what was not done, but
 // it is counted as failed nowhere, never stands in for a real reason and never makes a version look less good.
-export const NOTE_CHECKS = ['views_even', 'paint_even']
+export const NOTE_CHECKS = ['views_even', 'paint_even', 'wheels_left']
 export function isNote(check: Check | null | undefined): boolean {
   return !!check && NOTE_CHECKS.includes(check.id ?? check.name)
+}
+
+// The hover pads edit after a drawing (backend compose.hover_pass): the edit's own words and the painter's picture before
+// it. Only a version that has both its record (metrics.hover_edit) and that picture (files.drawn_whole) got the edit.
+export const HOVER_BEFORE_LABEL = 'The drawing before the hover pads'
+export const HOVER_SENT_LABEL = 'Then the hover pads were put on with'
+export function hoverEdit(v: Version): { prompt: string; before: string } | null {
+  const row = v.metrics?.hover_edit as { prompt?: unknown } | undefined
+  const before = v.files?.drawn_whole
+  if (!row || typeof row !== 'object' || !before) return null
+  return { prompt: typeof row.prompt === 'string' ? row.prompt.trim() : '', before }
 }
 
 // What the finished-model pass did on this version (metrics.even_finish), in the words of the setting.

@@ -104,8 +104,10 @@ export function attentionItems(asset: Asset): AttentionItem[] {
   const ctx = { platform: asset.platform_target, category: asset.category }
   const out: AttentionItem[] = []
   for (const [id, { stage, check }] of latestChecks(asset)) {
-    if (checkPassed(check) || isUnmeasured(check) || isNote(check)) continue
-    out.push({ stage, check, id, text: checkSentence(check, ctx), rank: attentionRank(id), tier: check.tier ?? 'look' })
+    // Notes stay off the finished card, except wheels on a vehicle that should float: from words nothing else says it, and
+    // as advice it stays out of every count that makes an asset need a look.
+    if (checkPassed(check) || isUnmeasured(check) || (isNote(check) && id !== 'wheels_left')) continue
+    out.push({ stage, check, id, text: checkSentence(check, ctx), rank: attentionRank(id), tier: isNote(check) ? 'advice' : check.tier ?? 'look' })
   }
   return out.sort((a, b) => a.rank - b.rank || STAGES.indexOf(a.stage) - STAGES.indexOf(b.stage))
 }
