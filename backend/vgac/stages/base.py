@@ -210,8 +210,10 @@ class StageContext:
         return f"{p}/{tag}" if tag else p
 
     async def comfy(self, graph: dict[str, Any], instance: str | None = None, poll: float = 1.0, message: str = "",
-                    base: float = 0.0, span: float = 1.0) -> dict[str, Any]:
-        """Queue a graph and wait, reporting elapsed time as the job message."""
+                    base: float = 0.0, span: float = 1.0, timeout: float | None = None) -> dict[str, Any]:
+        """Queue a graph and wait, reporting elapsed time as the job message. `timeout` (seconds, counted from when the
+        prompt leaves the engine's queue) can only shorten the limit; a call that stalls under one withdraws its own prompt,
+        so a hung prompt does not keep the card from the next job."""
         client = self.client(instance)
         self.note_card(client.name)
         self.progress(base, f"{message or 'running'} on instance {client.name}")
@@ -221,9 +223,15 @@ class StageContext:
             self.ctx.check_cancelled()
 
         limit = time_limit_for(graph, self.settings.job_timeout_seconds)
+        if timeout is not None:
+            limit = timeout if limit is None else min(limit, timeout)
         try:
             return await client.run(graph, poll_seconds=poll, timeout=limit, on_poll=on_poll)
         except ComfyStalled as e:
+            if timeout is not None:
+                mine = [pid for c, pid in self.ctx.prompts if c is client]
+                if mine:
+                    await client.withdraw(mine[-1])
             step = message or "this step"
             raise ComfyError(stalled_message(client.name, step, limit, self.settings)) from e
         finally:
