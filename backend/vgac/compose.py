@@ -44,7 +44,7 @@ from sqlalchemy.orm import Session
 from . import guidance, library, partial, people, pipeline, redo, reference, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
-from .graphs.qwen_edit import COMPOSE_MAX, compose_graph, meaning_graph
+from .graphs.qwen_edit import COMPOSE_MAX, compose_graph, meaning_graph, understood_graph
 from .own_images import FACE_CLOSEUP_CATEGORIES, FORM, decode_or_400, image_field, save_face_closeup
 
 # The roles a feature photo can have; "character" is only the main picture of "A picture I have".
@@ -291,7 +291,8 @@ async def _complete(sc, p: dict[str, Any], original) -> None:
     if m.get("category") != sc.asset.category:
         raise ValueError(guidance.PARTIAL_KIND_CHANGED)
     given = m.get("answers") or {}
-    part = (given.get("build") or {}).get("shows") == "part"
+    build = given.get("build") or {}
+    part = partial.drawn_anew(build)  # a part or a drawing: a new picture on the category's canvas
     seed = int(p.get("seed") or random_seed())
     if part:
         width, height = partial.size(sc.asset.category)
@@ -306,14 +307,24 @@ async def _complete(sc, p: dict[str, Any], original) -> None:
         pose_control.skeleton(width, height).save(g)
         sc.register("compose_guide", g)
         names.append(await sc.stage_input(g, f"vgac_{tag}_compose_guide.png"))
-    prompt = partial.prompt(sc, m, p.get("words"), len(names) if guide else None)
+    # Demo pictures, understood only, after the pictures drawn from; the encoder takes three pictures in all.
+    from .config import DATA_DIR
+
+    shown_files = [DATA_DIR / d["picture"] for d in partial.mark_demos(sc, m)][:COMPOSE_MAX - len(names)] if part else []
+    shown = [await sc.stage_input(f, f"vgac_{tag}_demo_{i + 1}.png") for i, f in enumerate(shown_files)]
+    prompt = partial.prompt(sc, m, p.get("words"), len(names) if guide else None, len(shown))
     sc.set_params(seed=seed, width=width, height=height, prompt=prompt, model="qwen_edit", source="compose")
     sc.use_model("qwen_edit")
     sc.use_model("qwen_lightning_lora")
     loras = await edit_loras(sc, "edit_addons", p)
-    message = "drawing the whole thing from your picture" if part else "changing your picture as you asked"
+    if build.get("drawing"):
+        message = "drawing a finished picture from your drawing"
+    else:
+        message = "drawing the whole thing from your picture" if part else "changing your picture as you asked"
     sc.progress(0.05, message)
-    if part:
+    if shown:
+        graph = understood_graph(names, shown, prompt, seed, sc.prefix("compose"), width=width, height=height, loras=loras)
+    elif part:
         graph = compose_graph(names, prompt, seed, sc.prefix("compose"), width=width, height=height, loras=loras)
     else:
         graph = edit_graph(names[0], prompt, seed, sc.prefix("compose"), width=width, height=height, loras=loras)
@@ -333,7 +344,8 @@ async def _complete(sc, p: dict[str, Any], original) -> None:
     with Image.open(cut) as c:
         image = uploads.save_png(uploads.flatten(c.copy()), sc.dir, "image.png")
     sc.register("image", image)
-    if (part and sc.asset.category == "humanoid" and roles and roles[0].get("role") == "character"
+    # The face of a photograph guides the step 4 close-up; a drawing's face is drawn anew, so none is kept.
+    if (part and not build.get("drawing") and sc.asset.category == "humanoid" and roles and roles[0].get("role") == "character"
             and partial.head_shown(sc.asset.prompt, given.get("face_matters"))):
         with Image.open(original) as im:
             rgb = im.convert("RGB")
@@ -505,7 +517,7 @@ def start(db: Session, a: Asset, features: Checked, picture: Image.Image | None,
         drawn_mark = {"for": v.id, "replaces": replaces, "applied": applied, "answers": dict(answers)}
         if build:
             drawn_mark.update(shows=build["shows"], drawing=bool(build.get("drawing")), category=a.category,
-                              guide=build["shows"] == "part" and partial.guided(a.category))
+                              guide=partial.guide_for(a.category, build))
         library.update_metrics(v, drawn=drawn_mark)
         db.commit()
     folder = library.version_dir(a, v, get_settings())

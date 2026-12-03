@@ -1,13 +1,15 @@
-"""A step 1 picture drawn from the person's one picture: the whole thing from part of it ("part"), or the whole picture
-changed as the person asked ("change"). The words of that drawing, the answers it is drawn from, and the two checks of
-its result. No card calls: compose.py runs the drawing (compose._complete) and stores the answers (metrics.drawn).
+"""A step 1 picture drawn from the person's one picture: the whole thing from part of it ("part"), a finished picture
+from the person's own rough or uncoloured drawing ("drawing", whole or a part), or the whole picture changed as the
+person asked ("change"). The words of that drawing, the answers it is drawn from, the demo pictures that go along for
+their meaning only, and the two checks of its result. No card calls: compose.py runs the drawing (compose._complete)
+and stores the answers (metrics.drawn).
 
 A category offers an answer only in the looks its yaml lists (`complete: {part, change, drawing}`), filled look by look
 by the in-app trial; with empty lists nothing is offered and nothing here runs.
 
-Build (Asset.build, and the mark's answers): {"shows": "part" | "whole", "drawing": false, "what": the noun line with its
-article (things, a part), "details": what should be added or different}. A whole picture with nothing asked is None:
-today's upload.
+Build (Asset.build, and the mark's answers): {"shows": "part" | "whole", "drawing": bool, "what": the noun line with its
+article (things, a part or a drawing), "details": what should be added or different}. A whole picture that is not a
+drawing, with nothing asked, is None: today's upload.
 """
 
 from __future__ import annotations
@@ -44,6 +46,21 @@ PERSON_PART = ("Draw one new full-body picture of the same person as in Picture 
                "and draw the whole rest of the body from head to feet.")
 THING_PART = ("Picture 1 shows only part of {a_what}. Draw one new picture of the complete {what}. Keep the design, shapes, "
               "colours, materials and details that Picture 1 shows, and invent the missing parts so that they match it.")
+# A drawing is finished and coloured: the leads say so and keep whatever colour it has, never more of it than it shows.
+PERSON_DRAWING_WHOLE = ("Picture 1 is a drawing of a character. Draw one new full-body picture of that same character, "
+                        "finished and fully coloured, with exactly the same design, shape, parts and proportions as the "
+                        "drawing: {copy}. Where the drawing has colours, keep them.")
+PERSON_DRAWING_PART = ("Picture 1 is a drawing of part of a character. Draw one new full-body picture of that same character, "
+                       "finished and fully coloured: {copy}, and draw the whole rest of the body from head to feet. Where the "
+                       "drawing has colours, keep them.")
+THING_DRAWING_WHOLE = ("Picture 1 is a drawing of {a_what}. Draw the finished, fully coloured {what} with exactly the same "
+                       "design, shape, parts and proportions as the drawing. Where the drawing has colours, keep them.")
+THING_DRAWING_PART = ("Picture 1 is a drawing of only part of {a_what}. Draw one new, finished and fully coloured picture of "
+                      "the complete {what}. Keep the design, shapes and details that the drawing shows and any colours it "
+                      "has, and invent the missing parts so that they match it.")
+# A demo picture goes to the painter's text side only (graphs.qwen_edit.understood_graph): it says what a thing means,
+# and its shape and colour cannot reach the picture. The sentence names what it is for and that nothing else is taken.
+DEMO = "Picture {n} only shows what {shows} look like; nothing else is taken from it."
 FOLLOW = "Where the next sentences ask for something different from Picture 1, follow them."
 THAT = "It is {a_what}."
 SHOWN = "It floats on the round glowing hover pads that Picture 1 shows, one at each corner, in place of wheels."
@@ -96,6 +113,49 @@ def size(category: str) -> tuple[int, int]:
 
 def guided(category: str) -> bool:
     return _complete(category).get("guide") == "skeleton"
+
+
+def drawn_anew(build: dict[str, Any] | None) -> bool:
+    """A new picture is drawn from the person's one (a part or a drawing), as opposed to the whole picture edited."""
+    return bool(build) and (build.get("shows") == "part" or bool(build.get("drawing")))
+
+
+def guide_for(category: str, build: dict[str, Any] | None) -> bool:
+    """The stick figure goes along: a part in a guided category; a drawing only where `complete.drawing_guide` is true,
+    because a drawing sets its own pose and proportions."""
+    if not drawn_anew(build) or not guided(category):
+        return False
+    return bool(_complete(category).get("drawing_guide")) if build.get("drawing") else True
+
+
+def view_lead(category: dict[str, Any]) -> str:
+    """The view words a drawing opens with: `complete.view_lead` when the key is there ("" for none), else the
+    category's own view_lead, which was written to open a description."""
+    comp = category.get("complete") or {}
+    return str(comp["view_lead"] if "view_lead" in comp else category.get("view_lead") or "").strip()
+
+
+def _wordset(*texts: str | None) -> set[str]:
+    return {w for t in texts for w in re.findall(r"[a-z]+", (t or "").lower())}
+
+
+def demos(category: str, look: str | None, build: dict[str, Any] | None, movement: list[str] | None) -> list[dict[str, str]]:
+    """The demo pictures that go along with a part or a drawing, for their meaning only: [{picture, shows}], at most
+    two. A gear demo of `complete.demos` when its key is an answered way of moving, or one of its `words` is in the noun
+    line or the details; then the look's demo of `complete.look_demos`. Empty tables send none."""
+    if not drawn_anew(build):
+        return []
+    comp = _complete(category)
+    said = _wordset(build.get("what"), build.get("details"))
+    out = []
+    for key, d in (comp.get("demos") or {}).items():
+        if key in (movement or []) or said & set(d.get("words") or []):
+            out.append({"picture": str(d["picture"]), "shows": str(d["shows"])})
+            break
+    d = (comp.get("look_demos") or {}).get(look or "")
+    if d:
+        out.append({"picture": str(d["picture"]), "shows": str(d["shows"])})
+    return out
 
 
 # --- the noun line ------------------------------------------------------------------------------------------------------
@@ -183,8 +243,9 @@ def person_words(asset: Any) -> str:
 
 
 def own_words(asset: Any, build: dict[str, Any]) -> str:
-    """What of the person's own description the drawing is sent: none for a whole picture (its change is the details)."""
-    if build.get("shows") != "part":
+    """What of the person's own description the drawing is sent: none for a whole picture that is edited (its change is
+    the details)."""
+    if not drawn_anew(build):
         return ""
     if getattr(asset, "category", None) == "humanoid":
         return person_words(asset)
@@ -214,10 +275,10 @@ def _look_label(look: str | None) -> str:
 
 
 def asked(build: dict[str, Any] | None) -> bool:
-    """Something is asked of the picture: a part is always drawn; a whole picture only with details."""
+    """Something is asked of the picture: a part or a drawing is always drawn; a whole picture only with details."""
     if not build:
         return False
-    return build.get("shows") == "part" or bool(build.get("details"))
+    return drawn_anew(build) or bool(build.get("details"))
 
 
 def clean(category: str, look: str | None, raw: Any, words: str | None) -> dict[str, Any] | None:
@@ -233,18 +294,19 @@ def clean(category: str, look: str | None, raw: Any, words: str | None) -> dict[
     if shows not in ("part", "whole"):
         raise HTTPException(400, guidance.PARTIAL_UNKNOWN)
     label = _look_label(look)
-    if raw.get("drawing"):
+    drawing = bool(raw.get("drawing"))
+    if drawing and not offered(category, look, "drawing"):
         raise HTTPException(400, guidance.PARTIAL_NOT_DRAWING.format(look=label))
     details = " ".join(str(raw.get("details") or "").split())
     if len(details) > DETAILS_MAX:
         raise HTTPException(400, guidance.PARTIAL_DETAILS_LONG)
-    if shows == "whole":
+    if shows == "whole" and not drawing:
         if not details:
             return None
         if not offered(category, look, "change"):
             raise HTTPException(400, guidance.PARTIAL_NOT_CHANGE.format(look=label))
         return {"shows": "whole", "drawing": False, "what": "", "details": details}
-    if not offered(category, look, "part"):
+    if shows == "part" and not offered(category, look, "part"):
         raise HTTPException(400, guidance.PARTIAL_NOT_PART.format(look=label))
     what = ""
     if category != "humanoid":
@@ -252,7 +314,7 @@ def clean(category: str, look: str | None, raw: Any, words: str | None) -> dict[
         what = (typed or noun(words)[0])[:WHAT_MAX].strip()
         if not what:
             raise HTTPException(400, guidance.PARTIAL_NO_NOUN)
-    return {"shows": "part", "drawing": False, "what": what, "details": details}
+    return {"shows": shows, "drawing": drawing, "what": what, "details": details}
 
 
 def recheck(category: str, look: str | None, build: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -279,10 +341,18 @@ def _pose_block(sc: Any, what: str, words: str, details: str, floats: bool, answ
     return concept.pose_block_for(cat, f"{what} {words}".strip())
 
 
-def prompt(sc: Any, mark: dict[str, Any], words: str | None, guide_at: int | None) -> str:
-    """The one prompt of a drawing, from the mark's answers. A whole picture: CHANGE alone, with the project's rules as
-    every words edit has them. A part: the lead, then what the person said and asked, the look, the pose, light and
-    what not to copy, and for a person the stick figure last."""
+def mark_demos(sc: Any, mark: dict[str, Any]) -> list[dict[str, str]]:
+    """The demo pictures of this drawing, from the mark's answers and the asset's look."""
+    answers = mark.get("answers") or {}
+    look = getattr(sc.asset, "style_preset", None) or (getattr(sc, "style", None) or {}).get("id")
+    return demos(sc.asset.category, look, answers.get("build"), answers.get("movement"))
+
+
+def prompt(sc: Any, mark: dict[str, Any], words: str | None, guide_at: int | None, demos_sent: int = 0) -> str:
+    """The one prompt of a drawing, from the mark's answers. A whole picture that is edited: CHANGE alone, with the
+    project's rules as every words edit has them. A part or a drawing: the lead, then what the person said and asked,
+    the look, the pose, light and what not to copy, for a person the stick figure, and last what each of the first
+    `demos_sent` demo pictures is for (they follow the picture and the stick figure)."""
     from . import hairpic, items
     from .stages import concept
 
@@ -290,7 +360,9 @@ def prompt(sc: Any, mark: dict[str, Any], words: str | None, guide_at: int | Non
     build = answers.get("build") or {}
     person = sc.category.get("id") == "humanoid"
     details = _full_stop(build.get("details") or "")
-    if build.get("shows") != "part":
+    drawing = bool(build.get("drawing"))
+    whole = build.get("shows") != "part"
+    if not drawn_anew(build):
         kept = KEPT_PERSON if person else KEPT_THING
         return concept.redraw_words(sc, " ".join(CHANGE.format(details=details, kept=kept).split()))
     words = _full_stop(words or "")
@@ -306,32 +378,40 @@ def prompt(sc: Any, mark: dict[str, Any], words: str | None, guide_at: int | Non
     what = build.get("what") or ""
     face = ""
     if person:
-        lead = PERSON_PART.format(copy=COPY)
+        if drawing:
+            lead = (PERSON_DRAWING_WHOLE if whole else PERSON_DRAWING_PART).format(copy=COPY)
+        else:
+            lead = PERSON_PART.format(copy=COPY)
         description = getattr(sc.asset, "prompt", "") or ""
         if head_shown(description, answers.get("face_matters")):
             face = hairpic.face_sentence(description, getattr(sc, "style", None), sc.category)
         follow = that = ""
     else:
         a_what, bare, _ = noun(what)
-        lead = THING_PART.format(a_what=a_what, what=bare)
+        lead = (THING_DRAWING_WHOLE if whole else THING_DRAWING_PART) if drawing else THING_PART
+        lead = lead.format(a_what=a_what, what=bare)
         that = THAT.format(a_what=a_what) if coloured(what) else ""
         follow = FOLLOW if (words or details or move or that) else ""
     pose = held.get("pose_block") or _pose_block(sc, what, words, details, floats, bool(movement))
-    view = (sc.category.get("view_lead") or "").strip() if not held.get("pose_block") else ""
+    view = view_lead(sc.category) if not held.get("pose_block") else ""
     lock = concept.look_lock(sc)
     look_words = (lock.get("prompt_block") or "").strip() or ((getattr(sc, "style", None) or {}).get("prompt_block") or "").strip()
     look = getattr(sc.asset, "style_preset", None) or (getattr(sc, "style", None) or {}).get("id")
+    first_demo = (guide_at or 1) + 1
+    shown = [DEMO.format(n=first_demo + i, shows=d["shows"]) for i, d in enumerate(mark_demos(sc, mark)[:demos_sent])]
     return _join([view, lead, follow, that, words, details, move, look_words, concept.rules_add_sentence(sc), pose,
                   held.get("sentence") or "", face,
                   LIGHT_PERSON if person else LIGHT_THING,
                   STYLED if person and look != PHOTO_LOOK else "",
                   DONT_PERSON if person else DONT_THING,
-                  GUIDE.format(n=guide_at) if person and guide_at else ""])
+                  GUIDE.format(n=guide_at) if person and guide_at else "", *shown])
 
 
 def stop_reason(v: Any) -> str:
     """The sentence of the one stop after a drawing."""
     mark = ((getattr(v, "metrics", None) or {}).get("drawn") or {})
+    if mark.get("drawing"):
+        return guidance.STOP_DRAWING
     return guidance.STOP_PART if mark.get("shows") == "part" else guidance.STOP_CHANGE
 
 

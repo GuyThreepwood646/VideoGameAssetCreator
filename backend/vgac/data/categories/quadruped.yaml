@@ -45,3 +45,15 @@ budgets:
   mobile_low: {triangles: 5000, texture: 1024}
   pc_mid: {triangles: 20000, texture: 2048}
   high: {triangles: 60000, texture: 4096}
+# A step 1 picture drawn from the person's one picture (vgac/partial.py), as in humanoid.yaml. Empty lists offer nothing.
+# Chips never name a person or a wearer: a picture of anything but a character shows none.
+complete:
+  part: []
+  change: []
+  drawing: []
+  size: [1024, 1024]
+  chips:
+    - {label: Collar, text: "It has a leather collar round its neck."}
+    - {label: Spots, text: "Its coat has dark spots."}
+    - {label: Horns, text: "It has two curved horns."}
+    - {label: Bushy tail, text: "It has a long bushy tail."}

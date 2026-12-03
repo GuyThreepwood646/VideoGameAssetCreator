@@ -2085,10 +2085,16 @@ export const PICTURE_BUILD = {
   removePhotos: 'Remove',
   movesOn: 'What does it move on? (optional)',
   movesOnPartHint: 'Choose Hover only when your picture shows the hover pads. With nothing chosen the app may draw wheels.',
+  // The tick under the tiles where the look draws from sketches.
+  drawing: 'It is a rough or uncoloured drawing',
+  drawingHint: 'A sketch, line art or a flat drawing of your own. Step 1 draws it finished and coloured, keeping its design.',
+  drawingBelow: "Step 1 draws a finished, coloured picture from your drawing, in this project's look. What it does not show is made up.",
   footerPart: 'Next: step 1 draws the whole thing.',
+  footerDrawing: 'Next: step 1 draws a finished picture from your drawing.',
   footerChange: 'Next: step 1 changes your picture as you asked.',
   footerWaits: ', then waits for you to look at it.',
   drawWhole: 'Draw the whole thing',
+  drawFinished: 'Draw it finished',
   changePicture: 'Change this picture',
 } as const
 
@@ -2150,6 +2156,7 @@ export const REDRAW_QUESTION = {
 export const ANSWER_WORDS = {
   part: (what: string) => (what ? `Your picture shows only part of ${what.replace(/[.!?\s]*$/, '')}.` : 'Your picture shows only part of it.'),
   whole: 'Your picture shows the whole thing.',
+  drawing: 'Your picture is a rough or uncoloured drawing.',
   details: (d: string) => `Added or different: ${d.replace(/[.!?\s]*$/, '')}.`,
   movement: (m: string) => `It moves on: ${m}.`,
   noMovement: 'It does not move.',

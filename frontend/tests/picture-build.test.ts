@@ -35,7 +35,7 @@ import {
 import { pictureKind } from '../src/pipeline/startOver'
 import { PictureBuild } from '../src/components/PictureBuild'
 
-const complete = (part: string[], change: string[]) => ({ part, change, drawing: [], chips: [{ label: 'Spoiler', text: 'It has a large rear spoiler.' }] })
+const complete = (part: string[], change: string[], drawing: string[] = []) => ({ part, change, drawing, chips: [{ label: 'Spoiler', text: 'It has a large rear spoiler.' }] })
 const cat = (id: string, c: Category['complete'] = complete(['painted'], ['painted'])): Category => ({ id, label: id, complete: c }) as unknown as Category
 const vehicle = cat('vehicle')
 const humanoid = cat('humanoid')
@@ -43,14 +43,14 @@ const form = (f: Partial<BuildForm> = {}): BuildForm => ({ shows: 'whole', what:
 
 // F1
 test('the question shows only for a picture the person has, in a category and look that offer it', () => {
-  assert.deepEqual(formQuestion('picture', vehicle, 'painted'), { part: true, change: true })
+  assert.deepEqual(formQuestion('picture', vehicle, 'painted'), { part: true, change: true, drawing: false })
   assert.equal(formQuestion('words', vehicle, 'painted'), null)
   assert.equal(formQuestion('model', vehicle, 'painted'), null)
   assert.equal(formQuestion('picture', vehicle, 'cel'), null, 'a look that is not listed')
   assert.equal(formQuestion('picture', cat('material', complete(['painted'], ['painted'])), 'painted'), null)
   assert.equal(formQuestion('picture', cat('prop_rigid', null), 'painted'), null)
   assert.equal(formQuestion('picture', cat('vehicle', complete([], [])), 'painted'), null, 'empty lists, as shipped')
-  assert.deepEqual(questionShape(cat('vehicle', complete([], ['painted'])), 'painted'), { part: false, change: true })
+  assert.deepEqual(questionShape(cat('vehicle', complete([], ['painted'])), 'painted'), { part: false, change: true, drawing: false })
   const html = (look: string) => renderToStaticMarkup(createElement(PictureBuild, { cat: vehicle, look, value: form(), onChange: () => undefined }))
   assert.ok(html('painted').includes(PICTURE_BUILD.heading))
   assert.equal(html('cel'), '')
@@ -241,4 +241,25 @@ test('the nudge shows for people only while The whole thing is chosen', () => {
   assert.equal(nudgeLine('humanoid', form(), 'whole'), null)
   assert.equal(nudgeLine('humanoid', form(), null), null)
   assert.equal(nudgeLine('vehicle', form(), 'face'), null)
+})
+
+// P2: a rough or uncoloured drawing
+test('the drawing tick shows only where the look offers drawings, and a drawing is sent and asked like a part', () => {
+  const sketchy = cat('vehicle', complete([], [], ['painted']))
+  assert.deepEqual(questionShape(sketchy, 'painted'), { part: false, change: false, drawing: true })
+  assert.equal(questionShape(sketchy, 'cel'), null)
+  const html = (c: Category, f: BuildForm) => renderToStaticMarkup(createElement(PictureBuild, { cat: c, look: 'painted', value: f, onChange: () => undefined }))
+  assert.ok(html(sketchy, form()).includes(PICTURE_BUILD.drawing))
+  assert.ok(!html(sketchy, form()).includes(PICTURE_BUILD.part), 'no part tile where only drawings are offered')
+  assert.ok(!html(vehicle, form()).includes(PICTURE_BUILD.drawing), 'no tick where drawings are not offered')
+  assert.ok(html(sketchy, form({ drawing: true })).includes(PICTURE_BUILD.drawingBelow.split("'")[0]))
+  const d = form({ drawing: true })
+  assert.ok(asked(d) && needsNoun('vehicle', d) && !needsNoun('humanoid', d))
+  assert.ok(!buildReady('vehicle', d) && buildReady('vehicle', { ...d, what: 'a red bus' }))
+  assert.deepEqual(buildBody('vehicle', { ...d, what: ' a red  bus ' }), { shows: 'whole', drawing: true, what: 'a red bus', details: '' })
+  assert.deepEqual(buildBody('humanoid', form({ shows: 'part', drawing: true, what: 'x' })), { shows: 'part', drawing: true, what: '', details: '' })
+  assert.equal(buildBody('vehicle', form()), null, "the whole thing with nothing asked stays today's route")
+  assert.equal(routeOf(d), 'drawing')
+  assert.equal(footerLine('drawing', false, 'never'), PICTURE_BUILD.footerDrawing)
+  assert.equal(poseFirstSent(true, 'humanoid', true, d), false, 'a drawing is drawn standing ready already')
 })

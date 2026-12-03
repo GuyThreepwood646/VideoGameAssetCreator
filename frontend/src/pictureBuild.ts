@@ -6,7 +6,8 @@ import { movementLabels } from './pipeline/movement'
 
 export type Answer = 'part' | 'change' | 'drawing'
 // The question as the person answers it on a page; buildBody turns it into what is sent.
-export type BuildForm = { shows: 'whole' | 'part'; what: string; details: string }
+// drawing: the person's picture is their own rough or uncoloured drawing (only where the look offers drawings).
+export type BuildForm = { shows: 'whole' | 'part'; what: string; details: string; drawing?: boolean }
 export const EMPTY_FORM: BuildForm = { shows: 'whole', what: '', details: '' }
 export const WHAT_MAX = 120
 export const DETAILS_MAX = 400
@@ -20,14 +21,16 @@ export function offered(cat: Category | null | undefined, look: string | null | 
 }
 
 // What the question offers in this category and look; null hides it (nothing offered here).
-export function questionShape(cat: Category | null | undefined, look: string | null | undefined): { part: boolean; change: boolean } | null {
+export type Shape = { part: boolean; change: boolean; drawing: boolean }
+export function questionShape(cat: Category | null | undefined, look: string | null | undefined): Shape | null {
   const part = offered(cat, look, 'part')
   const change = offered(cat, look, 'change')
-  return part || change ? { part, change } : null
+  const drawing = offered(cat, look, 'drawing')
+  return part || change || drawing ? { part, change, drawing } : null
 }
 
 // The New asset form asks it only when the asset starts from a picture the person has (not from words or a 3D model).
-export function formQuestion(startFrom: 'words' | 'picture' | 'model', cat: Category | null | undefined, look: string | null | undefined): { part: boolean; change: boolean } | null {
+export function formQuestion(startFrom: 'words' | 'picture' | 'model', cat: Category | null | undefined, look: string | null | undefined): Shape | null {
   return startFrom === 'picture' ? questionShape(cat, look) : null
 }
 
@@ -46,14 +49,19 @@ export function pictureHintEnd(cat: Category | null | undefined, look: string | 
 
 const squash = (t: string) => t.split(/\s+/).filter(Boolean).join(' ')
 
-// A part needs the noun line outside people: the missing part cannot be drawn without knowing what the whole is.
-export function needsNoun(category: string, form: BuildForm): boolean {
-  return form.shows === 'part' && category !== 'humanoid'
+// A new picture is drawn from the person's (a part or a drawing), rather than their whole picture edited.
+export function drawnAnew(form: BuildForm): boolean {
+  return form.shows === 'part' || !!form.drawing
 }
 
-// Something is asked of the picture: a part is always drawn; the whole thing only with details.
+// A part or a drawing needs the noun line outside people: it cannot be drawn without knowing what the whole is.
+export function needsNoun(category: string, form: BuildForm): boolean {
+  return drawnAnew(form) && category !== 'humanoid'
+}
+
+// Something is asked of the picture: a part or a drawing is always drawn; the whole thing only with details.
 export function asked(form: BuildForm): boolean {
-  return form.shows === 'part' || squash(form.details).length > 0
+  return drawnAnew(form) || squash(form.details).length > 0
 }
 
 // The form can be sent: a part outside people has its noun.
@@ -65,14 +73,14 @@ export function buildReady(category: string, form: BuildForm): boolean {
 // person sees it, with its article; people and the whole thing send none.
 export function buildBody(category: string, form: BuildForm): PictureBuild | null {
   const details = squash(form.details).slice(0, DETAILS_MAX)
-  if (form.shows === 'whole') return details ? { shows: 'whole', drawing: false, what: '', details } : null
-  return { shows: 'part', drawing: false, what: category === 'humanoid' ? '' : squash(form.what).slice(0, WHAT_MAX), details }
+  if (!drawnAnew(form)) return details ? { shows: 'whole', drawing: false, what: '', details } : null
+  return { shows: form.shows, drawing: !!form.drawing, what: category === 'humanoid' ? '' : squash(form.what).slice(0, WHAT_MAX), details }
 }
 
 // The question filled in again from a stored build (Change the answers).
 export function formOf(build: PictureBuild | null | undefined): BuildForm {
   if (!build) return { ...EMPTY_FORM }
-  return { shows: build.shows === 'part' ? 'part' : 'whole', what: build.what ?? '', details: build.details ?? '' }
+  return { shows: build.shows === 'part' ? 'part' : 'whole', what: build.what ?? '', details: build.details ?? '', ...(build.drawing ? { drawing: true } : {}) }
 }
 
 // A chip adds its sentence once, as text the person can change. Nothing is added past the length limit.
@@ -86,7 +94,7 @@ export function addChip(details: string, text: string): string {
 // The closed fold's one line: what was chosen, or what happens with nothing chosen.
 export function foldSummary(form: BuildForm): string {
   const d = squash(form.details)
-  if (!d) return form.shows === 'part' ? PICTURE_BUILD.foldPartNone : PICTURE_BUILD.foldWholeNone
+  if (!d) return drawnAnew(form) ? PICTURE_BUILD.foldPartNone : PICTURE_BUILD.foldWholeNone
   const sentences = d.split(/(?<=[.!?])\s+/).filter(Boolean)
   let head = sentences[0].replace(/[.!?]+$/, '')
   if (head.length > 60) head = head.slice(0, 60).replace(/\s+\S*$/, '') + '...'
@@ -101,10 +109,10 @@ export function nudgeLine(category: string, form: BuildForm, shows: PeopleShows 
 }
 
 // What step 1 does with the form's answers: draws the whole thing, changes the picture, or neither (today's route).
-export type Route = 'part' | 'change' | null
+export type Route = 'part' | 'drawing' | 'change' | null
 export function routeOf(form: BuildForm | null): Route {
   if (!form || !asked(form)) return null
-  return form.shows === 'part' ? 'part' : 'change'
+  return form.drawing ? 'drawing' : form.shows === 'part' ? 'part' : 'change'
 }
 
 // The lone face photo on the form is drawn whole, as a part is (backend main.create_asset), where people offer a part.
@@ -115,7 +123,7 @@ export function loneFaceDrawn(cat: Category | null | undefined, look: string, pi
 // The footer of the New asset form for a drawing: what step 1 does, and that the build waits when it will stop.
 export function footerLine(route: Route, autopilot: boolean, stopOn: StopOn): string | null {
   if (!route) return null
-  const line = route === 'part' ? PICTURE_BUILD.footerPart : PICTURE_BUILD.footerChange
+  const line = route === 'drawing' ? PICTURE_BUILD.footerDrawing : route === 'part' ? PICTURE_BUILD.footerPart : PICTURE_BUILD.footerChange
   return autopilot && stopOn !== 'never' ? line.replace(/\.$/, PICTURE_BUILD.footerWaits) : line
 }
 
@@ -141,7 +149,7 @@ export function addonsToSend(known: string[], defaults: Record<string, EditChoic
 
 // "Pose for 3D first" redraws a whole picture; a part is drawn standing ready already, so it is neither shown nor sent.
 export function poseFirstSent(fromPicture: boolean, category: string, poseFirst: boolean, form: BuildForm | null): boolean {
-  return fromPicture && category === 'humanoid' && poseFirst && form?.shows !== 'part'
+  return fromPicture && category === 'humanoid' && poseFirst && !(form && drawnAnew(form))
 }
 
 // --- the noun line (backend partial.first and partial.noun, the same rule) ------------------------------------------------
@@ -209,8 +217,8 @@ export function nounLineShown(description: string, edited: boolean): boolean {
 
 // The New asset form's second question, numbered "2." like "2. Describe it" on the words route: the picture question
 // where it is asked with its tiles, else the description box.
-export function secondQuestion(startFrom: 'words' | 'picture' | 'model', shape: { part: boolean } | null): 'question' | 'describe' {
-  return startFrom === 'picture' && !!shape?.part ? 'question' : 'describe'
+export function secondQuestion(startFrom: 'words' | 'picture' | 'model', shape: { part: boolean; drawing?: boolean } | null): 'question' | 'describe' {
+  return startFrom === 'picture' && !!(shape?.part || shape?.drawing) ? 'question' : 'describe'
 }
 
 // --- the mark on a step 1 version (backend compose.mark, drawn, completed) -----------------------------------------------
@@ -289,6 +297,7 @@ export function answerLines(category: string, mark: DrawnMark | null): string[] 
   if (!a) return []
   const b = a.build
   const out = [b?.shows === 'part' ? ANSWER_WORDS.part(category === 'humanoid' ? '' : b.what) : ANSWER_WORDS.whole]
+  if (b?.drawing) out.push(ANSWER_WORDS.drawing)
   if (b?.details) out.push(ANSWER_WORDS.details(b.details))
   if (Array.isArray(a.movement) && a.movement.length) out.push(a.movement.includes('none') ? ANSWER_WORDS.noMovement : ANSWER_WORDS.movement(movementLabels(a.movement)))
   if (category === 'humanoid' && a.face_matters === false) out.push(ANSWER_WORDS.faceOff)

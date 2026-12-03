@@ -30,3 +30,14 @@ budgets:
   high: {triangles: 24000, texture: 4096}
 # Lit parts (lamps, screens, thrusters, glowing magic) become a glow map, emission.png (vgac/glow.py); the base colour is not changed.
 emission_map: true
+# A step 1 picture drawn from the person's one picture (vgac/partial.py), as in humanoid.yaml. Empty lists offer nothing.
+# Chips never name a person or a wearer: a picture of anything but a character shows none.
+complete:
+  part: []
+  change: []
+  drawing: []
+  size: [1024, 1024]
+  chips:
+    - {label: Brass, text: "It has brass hinges and fittings."}
+    - {label: Lock, text: "It has a padlock on the front."}
+    - {label: Worn, text: "It is worn and scratched."}

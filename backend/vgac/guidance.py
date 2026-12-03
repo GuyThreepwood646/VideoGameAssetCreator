@@ -1953,6 +1953,8 @@ PARTIAL_KIND_CHANGED = "The kind of asset changed since this was asked for. Draw
 STOP_PART = ("Step 1 drew the whole thing from your picture. Everything your picture does not show was made up, so compare "
              "the two before the 3D steps.")
 STOP_CHANGE = "Step 1 changed your picture as you asked. Compare the two before the 3D steps."
+STOP_DRAWING = ("Step 1 drew a finished, coloured picture from your drawing. Everything your drawing does not show was made "
+                "up, so compare the two before the 3D steps.")
 REDRAW_FAILED = "The new drawing did not finish, so your earlier one is still here."
 AS_IT_IS_REASON = "Step 1 is now your picture as it is. Look at it, then continue."
 DRAWN_BROKEN = "The drawing made from your picture did not finish. Press Draw it again, or Use my picture as it is."

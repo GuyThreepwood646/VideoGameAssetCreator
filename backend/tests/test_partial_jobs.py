@@ -548,3 +548,54 @@ def test_a_whole_vehicle_changed_in_words_is_refused(client, engine, offered):
     r = client.post(f"/api/projects/{pid}/assets", json={"name": "x", "category": "vehicle", "style_preset": "painted", "prompt": "",
                                                         "image": b64(car_photo()), "build": {"shows": "whole", "details": "It has a roof rack."}})
     assert r.status_code == 400 and r.json()["detail"] == guidance.PARTIAL_NOT_CHANGE.format(look="Painted")
+
+
+# --- drawings and demo pictures ------------------------------------------------------------------------------------------
+
+
+def test_a_persons_drawing_is_drawn_finished_without_the_stick_figure_or_a_kept_face(client, engine, offered, monkeypatch):
+    def find(img):
+        w, h = img.size
+        lm = [[0.5, 0.5, 0.1] for _ in range(33)]
+        for i, (x, y) in {0: (300, 230), 2: (270, 190), 5: (330, 190), 7: (220, 200), 8: (380, 200), 9: (280, 280), 10: (320, 280)}.items():
+            lm[i] = [x / w, y / h, 0.95]
+        return {"status": "ok", "people": [{"box": [0, 0, 1, 1], "score": 0.9, "landmarks": lm}]}
+
+    monkeypatch.setattr(people, "find", find)
+    c = reference.category("humanoid")
+    c["complete"] = {**c["complete"], "drawing": ["painted"]}
+    pid = _project(client)
+    a = create(client, pid, build={"shows": "whole", "drawing": True}, image=head_photo(), prompt="A knight in red armour")
+    assert wait_job(client, a["compose"]["job"]["id"])["status"] == "done"
+    v = version(client, a["compose"]["version"]["id"])
+    m = v["metrics"]["drawn"]
+    assert m["shows"] == "whole" and m["drawing"] is True and m["guide"] is False
+    call = engine["comfy"][0]
+    assert call["size"] == (1024, 1216) and call["message"] == "drawing a finished picture from your drawing"
+    assert "image2" not in call["graph"]["pos"]["inputs"]
+    assert call["graph"]["pos"]["inputs"]["prompt"].startswith(partial.PERSON_DRAWING_WHOLE.format(copy=partial.COPY))
+    assert "compose_guide" not in v["files"] and "face_crop" not in v["files"]
+    assert asset(client, a["id"])["build"]["drawing"] is True
+
+
+def test_a_vehicle_part_with_a_demo_sends_it_understood_only(client, engine, offered, settings):
+    engine["draw"] = "thing"
+    c = reference.category("vehicle")
+    c["complete"] = {**c["complete"], "demos": {"tracks": {"picture": "hover_demo.png", "shows": "caterpillar tracks on a vehicle"}}}
+    pid = _project(client)
+    a = create(client, pid, "vehicle", build={"shows": "part"}, image=car_photo(), prompt="the front of a red car", movement=["tracks"])
+    assert wait_job(client, a["compose"]["job"]["id"])["status"] == "done"
+    graph = engine["comfy"][0]["graph"]
+    pos = graph["pos"]["inputs"]
+    assert "vae" not in pos and pos["image2"] == ["sc2", 0] and "image3" not in pos
+    assert graph["rl1_pos"]["inputs"]["latent"] == ["e1", 0] and "e2" not in graph  # the demo is never drawn from
+    assert pos["prompt"].endswith(partial.DEMO.format(n=2, shows="caterpillar tracks on a vehicle"))
+    staged = [s for s in engine["staged"] if "demo" in s["name"]]
+    assert len(staged) == 1 and staged[0]["path"].endswith("hover_demo.png")
+    # without a table entry the same request sends today's graph
+    c["complete"] = {k: v for k, v in c["complete"].items() if k != "demos"}
+    b = create(client, pid, "vehicle", build={"shows": "part"}, image=car_photo(), prompt="the front of a red car", movement=["tracks"])
+    assert wait_job(client, b["compose"]["job"]["id"])["status"] == "done"
+    plain = engine["comfy"][-1]["graph"]
+    assert plain["pos"]["inputs"]["vae"] == ["vae", 0] and "image2" not in plain["pos"]["inputs"]
+    assert not any(n["class_type"] == "ReferenceLatent" for n in plain.values())

@@ -6,7 +6,7 @@ import { ImageDrop, type PickedImage } from '../components/ImageDrop'
 import { FaceMattersTick } from '../components/FaceMattersTick'
 import { PictureBuild } from '../components/PictureBuild'
 import { PICTURE_BUILD, PICTURE_CHOICE, PICTURE_POSITION_GUIDE } from '../help'
-import { asked, buildBody, buildReady, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
+import { asked, buildBody, buildReady, drawnAnew, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
 import { MOVEMENT_CATEGORY } from './movement'
 import { MovementChoices } from './MovementQuestion'
 import { SIZE_ADVICE, sizeNote } from '../pictureSize'
@@ -339,7 +339,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
             <div className="field">
               <span className="field-label">{PICTURE_BUILD.movesOn}</span>
               <MovementChoices value={movement ?? []} onChange={setMovement} disabled={busy} />
-              {form.shows === 'part' && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
+              {drawnAnew(form) && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
             </div>
           )}
           {!asset.prompt.trim() && !drawing && (
@@ -354,7 +354,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
           <div className="row-gap">
             {drawing ? (
               <button type="button" className="primary" disabled={busy || !picture || !buildReady(asset.category, form)} onClick={draw}>
-                {form.shows === 'part' ? PICTURE_BUILD.drawWhole : PICTURE_BUILD.changePicture}
+                {form.drawing ? PICTURE_BUILD.drawFinished : form.shows === 'part' ? PICTURE_BUILD.drawWhole : PICTURE_BUILD.changePicture}
               </button>
             ) : (
               <button type="button" className="primary" disabled={busy || !picture} onClick={send}>
