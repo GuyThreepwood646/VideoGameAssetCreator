@@ -1,0 +1,44 @@
+{
+ "roles": {
+  "face_body": [
+   {
+    "role": "face"
+   },
+   {
+    "role": "body"
+   }
+  ],
+  "main_outfit": [
+   {
+    "role": "character",
+    "note": null
+   },
+   {
+    "role": "outfit",
+    "note": "green cloak."
+   }
+  ],
+  "sheet": [
+   {
+    "role": "other"
+   },
+   {
+    "role": "outfit"
+   },
+   {
+    "role": "face"
+   },
+   {
+    "role": "body"
+   },
+   {
+    "role": "character"
+   }
+  ]
+ },
+ "prompts": {
+  "face_body": "Draw one new full-body picture of a single character that combines these pictures. Take the face, the head and the hair from Picture 1. Take the body: its build, height and proportions from Picture 2. It is the same one person or creature throughout. Keep the hair (its colour, length and style) and the clothes exactly as the pictures show them, with the same colours. Do not copy the pictures' backgrounds, poses, lighting or camera angles; the next sentences only set how it is drawn and posed. Look words. Plain light grey background with nothing else in the picture.",
+  "main_outfit": "Draw one new full-body picture of a single character that combines these pictures. Take the whole character, except what the other pictures replace from Picture 1. Take the clothes, armour and gear (green cloak) from Picture 2. It is the same one person or creature throughout. Keep the hair (its colour, length and style) and the clothes exactly as the pictures show them, with the same colours. Do not copy the pictures' backgrounds, poses, lighting or camera angles; the next sentences only set how it is drawn and posed. Look words. Plain light grey background with nothing else in the picture.",
+  "sheet": "Draw one new full-body picture of a single character that combines these pictures. Take the whole character, except what the other pictures replace from Picture 1. Take the face, the head and the hair from Picture 2. Picture 3 is a sheet of 3 pictures side by side. Take from it: picture 1 on it, from the left: the body: its build, height and proportions; picture 2 on it, from the left: the clothes, armour and gear; picture 3 on it, from the left: the details it shows. It is the same one person or creature throughout. Keep the hair (its colour, length and style) and the clothes exactly as the pictures show them, with the same colours. Do not copy the pictures' backgrounds, poses, lighting or camera angles; the next sentences only set how it is drawn and posed. Look words. Plain light grey background with nothing else in the picture."
+ }
+}

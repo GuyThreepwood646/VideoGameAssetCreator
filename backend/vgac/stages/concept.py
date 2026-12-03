@@ -390,8 +390,10 @@ async def readiness_judge(sc: StageContext, cutout: Path | None = None) -> None:
     if light is not None:
         checks.append(light)
     params = getattr(getattr(sc, "version", None), "params", None) or {}
-    # A drawing from the person's one picture changes it on purpose, so it is not compared with it; nor is a copy of one.
-    if params.get("source") == "compose" and not compose.drawn(getattr(sc, "version", None)):
+    # Clothes and hair are only compared for a person. A drawing from the person's one picture changes it on purpose, so
+    # it is not compared with it; nor is a copy of one.
+    if (params.get("source") == "compose" and compose.is_person(sc.category)
+            and not compose.drawn(getattr(sc, "version", None))):
         pics = [(r.get("role", "other"), sc.file(f"compose_{i}")) for i, r in enumerate(params.get("compose_roles") or [], start=1)]
         match = await asyncio.to_thread(compose_check, [(r, f) for r, f in pics if f is not None], cutout)
         if match is not None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 from PIL import Image
 
 from own_images_helpers import b64, cut, figure
-from vgac import library
+from vgac import library, reference
 from vgac.config import get_settings
 from test_own_images_api import _asset, _project, client, engine, wait_job  # noqa: F401  (fixtures)
 from vgac import compose
@@ -40,7 +40,8 @@ def test_plan_puts_roles_in_order_and_sheets_the_rest():
     assert compose.plan_inputs(roles) == [[2], [3], [1, 0]]
     # The main picture of "A picture I have" always comes first.
     assert compose.plan_inputs([*roles, {"role": "character"}]) == [[4], [2], [3, 1, 0]]
-    prompt = compose.compose_prompt(roles, compose.plan_inputs(roles), "A knight. Painted look.")
+    prompt = compose.compose_prompt(roles, compose.plan_inputs(roles), "A knight. Painted look.",
+                                    reference.category("humanoid"))
     assert "face, the head and the hair from Picture 1" in prompt and "sheet of 2 pictures" in prompt
     assert prompt.index("Painted look.") < prompt.index("Plain light grey background")
     assert compose.sheet([Image.new("RGB", (100, 300)), Image.new("RGBA", (50, 50))]).size == (1024, 512)
