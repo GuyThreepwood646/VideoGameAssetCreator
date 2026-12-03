@@ -136,21 +136,26 @@ def test_stick_figure_for_a_drawing_only_where_switched_on():
 # --- P3: the further categories' keys ------------------------------------------------------------------------------------
 
 
-def test_further_categories_ship_empty_keys_with_their_canvas_and_chips():
+SHIPPED = {("prop_rigid", "part"): ["painted"]}  # the further categories' looks that ship
+
+
+def test_further_categories_ship_their_keys_with_their_canvas_and_chips():
     for cid in FURTHER:
         comp = yaml.safe_load((CATEGORIES / f"{cid}.yaml").read_text(encoding="utf8"))["complete"]
         for answer in partial.ANSWERS:
-            assert comp[answer] == [], f"{cid} {answer} ships a look"
-            assert not partial.offered(cid, "painted", answer)
+            assert comp[answer] == SHIPPED.get((cid, answer), []), f"{cid} {answer}"
+            assert partial.offered(cid, "painted", answer) == bool(SHIPPED.get((cid, answer)))
         assert partial.size(cid) == ((1216, 1024) if cid == "winged" else (1024, 1024))
         assert not partial.guided(cid)
         pub = partial.public(reference.category(cid))
-        assert pub is not None and pub["part"] == [] and pub["chips"]
+        assert pub is not None and pub["part"] == SHIPPED.get((cid, "part"), []) and pub["chips"]
         for chip in comp["chips"]:
             words = set(chip["text"].lower().rstrip(".").replace(",", "").split())
             assert not words & set(PERSON_WORDS), f"{cid} chip names a person: {chip['text']}"
             assert chip["text"].endswith(".")
-        assert _refused(cid, "painted", {"shows": "part", "what": "a thing"}) == guidance.PARTIAL_NOT_PART.format(look="Painted")
+        if not SHIPPED.get((cid, "part")):
+            assert _refused(cid, "painted", {"shows": "part", "what": "a thing"}) == guidance.PARTIAL_NOT_PART.format(look="Painted")
+        assert _refused(cid, "cel", {"shows": "part", "what": "a thing"}) == guidance.PARTIAL_NOT_PART.format(look=partial._look_label("cel"))
 
 
 def test_view_words_switch():

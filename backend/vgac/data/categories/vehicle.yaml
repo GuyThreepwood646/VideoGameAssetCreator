@@ -63,7 +63,7 @@ emission_map: true
 # No `change`: a whole vehicle changed in words lost its card trial to today's edit, so it keeps today's route.
 complete:
   part: []
-  drawing: []
+  drawing: [painted]
   size: [1024, 1024]
   chips:
     - {label: Spoiler, text: "It has a large rear spoiler."}

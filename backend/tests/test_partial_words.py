@@ -302,7 +302,8 @@ def test_clean_answers_and_refusals():
     assert _refused("vehicle", "painted", {"shows": "part", "choices": {}}) == guidance.PARTIAL_UNKNOWN
     assert _refused("material", "painted", {"shows": "part"}) == guidance.PARTIAL_MATERIAL
     with _offered("vehicle", "part"):
-        assert _refused("vehicle", "painted", {"shows": "part", "drawing": True}) == guidance.PARTIAL_NOT_DRAWING.format(look="Painted")
+        assert _refused("vehicle", "cel", {"shows": "part", "drawing": True}) == guidance.PARTIAL_NOT_DRAWING.format(look=partial._look_label("cel"))
+        assert partial.clean("vehicle", "painted", {"shows": "part", "drawing": True, "what": "a car"}, "")["drawing"] is True
         assert _refused("vehicle", "painted", {"shows": "part"}) == guidance.PARTIAL_NO_NOUN
         assert _refused("vehicle", "painted", {"shows": "part", "what": "a car", "details": "x" * 401}) == guidance.PARTIAL_DETAILS_LONG
         assert _refused("vehicle", "cel", {"shows": "part", "what": "a car"}) == guidance.PARTIAL_NOT_PART.format(look=partial._look_label("cel"))
@@ -332,14 +333,18 @@ def _complete_keys():
             yield path.stem, data["complete"]
 
 
-def test_shipped_lists_are_empty_and_chips_say_what_is_added():
+# The looks each answer ships with; every other list is empty.
+SHIPPED = {("vehicle", "drawing"): ["painted"], ("prop_rigid", "part"): ["painted"]}
+
+
+def test_shipped_lists_are_the_won_looks_and_chips_say_what_is_added():
     looks = {s["id"] for s in reference.styles()}
     found = dict(_complete_keys())
     assert set(found) == {"humanoid", "vehicle", "quadruped", "winged", "multileg", "serpent", "prop_articulated", "foliage",
                           "prop_rigid", "environment"}
     for cid, comp in found.items():
         for answer in partial.ANSWERS:
-            assert comp.get(answer, []) == [], f"{cid} {answer} ships a look"
+            assert comp.get(answer, []) == SHIPPED.get((cid, answer), []), f"{cid} {answer}"
         labels = [c["label"] for c in comp["chips"]]
         assert len(labels) == len(set(labels))
         for chip in comp["chips"]:
@@ -354,13 +359,14 @@ def test_shipped_lists_are_empty_and_chips_say_what_is_added():
     assert "change" not in found["vehicle"]  # lost its trial: never offered
 
 
-def test_nothing_is_offered_as_shipped():
+def test_only_the_won_looks_are_offered_as_shipped():
     for cid in ("humanoid", "vehicle", "prop_rigid", "environment", "foliage"):
         for look in (s["id"] for s in reference.styles()):
             for answer in partial.ANSWERS:
-                assert not partial.offered(cid, look, answer)
+                assert partial.offered(cid, look, answer) == (look in SHIPPED.get((cid, answer), [])), (cid, look, answer)
     assert partial.public(reference.category("material")) is None
-    assert partial.public(reference.category("prop_rigid"))["part"] == []
+    assert partial.public(reference.category("prop_rigid"))["part"] == ["painted"]
+    assert partial.public(reference.category("vehicle"))["drawing"] == ["painted"]
     assert partial.public(reference.category("vehicle"))["part"] == []
 
 
