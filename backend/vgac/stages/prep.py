@@ -748,11 +748,12 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
         gl = glow.early_gains(kept, found[0], found[1]) if found is not None and found[0] is not None else None
         if gl is not None:
             gains, lights, how = gl
-        else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only
+        else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only, and the
+            # light prompts are never asked of a building: they take pale paint (an awning, a band) for a lamp
             t1 = time.monotonic()
             try:
                 gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
-                                                      ctx=sc.ctx, **({} if seen is None else {"lights": False}))
+                                                      ctx=sc.ctx, **({"lights": False} if building else {}))
             finally:   # its own part of glow_map: the finder on every fitted view can be most of it
                 steptime.add(sc, "glow_finder", time.monotonic() - t1)
         more: dict[str, Any] = {}

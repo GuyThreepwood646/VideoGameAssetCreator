@@ -14,8 +14,8 @@ about a minute on a black map, and without the finishing when nothing glows. Bui
 
 A picture shows a lamp from one side. The finder's lights (not signs or windows, which are flat) therefore glow all round
 their part: the glow is carried along the surface into the texels no view saw, as far as the base colour stays the
-lamp's own (spread_lights). Not on buildings: what the light prompts find there is mostly lit windows, and the carry would
-light the wall round them.
+lamp's own (spread_lights). Not on buildings: the finder is never asked for lights there (prep.make_glow), since its
+light prompts take pale paint (an awning, a band) for a lamp.
 
 For a building, when a card could be asked, the picture editor has said which parts of the step 1 picture give off light (vgac/glow_edit.py).
 Its lit parts then glow as they are (project_lit), a finding it shows dark at night is dropped (keep_parts), and a

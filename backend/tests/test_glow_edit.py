@@ -421,7 +421,7 @@ def test_without_an_answer_the_map_is_the_shipped_one_byte_for_byte(why, tmp_pat
     assert test["why"] == WHY[why]
     got.pop("spread_seconds"), rec.pop("spread_seconds")
     assert got == rec
-    assert calls[-1] == {"windows": True}          # asked exactly as before, lights included
+    assert calls[-1] == {"windows": True, "lights": False}   # a building is never asked for lights
     if sc.lease is not None:
         assert sc.ended == 1
     if why in ("time limit", "drawing failed"):
@@ -447,6 +447,13 @@ def test_an_unlit_picture_makes_no_glow_and_no_sheet(tmp_path, monkeypatch, card
     rec = sc.metrics["emission_map"]
     assert rec["light_test"]["unlit"] and "sheet" not in rec["light_test"] and not rec["made"]
     assert "emission" not in sc.registered and not (tmp_path / "emission.png").exists()
+
+
+@pytest.mark.parametrize("category", ["vehicle", "prop_rigid", "prop_articulated"])
+def test_only_a_building_is_kept_from_the_light_prompts(category, tmp_path, monkeypatch, card):
+    sc, kept, maps, calls, _ = _stage(tmp_path, monkeypatch, category)
+    asyncio.run(prep.make_glow(sc, tmp_path / "m.glb", maps, kept))
+    assert calls == [{"windows": False}]           # lights asked, as the finder does unless told not to
 
 
 @pytest.mark.parametrize("early", [False, True])
@@ -668,7 +675,7 @@ def test_findings_come_from_this_versions_folder_or_not_at_all(tmp_path, monkeyp
     monkeypatch.setattr(glow, "finder_gains", none_left)
     asyncio.run(prep.make_glow(sc, tmp_path / "m.glb", maps, kept))
     assert sc.registered["emission"].read_bytes() == want
-    assert not sc.metrics["emission_map"]["light_test"]["used"] and calls[-1] == {"windows": True}
+    assert not sc.metrics["emission_map"]["light_test"]["used"] and calls[-1] == {"windows": True, "lights": False}
 
 
 def test_the_record_says_the_glows_whole_time(tmp_path, monkeypatch, card):
