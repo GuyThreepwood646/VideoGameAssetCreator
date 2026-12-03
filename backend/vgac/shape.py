@@ -34,6 +34,7 @@ OPERATIONS = {"separate": "Separate a fused arm"}
 # Metrics a painted or polished version carries that a separated one must not inherit.
 _NOT_CARRIED = ("painted", "painted_of", "geometry_of", "polished", "shaped", "shape_of", "shape_log", "elapsed_seconds",
                 "checks", "checks_passed", "checks_failed", "gate_ok", "refit_of",
+                "tint",
                 "body_glb_hash")  # the fingerprint names the uncut body: a rig reuse must not match it
 _NOT_CARRIED_PREFIX = ("paint_", "polish_")
 REFUSAL_NOTE = "Nothing was changed: the model stays as it was."

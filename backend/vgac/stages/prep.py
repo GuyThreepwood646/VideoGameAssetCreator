@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -625,6 +625,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if hair is not None:
         await attach_hair(sc, out, hair, mesh_v.metrics if mesh_v else {})
     await steptime.run(sc, "judge", judge(sc))
+    # Last, so the checks and the glow map read the colour as painted (vgac/tint.py).
+    await asyncio.to_thread(tint.finished, sc, tint.amount(params))
 
 
 def cheek_on_layout(first: dict[str, Any] | None, latest: dict[str, Any] | None, relaid: bool) -> dict[str, Any] | None:
@@ -1109,6 +1111,8 @@ async def hair_only(sc: StageContext, parent: Any, merged: dict[str, Any], expli
         raise FileNotFoundError("the clean-up step this builds on has no model file")
     await attach_hair(sc, body, hair, mm, reused_body_of=parent.id)
     await judge(sc)
+    # the body came tinted from the parent; the new hair gets the same tint
+    await asyncio.to_thread(tint.finished, sc, tint.applied(parent), ("hair_base_color",))
 
 
 def _hair_merge(merged: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
@@ -1922,8 +1926,11 @@ def _refuse_painted(sc: StageContext) -> None:
 
 
 async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
-    _refuse_painted(sc)
     parent = sc.parent
+    if tint.only_change(parent, params):
+        await tint.retint(sc, parent, params)
+        return
+    _refuse_painted(sc)
     merged = _merge(redo.for_run(sc, {}), params)
     if params.get(FACE_FRESH):
         await _prep(sc, _hair_merge(fresh_face(sc, merged), params))

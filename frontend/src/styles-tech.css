@@ -215,3 +215,164 @@ button.picture-tap:focus-visible {
 .asset-head > .row-gap {
   justify-content: flex-end;
 }
+
+/* A tick box never shrinks beside long words, so every one is the same size. */
+input[type='checkbox'],
+input[type='radio'] {
+  flex: none;
+}
+/* The "Fine-tune" name keeps its one line; the suggestion beside it takes the next line when there is no room. */
+.finetune > .row-between {
+  flex-wrap: wrap;
+}
+.finetune > .row-between > .field-label {
+  flex: none;
+}
+/* The info icon after a step's technical name stays with its last word. */
+.stage-tech .keep-together {
+  white-space: nowrap;
+}
+
+/* A window up to a tablet wide, or any touch screen. The app is often used by finger through Remote Desktop, which
+   reports a mouse, so the width counts as well as the pointer. */
+@media (max-width: 900px), (pointer: coarse) {
+  .topbar .view-menu-button {
+    height: auto;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .topbar .help-menu > summary {
+    width: 44px;
+    height: 44px;
+  }
+  .topbar .status-chip > summary {
+    position: relative;
+  }
+  .topbar .status-chip > summary::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+  .asset-head button:not(.info-btn),
+  .stage-main button:not(.link, .info-btn),
+  .stage-main .btn,
+  .stage-main select,
+  .or-just .btn,
+  .or-just button,
+  .make-it > button {
+    min-height: 44px;
+  }
+  .check-item {
+    min-height: 44px;
+  }
+  input[type='range'] {
+    min-height: 44px;
+  }
+  .stage-main .viewer-toolbar button:not(.info-btn) {
+    min-width: 44px;
+  }
+  .slider-row input.num {
+    min-height: 44px;
+  }
+  :where(label:has(> input[type='checkbox'], > input[type='radio'])) {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    min-height: 44px;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    width: 20px;
+    height: 20px;
+  }
+  /* The empty status line takes no room, so the asset's header buttons wrap only when they have to. */
+  .asset-head > .asset-status-quiet {
+    display: none;
+  }
+  .asset-head > .row-gap {
+    flex: 1;
+    flex-wrap: wrap;
+  }
+  .section-head {
+    flex-wrap: wrap;
+  }
+  .section-head > .section-title {
+    flex: 0 1 auto;
+  }
+}
+
+/* A slider that moves both ways says what each end does, under the track. */
+.slider-ends {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+.slider-with-ends {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.slider-with-ends > input[type='range'] {
+  width: 100%;
+}
+.slider-value {
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 400;
+}
+
+/* The two-way slider takes the whole row of the settings grid, so its name and reading keep one line each. */
+.adjust-grid > :has(.slider-with-ends) {
+  grid-column: 1 / -1;
+}
+
+/* Where the step guide stacks, everything in it lines up on the left. */
+@media (max-width: 1100px) {
+  .guide-action-col,
+  .make-it {
+    align-items: flex-start;
+  }
+  .make-it-line {
+    text-align: left;
+  }
+}
+/* No line of the guide card ends in one lone word. */
+.make-it-line,
+.guide-now {
+  text-wrap: balance;
+}
+
+@media (max-width: 480px) {
+  /* All six steps show at once, three to a row, so none is cut off at the edge. */
+  .stage-rail .rail-stages {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow: visible;
+    padding: var(--s2);
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .stage-rail .rail-stage {
+    min-width: 0;
+    padding-right: 0;
+  }
+  .stage-rail .rail-stage-btn {
+    grid-template-columns: 12px auto minmax(0, 1fr);
+    gap: var(--s1);
+    min-height: 44px;
+  }
+  /* in a third of the width a step's name takes a second line */
+  .stage-rail .rail-label {
+    white-space: normal;
+  }
+  /* The four ways on after a drawing stand two by two. */
+  .drawn-panel .drawn-actions:not(.col) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

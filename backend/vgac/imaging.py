@@ -708,9 +708,9 @@ def _flat_normal_png() -> bytes:
 def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, metallic: Path | str | None = None,
                        roughness: Path | str | None = None, *, drop_normal: bool = False,
                        normal: Path | str | None = None, mr_size: int | None = None, emission: Path | str | None = None,
-                       occlusion: Path | str | None = None) -> bool:
+                       occlusion: Path | str | None = None, material: int = 0) -> bool:
     """Swap, in place, the base colour image and the green (roughness) and blue (metallic) channels of the
-    metallic-roughness image of a GLB's first material. The binary chunk is rebuilt view by view; every other view
+    metallic-roughness image of a GLB's first material (or the one numbered `material`). The binary chunk is rebuilt view by view; every other view
     keeps its bytes. Returns False, leaving the file alone, when there is nothing to change.
 
     Recipes: mr_size resizes the metallic-roughness image (and with it the occlusion in its red channel, when the
@@ -734,9 +734,9 @@ def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, me
     mats = gltf.get("materials") or []
     images = gltf.get("images") or []
     views = gltf.get("bufferViews") or []
-    if not mats or not images:
+    if len(mats) <= material or not images:
         return False
-    pbr = mats[0].get("pbrMetallicRoughness") or {}
+    pbr = mats[material].get("pbrMetallicRoughness") or {}
     changed_json = False
     if drop_normal:
         for m in mats:
@@ -769,13 +769,13 @@ def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, me
             if i not in used and "bufferView" in im and im["bufferView"] not in replace:
                 replace[im["bufferView"]] = _flat_normal_png()
                 im["mimeType"] = "image/png"
-    ni = image_index(mats[0].get("normalTexture"))
+    ni = image_index(mats[material].get("normalTexture"))
     if normal and ni is not None and not drop_normal:
         # a shrunk normal map (shrink_normal) replaces the material's own normal image, the same way as the base colour
         replace[images[ni]["bufferView"]] = Path(normal).read_bytes()
         images[ni]["mimeType"] = "image/png"
     mi = image_index(pbr.get("metallicRoughnessTexture"))
-    oi = image_index(mats[0].get("occlusionTexture"))
+    oi = image_index(mats[material].get("occlusionTexture"))
     shared_ao = oi is not None and oi == mi  # the occlusion sits in the red channel of the metallic-roughness image
     if mi is not None and (metallic or roughness or mr_size or (occlusion and shared_ao)):
         with Image.open(io.BytesIO(view_bytes(images[mi]["bufferView"]))) as im:
@@ -797,7 +797,7 @@ def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, me
         images[oi]["mimeType"] = "image/png"
     if emission:
         glow = Path(emission).read_bytes()
-        ei = image_index(mats[0].get("emissiveTexture"))
+        ei = image_index(mats[material].get("emissiveTexture"))
         if ei is not None:
             replace[images[ei]["bufferView"]] = glow
             images[ei]["mimeType"] = "image/png"
@@ -807,9 +807,9 @@ def glb_replace_images(glb: Path | str, base_color: Path | str | None = None, me
             images.append({"bufferView": len(views) - 1, "mimeType": "image/png"})
             textures = gltf.setdefault("textures", [])
             textures.append({"source": len(images) - 1})
-            mats[0]["emissiveTexture"] = {"index": len(textures) - 1}
+            mats[material]["emissiveTexture"] = {"index": len(textures) - 1}
             replace[len(views) - 1] = glow
-        mats[0]["emissiveFactor"] = [1.0, 1.0, 1.0]
+        mats[material]["emissiveFactor"] = [1.0, 1.0, 1.0]
         changed_json = True
     if not replace and not changed_json:
         return False

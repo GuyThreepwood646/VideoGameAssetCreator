@@ -521,8 +521,13 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
         <div className="section-head">
           <h2 className="section-title">
             {stagePlain(stage, stageInfo)}
-            <span className="tech-term stage-tech">{stageTech(stage, stageInfo)}</span>
-            <Info term={'stage.' + stage} />
+            <span className="tech-term stage-tech">
+              {stageTech(stage, stageInfo).replace(/\S+$/, '')}
+              <span className="keep-together">
+                {stageTech(stage, stageInfo).match(/\S+$/)?.[0]}
+                <Info term={'stage.' + stage} />
+              </span>
+            </span>
           </h2>
           <span className="muted small">
             {versions.length ? `${versions.length} version${versions.length > 1 ? 's' : ''}` : 'no versions yet'}

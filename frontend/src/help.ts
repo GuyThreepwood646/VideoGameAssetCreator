@@ -472,6 +472,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   rebake: H('Paint the surface again (rebake)', 'Paint the colours and surface detail onto the cleaned-up model again, even when its shape did not change.', 'If it is painted onto a different shape, the shading looks wavy or faceted.', 'Cycles selected-to-active bake from the mesh stage model'),
   delight: H('Remove painted-on shadows (delight)', "Takes out the shadows and highlights from the original picture that ended up painted into the model's colours. Games call this delight.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
   even_finish: H('Even out the light in the colours', 'When the model is painted, shadows and uneven light are taken down in its colours (a design that is dark on purpose comes out lighter). It goes further than Remove painted-on shadows: it looks at the whole finished model, all the way round. Glow, surface detail and shape do not change. Automatic leaves the light in when Remove painted-on shadows is set to Keep them. Changing this cleans the model up again.', "Light painted into the colours stays there in every scene and every pose. Even colours let your game's own lights do the shading.", 'even_finish: eight renders of the base colour, read by Marigold V2 (on Qwen-Image-Edit 2511) and FLUX.2 Klein as guides only; a smooth gain on the texture\'s own pixels; the colour before is base_color_lit'),
+  tint: H('Lighter or darker colours', 'Lightens or darkens the finished colours of the model, not your pictures. Left of the middle is darker, right is lighter. Glow, surface detail, shine and shape do not change. Changing only this takes a few seconds and uses no graphics card. It keeps paint and shape edits; on a painted or reshaped model the middle means the colours as they are now.', 'For a building or a prop that came out lighter or darker than you meant, for example one that is dark on purpose after its light was evened out.', 'tint: a gain of 2^(percent/50) in linear light on the base colour and the hair colour; lightening bends towards white so nothing clips; the colour before is base_color_untinted'),
   paint_even: H('Light evened out', 'Whether the light could be evened out in the colours, when that was asked for.', 'It is a note, not a fault: the model is fine to use, its colours just keep the light the pictures painted in.', 'paint_even (vgac/evenfinish.py): why the finished-model pass was not made (no_model, card, match, error)'),
   wheels_left: H('Wheels left on a floating vehicle', 'Whether the 3D model of a vehicle that should only float still has wheels it stands on.', 'It is a note, not a fault: round lamps and engines can be counted too, and wheels that stand on hover pads are not seen, so look at the model yourself.', 'wheels_left (stages/mesh.py measure_wheels): blender/wheelfit.py find on the welded model, noted at 2 or more'),
   baked_light: H('Painted-on shadows (baked lighting)', "Shadows and highlights from the original picture that ended up in the model's colours.", "They stay put when your game's sun moves, and crevices look twice as dark. Stylised looks keep them on purpose.", 'Baked lighting in albedo; AO and up-normal guided delight pass'),
@@ -1397,11 +1398,19 @@ export function metricPlain(name: string): string {
 // Simple layer: which parameters show by default in Fine-tune
 // ---------------------------------------------------------------------------
 
+// The step 4 tint slider (pipeline/FineTune.tsx): its two ends, its line and its reading.
+export const TINT_WORDS = {
+  darker: 'Darker',
+  lighter: 'Lighter',
+  line: 'Moves every finished colour lighter or darker. The middle (0) keeps them as painted.',
+  reading: (n: number) => (!n ? 'as painted' : `${Math.abs(n)}% ${n > 0 ? 'lighter' : 'darker'}`),
+} as const
+
 export const SIMPLE_PARAMS: Record<StageId, string[]> = {
   concept: ['model', 'width', 'height', 'readiness_block'],
   turnaround: ['views', 'turn_method', 'auto_reroll', 'pose_ready', 'neutral_mouth'],
   mesh: ['engine', 'builder', 'target_faces', 'head_build'],
-  prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'even_finish', 'delight', 'face_detail', 'hair_detail'],
+  prep: ['size_m', 'height_m', 'grid_footprint', 'grid_height', 'face_yaw', 'symmetric', 'even_finish', 'tint', 'delight', 'face_detail', 'hair_detail'],
   rig: ['template', 'motion', 'moves', 'clips_source', 'hitboxes', 'hitbox_fit'],
   export: ['lods', 'collider', 'formats', 'drive_prefab', 'sprites'],
 }
@@ -2112,6 +2121,8 @@ export const NUDGE: Record<'face' | 'chest' | 'thighs' | 'knees', string> = {
 // hover in the places that offer them (components/OwnPictures and the drawing panel).
 export const PICTURE_CHOICE = {
   addOwn: 'Add my own picture',
+  // once the step has a picture: it starts again from the person's one, it does not sit beside it
+  addInstead: 'Use my own picture instead',
   addOwnHelp: 'Start this step from a picture you already have instead of drawing one. It is cut out and checked like a drawn one.',
   keepAsIs: 'Keep my picture unchanged',
   keepAsIsHelp: 'Step 1 stays your picture exactly as you gave it, with nothing drawn over it. The later steps build on it.',

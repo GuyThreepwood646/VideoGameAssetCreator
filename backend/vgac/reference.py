@@ -169,6 +169,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         # The finished-model pass (vgac/evenfinish.py). The person's choice only: the outcome is in metrics.even_finish.
         _param("even_finish", "boolean", None, categories=SURFACE_CATEGORIES, label="Even out the light in the colours",
                description="Shadows and uneven light are taken down in the finished colours; when empty, decided by the kind of asset"),
+        # A gain on the finished colour maps (vgac/tint.py), last in the step. Empty or 0: as painted.
+        _param("tint", "integer", None, min=-50, max=50, step=10, categories=SURFACE_CATEGORIES, label="Lighter or darker colours",
+               description="Lightens or darkens the finished colours, not the pictures; 0 or empty leaves them as painted"),
         _param("rebake", "boolean", False, categories=SURFACE_CATEGORIES, label="Paint the surface again (rebake)",
                description="Prep repaints by itself when mirroring or shrinking changes the shape"),
         # The picture painted into the base colour (vgac/srcproject.py). Empty: by itself for a character on a smooth

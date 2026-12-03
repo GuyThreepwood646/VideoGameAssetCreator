@@ -20,8 +20,8 @@ from .config import Settings
 
 # Settings that make no sense as a standing default: a seed would repeat the same result every build.
 NOT_SAVED = {"seed"}
-# A size belongs to one asset (asset_size.py): sent with a save it is left out, and one saved earlier is not applied.
-OF_THE_ASSET = {"size_m", "grid_footprint", "grid_height"}
+# A size belongs to one asset (asset_size.py), and so does a tint: sent with a save it is left out, and one saved earlier is not applied.
+OF_THE_ASSET = {"size_m", "grid_footprint", "grid_height", "tint"}
 _lock = threading.RLock()  # one save at a time: a save reads the stored sets, changes one, writes all
 
 

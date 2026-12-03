@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session, selectinload
 from . import restart as restart_mod
 from . import serverlog
 from . import report as bug_report_mod
-from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, declared_parts, describe, estimates, fixes, guidance, handwork, library, lora_defaults, move_gate, own_images, paintsave, partial, people, pipeline, read_change, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, declared_parts, describe, estimates, fixes, guidance, handwork, library, lora_defaults, move_gate, own_images, paintsave, partial, people, pipeline, read_change, redo, reference, reshape, shape, safepath, tint
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -1538,10 +1538,11 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
     parent = _version(db, vid)
     if parent.status != "done":
         raise HTTPException(409, f"version is {parent.status}, not done")
-    if (why := paintsave.refusal(parent)):
-        raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
+    # A tint-only change keeps painted and reshaped work (vgac/tint.py); every other change rebuilds it.
+    if not tint.only_change(parent, aparams) and (why := paintsave.refusal(parent)):
+        raise HTTPException(409, why)
     if parent.stage == "concept" and compose.drawn(parent):
         raise HTTPException(409, guidance.PARTIAL_NO_FINE_TUNE)
     if parent.stage == "concept" and (parent.params or {}).get("source") in ("compose", "compose_edit") and aparams.get("prompt_override"):

@@ -84,7 +84,7 @@ export function OwnPictures({
   if (stage === 'concept')
     return (
       <>
-        <ConceptUpload asset={asset} busy={busy} act={act} onCreated={onCreated} onComplete={onComplete} />
+        <ConceptUpload asset={asset} hasPicture={active?.status === 'done'} busy={busy} act={act} onCreated={onCreated} onComplete={onComplete} />
         {asset.category === 'humanoid' && <BodyMaterial asset={asset} busy={busy} act={act} />}
       </>
     )
@@ -276,7 +276,7 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
   )
 }
 
-function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Asset; busy: boolean; act: Act; onCreated: (id: string) => void; onComplete?: (body: CompleteBody) => Promise<boolean> | void }) {
+function ConceptUpload({ asset, hasPicture, busy, act, onCreated, onComplete }: { asset: Asset; hasPicture: boolean; busy: boolean; act: Act; onCreated: (id: string) => void; onComplete?: (body: CompleteBody) => Promise<boolean> | void }) {
   const [open, setOpen] = useState(false)
   const [picture, setPicture] = useState<PickedImage | null>(null)
   const [note, setNote] = useState('')
@@ -317,7 +317,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
     <div className="own-pictures">
       <div className="row-gap">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={material ? 'Make this material from a photo you have' : PICTURE_CHOICE.addOwnHelp}>
-          {material ? 'Use my own photo' : PICTURE_CHOICE.addOwn}
+          {material ? 'Use my own photo' : hasPicture ? PICTURE_CHOICE.addInstead : PICTURE_CHOICE.addOwn}
         </button>
         <Info term="term.own_picture" />
       </div>
