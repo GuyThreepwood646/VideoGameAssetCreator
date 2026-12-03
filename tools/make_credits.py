@@ -118,10 +118,10 @@ MODEL_TERMS = [
      "https://huggingface.co/Comfy-Org/ltx-2", "On your acceptance (Gemma gate); terms https://ai.google.dev/gemma/terms"),
     ("Anima Turbo v1.1", "circlestone-labs", "Non-commercial model; what it makes may be used commercially",
      "https://huggingface.co/circlestone-labs/Anima", "On your acceptance (Anima gate)"),
-    ("Qwen 3 0.6B text encoder (Anima)", "not recorded", "Non-commercial model; what it makes may be used commercially",
+    ("Qwen 3 0.6B text encoder (Anima)", "Qwen team (Alibaba)", "Non-commercial model; what it makes may be used commercially",
      "https://huggingface.co/circlestone-labs/Anima", "On your acceptance (Anima gate)"),
     ("Hunyuan3D-2mv (optional 3D model)", "Tencent", "Tencent Hunyuan Community Licence",
-     "https://huggingface.co/tencent/Hunyuan3D-2mv", "Downloaded when you choose it; licence https://huggingface.co/tencent/Hunyuan3D-2mv/blob/main/LICENSE"),
+     "https://huggingface.co/tencent/Hunyuan3D-2mv", "On your acceptance (Hunyuan gate); licence https://huggingface.co/tencent/Hunyuan3D-2mv/blob/main/LICENSE"),
     ("4xRealWebPhoto v4 (DAT2) upscaler", "Philip Hofmann (Phhofm)", "CC-BY-4.0 (attribution required)",
      "https://huggingface.co/Phips/4xRealWebPhoto_v4_dat2", "Downloaded by the app; credit the author"),
 ]

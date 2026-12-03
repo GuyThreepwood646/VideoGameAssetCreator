@@ -165,6 +165,7 @@
    "save_as": "Hunyuan3D-2mv.fp16.safetensors",
    "publisher": true,
    "licence_page": "https://huggingface.co/tencent/Hunyuan3D-2mv/blob/main/LICENSE",
+   "optin": "hunyuan",
    "note": "Saved under the name the app expects (Hunyuan3D-2mv.fp16.safetensors); the publisher's file is hunyuan3d-dit-v2-mv/model.fp16.safetensors."
   },
   "skintoken": {
@@ -1008,6 +1009,7 @@
    "id": "hunyuan",
    "name": "Second 3D route (Hunyuan3D-2mv)",
    "required": false,
+   "gate": "hunyuan",
    "what": "A second way to make the 3D model. It is under the Tencent Hunyuan Community Licence: what it makes may not be used or distributed in the European Union, the United Kingdom or South Korea, and a request to Tencent is needed above 1 million monthly users of your products. See docs/USING-YOUR-ASSETS.md.",
    "items": [
     "model:hy3d_mv"
@@ -1055,6 +1057,14 @@
    "notice": [
     "The DINOv3 image encoder is under Meta's DINOv3 License: https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
     "The TRELLIS.2 and Pixal3D 3D builders need it. The app never accepts terms for you. Read them, and accept only if you agree."
+   ]
+  },
+  "hunyuan": {
+   "phrase": "I accept the Hunyuan terms myself",
+   "notice": [
+    "Hunyuan3D-2mv is under the Tencent Hunyuan Community Licence: https://huggingface.co/tencent/Hunyuan3D-2mv/blob/main/LICENSE",
+    "A licence request to Tencent is needed above 1 million monthly users of your products. What it makes may not be used or distributed in the European Union, the United Kingdom or South Korea.",
+    "The app never accepts terms for you. Read them, and accept only if you agree."
    ]
   }
  }
