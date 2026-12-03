@@ -87,7 +87,7 @@ Open **System** in the top bar. The **"Is everything ready?"** box shows what is
 1. **Blender** (cleans up and exports the models). Press **Find or get Blender** (or **Look at my Blender**). It looks for a copy you have; if it finds no usable one, press **No, get it for me**, then **Download and set up** (about 400 MB).
 2. **ComfyUI** (runs the AI models). Press **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** in the same box (also the place to start if you have no ComfyUI). The app can install its own copy (about 2.7 GB to download, about 8.4 GB of free space needed, 10 to 20 minutes), either on its own or sharing the models of a ComfyUI you already have. It can also use your own ComfyUI as it is (0.36.0 or newer).
 3. **Restart.** Under the **Restart the app's engine** heading (right-hand side of the page, or further down on a narrow window), press **Restart now**. If you used your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan**.
-4. **Models**. Press **Get or check the models**, then **Download this set** on the **Starter set** (about 77 GB; have about 107 GB free). It includes the four-view 3D builder (Pixal3D) used for people; if you got the set before that was added, **Add the four-view builder** under **Extra downloads** gets just those files (7.5 GB). The set also holds the models that even out the light in a person's colours; if you got it before they were added, **Download this set** fetches what is missing (up to 6.4 GB). Other sets are optional. Models with their own terms ask you to type a sentence; the app never accepts terms for you.
+4. **Models**. Press **Get or check the models**, then **Download this set** on the **Starter set** (29 files, about 77.4 GB; have about 107 GB free). The first time, it asks you to type a sentence accepting Meta's DINOv3 licence, which covers a part both default 3D builders use. The set includes the four-view 3D builder (Pixal3D) used for people and the models that even out the light in a person's colours; if you got it before those were added, **Download this set** fetches only what is missing. Other sets are optional. Models with their own terms (the second 3D builder, Hunyuan3D-2mv, is one) ask you to type a sentence too; the app never accepts terms for you.
 5. **Test character.** Press **Make one test character**. When it reaches the end, your setup works.
 
 <p align="center"><img src="docs/images/health.png" alt="The System page: Is everything ready, and the graphics cards" width="620"></p>
@@ -142,6 +142,8 @@ Click **Create and make it**.
 <p align="center"><img src="docs/images/new-asset.png" alt="A project page with the New asset form on the right" width="100%"></p>
 
 > Already have a picture? Choose **Start from: A picture I have** and drop it in. One subject on a plain background, whole body in view, works best.
+>
+> In the **Painted** look, step 1 can also finish a whole picture from less than that: a solid object or a building from a photo of part of it (**Only part of it**), and a vehicle from your own drawing (tick **It is a rough or uncoloured drawing**). Say what the whole thing is. What your picture does not show is made up, so an automatic build pauses after the drawing for you to check it. Other kinds of asset do not offer this.
 
 ### 3. Watch it build
 
@@ -219,7 +221,7 @@ Turns the pictures into a textured 3D model sized for your platform. People are 
 <td width="50%" valign="top">
 
 **4. Clean up for the game**<br>
-Sets the real-world size, puts the pivot at the feet, fixes holes, sharpens the face and fits the hair.
+Sets the real-world size, puts the pivot at the feet, fixes holes, sharpens the face and fits the hair. On people and humanoid characters it also evens out the light painted into the colours (**Even out the light in the colours**, on by default for them only). **Lighter or darker colours** (-50 to +50) changes the finished colours in a few seconds, with no graphics card; both are under **Change something**.
 
 </td>
 </tr>

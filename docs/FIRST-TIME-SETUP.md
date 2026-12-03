@@ -64,11 +64,12 @@ Open **System** in the top bar. Work in this order.
 | 1 | Blender 5.0 or newer (tested with 5.2.3) | **Find or get Blender** or **Look at my Blender** | Uses a copy you have; if there is none, downloads 5.2.3 portable into the project | about 400 MB |
 | 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.36.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
 | 3 | Restart | **Restart now**, under the **Restart the app's engine** heading | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
-| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 77 GB; about 107 GB free needed |
+| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need. The first download asks you to type a sentence accepting Meta's DINOv3 licence | 29 files, about 77.4 GB; about 107 GB free needed |
 | 5 | Check it works | **Make one test character** | Setup is proven when it reaches the end | |
 
-Other model sets are optional. Anima and the Gemma picture judge ask you to type a sentence before they download; the
-app never accepts terms for you. **I already have these** and **Set model location** reuse files you already have.
+Other model sets are optional. The Starter set (for the DINOv3 image encoders), Hunyuan3D-2mv, Anima and the Gemma
+picture judge ask you to type a sentence before they download; the app never accepts terms for you. **I already have
+these** and **Set model location** reuse files you already have.
 
 The rigging node finds Blender by itself on every ComfyUI the app starts. A ComfyUI you start yourself needs the
 Windows user setting `SKINTOKEN_BLENDER_BIN` set to your `blender.exe`.
@@ -101,12 +102,12 @@ Without them, human characters are handed off without the shared walk, run and i
 
 ## Model files
 
-These are the files the app looks for, by exact name. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) are part of the Starter set; **Add the four-view builder** under **Extra downloads** gets only them. The Starter set also holds the files that even out the light in a person's colours (FLUX.2 Klein, its image decoder and the three Marigold files); if you got the set before they were added, **Download this set** fetches what is missing (up to 6.4 GB).
+These are the main files the app looks for, by exact name; text encoders, image decoders and other companion files are listed in `setup/downloads.json`. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) and the files that even out the light in a person's colours (FLUX.2 Klein, its image decoder and the three Marigold files) are part of the Starter set; if you got the set before they were added, **Download this set** fetches only what is missing.
 
 | File | Used for | Engine | Licence | Required |
 |------|----------|--------|---------|----------|
-| `z-image-turbo-fp8-aio.safetensors` | Z-Image Turbo, the default picture model | B | Apache-2.0 | Yes |
-| `z_image_int8_convrot.safetensors` | Z-Image Base | B | Apache-2.0 | Optional |
+| `z_image_turbo_int8_convrot.safetensors` | Z-Image Turbo, the default picture model | B | Apache-2.0 | Yes |
+| `z_image_base_int8_convrot.safetensors` | Z-Image Base | B | Apache-2.0 | Optional |
 | `flux-2-klein-4b-fp8.safetensors` | FLUX.2 Klein 4B; also evens out the light a second time; in the Starter set | B | Apache-2.0 | Optional |
 | `anima-turbo-v1.1.safetensors` | Anima Turbo | B | Non-commercial model; its outputs are usable commercially | Optional |
 | `Chroma1-HD-fp8mixed.safetensors` | Chroma1-HD | B | Apache-2.0 | Optional |
@@ -120,6 +121,7 @@ These are the files the app looks for, by exact name. The model panel in the app
 | `zit_stylized_illustration.safetensors` (in `loras\VGAC`) | The Clean cartoon look's pictures (cel-shading add-on, from civitai.com); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Clean cartoon |
 | `birefnet.safetensors` | Cutting the picture out | B | MIT | Yes |
 | `trellis_2_int8_convrot.safetensors` | TRELLIS.2, builds the 3D model | A | MIT | Yes |
+| `dino_v3_vit_l.safetensors` (in `clip_vision`) | TRELLIS.2's picture encoder | A | DINOv3 License (Meta) | With TRELLIS.2 |
 | `Hunyuan3D-2mv.fp16.safetensors` | Hunyuan3D, the other 3D route | A | Tencent Hunyuan Community Licence | Optional |
 | `pixal3d_multiview_int8_convrot.safetensors` (in `diffusion_models`) | Pixal3D, the four-view 3D builder people use by default | A | MIT | Yes, for people |
 | `dino_v3_L_naf_fp32.safetensors` (in `clip_vision`) | Pixal3D's picture encoder | A | DINOv3 License (Meta); NAF code Apache-2.0 | With Pixal3D |
@@ -151,12 +153,13 @@ this plan by itself. Settings by hand are in [ADVANCED.md](ADVANCED.md#one-graph
 GPL-3.0-or-later.
 
 1. Model files are never bundled. Each is downloaded from its original source under its own licence.
-2. Hunyuan3D-2mv: its licence excludes some regions, and a request to Tencent is needed above 1 million monthly users of
-   their products. Read it before use.
-3. Anima: the model is non-commercial; what it makes is usable commercially.
-4. Gemma 3: Google's Gemma Terms of Use and Prohibited Use Policy apply; you accept them yourself.
-5. Unity is not included. Check Unity's own page (unity.com/products/unity-personal) for who may use Unity Personal.
-6. Node packs: `ComfyUI-SkinToken` (github.com/Rizzlord/ComfyUI-SkinToken; licence not confirmed, it defers to the MIT
+2. DINOv3 image encoders (both default 3D builders): Meta's DINOv3 License; you accept it yourself.
+3. Hunyuan3D-2mv: its licence excludes some regions, and a request to Tencent is needed above 1 million monthly users of
+   your products. Read it before use; you accept it yourself.
+4. Anima: the model is non-commercial; what it makes is usable commercially.
+5. Gemma 3: Google's Gemma Terms of Use and Prohibited Use Policy apply; you accept them yourself.
+6. Unity is not included. Check Unity's own page (unity.com/products/unity-personal) for who may use Unity Personal.
+7. Node packs: `ComfyUI-SkinToken` (github.com/Rizzlord/ComfyUI-SkinToken; licence not confirmed, it defers to the MIT
    SkinTokens project) and `vgac-nodes` (this project, GPL-3.0-or-later, in `comfy-nodes/vgac-nodes/`).
 
 ## Optional content packs: hair and animation
@@ -219,6 +222,9 @@ Run them in PowerShell from the project folder.
     powershell -ExecutionPolicy Bypass -File setup\Check-Setup.ps1
     powershell -ExecutionPolicy Bypass -File setup\Check-Setup.ps1 -Install
     powershell -ExecutionPolicy Bypass -File setup\Setup-Extras.ps1 -Install -ComfyRoot D:\ComfyUI
+
+Get the two DINOv3 encoders and Hunyuan3D-2mv in the app's model panel, not with the script: the script does not yet
+show their licences.
 
 The Mesh2Motion animal clips are under **Extra downloads** in the app; `Setup-Extras.ps1 -Packs -Install` fetches them too.
 

@@ -25,7 +25,11 @@ These are rough edges we already know about. Each line says what happens and wha
 
 ## Glow
 
-- **A light can be missed or light one side only.** On some objects the glow is missed, or lights only one side. Check it in the app before you export.
+- **Glow can miss a light or glow wrongly.** On buildings and other objects a light can be missed or light one side only, or something that is not a light can glow. Check it in the app before you export.
+
+## Even light
+
+- **A face can keep a little of its own side shading.** With **Even out the light in the colours** on, one side of a face can stay slightly darker. Touch it up with paint if it matters.
 
 ## Unity
 
