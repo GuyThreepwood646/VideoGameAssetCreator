@@ -1,5 +1,5 @@
 // "What does your picture show?": the question asked wherever a step 1 picture is added from the person's own picture
-// (the New asset form, "Use my own picture" on step 1, and Change the answers). The rules are in pictureBuild.ts and
+// (the New asset form, "Add my own picture" on step 1, and Change the answers). The rules are in pictureBuild.ts and
 // the words in help.ts; nothing is sent from here.
 import type { ReactNode } from 'react'
 import type { Category } from '../api'

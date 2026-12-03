@@ -985,7 +985,7 @@ function drawFrom(a: Asset, picture: string, answers: MarkAnswers, replaces: str
   return { job: clone(job), version: clone(v) }
 }
 
-// Draw it again, Change the answers, Use my picture as it is, a new picture on step 1, and Try again of a drawing
+// Draw it again, Change the answers, Keep my picture unchanged, a new picture on step 1, and Try again of a drawing
 // (backend main.complete_concept and compose.draw): from the person's picture with the newest answers, each answer sent
 // taking the place of the newest one.
 function drawAgain(a: Asset, base: Version | undefined, body: Record<string, unknown>) {

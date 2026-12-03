@@ -31,6 +31,7 @@ import { mergeStepParams, type StepParams } from '../pipeline/stepSettings'
 import { differentLook, lookLabelForStyle, presetById, projectStyleFor, syncLook, usePresets, type LookChoice } from '../presets'
 import { categoryLabel, useRefData } from '../refdata'
 import { useConfirm } from '../components/Confirm'
+import { FaceMattersTick } from '../components/FaceMattersTick'
 import { useBusyDelete } from '../components/useBusyDelete'
 
 // Shown as soon as Repeating surface is chosen, so nobody picks it for a rock or a bush and is surprised by a flat swatch.
@@ -1039,7 +1040,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         </div>
       )}
       {fromPicture && category === 'humanoid' && autopilot && !partShown && (
-        <label className="check-item" title="Redraws your picture in an A-pose with open, empty hands before the other views are made">
+        <label className="check-item" title="Redraws your picture in an A-pose (arms held out and angled down, open empty hands) before the other views are made">
           <input type="checkbox" checked={poseFirst} onChange={(e) => setPoseFirst(e.target.checked)} />
           <span>
             Hands hidden or holding something? Pose for 3D first{' '}
@@ -1210,19 +1211,6 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         <ErrorText error={error} />
       </div>
     </form>
-  )
-}
-
-// "The face matters": under the form, or beside the question when only part of a person is in the picture.
-function FaceMattersTick({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <label className="check-item" title="Off for a hidden or very simple face: the clean-up step then skips the face pass">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      <span>
-        The face matters <span className="muted small">(sharpen it and match it to the picture; turn off for a hood, mask, helmet or a very simple face)</span>
-      </span>
-      <Info term="term.face_matters" />
-    </label>
   )
 }
 

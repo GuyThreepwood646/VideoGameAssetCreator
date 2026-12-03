@@ -176,7 +176,7 @@ test('Change the answers starts from the newest mark, and from the asset only wh
   const newer = ver('nn', { status: 'error', metrics: { drawn: mark('nn', { applied: false, answers: { build, movement: ['hover'], face_matters: false, wears_armour: true } }) } })
   const asItIs = ver('nnn', { params: { source: 'upload' }, metrics: { drawn: { for: 'nnn', replaces: 'nn', applied: true, answers: { build: null } } } })
   const asset = withVersions([older, newer, asItIs], { build: { shows: 'whole', drawing: false, what: '', details: 'From the asset.' }, movement: ['wheels'], movement_set: true })
-  assert.deepEqual(lastAnswers(asset), { build, movement: ['hover'], face_matters: false, wears_armour: true }, 'a failed drawing and Use my picture as it is after it')
+  assert.deepEqual(lastAnswers(asset), { build, movement: ['hover'], face_matters: false, wears_armour: true }, 'a failed drawing and Keep my picture unchanged after it')
   // applied: the other answers come from the asset, the movement only when the person set it there
   const applied = withVersions([ver('p', { metrics: { drawn: mark('p', { answers: { build, movement: ['hover'] } }) } })], { movement: ['wheels'], movement_set: false, wears_armour: true, wears_armour_set: false, face_matters: true })
   assert.deepEqual(lastAnswers(applied), { build, face_matters: true })

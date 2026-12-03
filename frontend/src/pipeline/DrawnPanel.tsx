@@ -1,9 +1,10 @@
 // Step 1, "What it was drawn from": the person's picture behind a drawing, the answers it was drawn with in plain words,
-// and the four ways on (Draw it again, Change the answers, Edit this drawing, Use my picture as it is). Change the answers
+// and the four ways on (Draw it again, Change the answers, Edit this drawing, Keep my picture unchanged). Change the answers
 // opens the same question as the New asset form, filled with the newest answers. Also shown on a failed or stopped
 // drawing, and on the person's own picture when "Draw the whole thing" opened it.
 import { useEffect, useRef, useState } from 'react'
 import { libraryUrl, type Asset, type Category, type CompleteBody, type Version } from '../api'
+import { FaceMattersTick } from '../components/FaceMattersTick'
 import { PictureBuild } from '../components/PictureBuild'
 import { PictureTap, PictureViewer } from '../components/PictureViewer'
 import { DRAWN, PICTURE_BUILD } from '../help'
@@ -25,9 +26,11 @@ type Props = {
   onSend: (v: Version, answers: Omit<CompleteBody, 'from_version' | 'image'>) => Promise<boolean> | void
   onEdit: (v: Version) => void
   onAsItIs: (v: Version) => void
+  // True while the guide card above shows this drawing's own buttons (a paused or failed build): no second row here.
+  topCard: boolean
 }
 
-export function DrawnPanel({ asset, cat, version, busy, answersOpen, part, onAnswersOpen, onRedraw, onSend, onEdit, onAsItIs }: Props) {
+export function DrawnPanel({ asset, cat, version, busy, answersOpen, part, onAnswersOpen, onRedraw, onSend, onEdit, onAsItIs, topCard }: Props) {
   const [full, setFull] = useState(false)
   const yours = libraryUrl(yourPicture(asset, version))
   const drawn = isDrawn(version)
@@ -50,26 +53,32 @@ export function DrawnPanel({ asset, cat, version, busy, answersOpen, part, onAns
             </span>
           ))}
           {drawn && <span className="muted small">{DRAWN.panelNote}</span>}
-          <div className="row-gap drawn-actions">
-            {drawn && (
-              <button type="button" disabled={busy} onClick={() => onRedraw(version)}>
-                {DRAWN.again}
+          {/* The same four ways sit on the guide card above while it owns this drawing (topCard); they are kept here
+              for every other state, so none of them goes missing once the card is dismissed or a build is not running. */}
+          {!topCard && (
+            <div className="row-gap drawn-actions">
+              {/* While the answers are open, their own button (Draw it again with these answers) is the redraw; a second
+                  "Draw it again" beside it would not say which one uses the new answers. */}
+              {drawn && !answersOpen && (
+                <button type="button" disabled={busy} onClick={() => onRedraw(version)}>
+                  {DRAWN.again}
+                </button>
+              )}
+              <button type="button" aria-expanded={answersOpen} disabled={busy} onClick={() => onAnswersOpen(!answersOpen)}>
+                {DRAWN.answers}
               </button>
-            )}
-            <button type="button" aria-expanded={answersOpen} disabled={busy} onClick={() => onAnswersOpen(!answersOpen)}>
-              {DRAWN.answers}
-            </button>
-            {drawn && version.status === 'done' && (
-              <button type="button" disabled={busy} onClick={() => onEdit(version)}>
-                {DRAWN.edit}
-              </button>
-            )}
-            {drawn && (
-              <button type="button" disabled={busy} onClick={() => onAsItIs(version)}>
-                {DRAWN.asItIs}
-              </button>
-            )}
-          </div>
+              {drawn && version.status === 'done' && (
+                <button type="button" disabled={busy} onClick={() => onEdit(version)}>
+                  {DRAWN.edit}
+                </button>
+              )}
+              {drawn && (
+                <button type="button" disabled={busy} onClick={() => onAsItIs(version)}>
+                  {DRAWN.asItIs}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
       {answersOpen && <ChangeAnswers key={`${version.id}-${part}`} asset={asset} cat={cat} version={version} busy={busy} part={part} onSend={onSend} onClose={() => onAnswersOpen(false)} />}
@@ -105,10 +114,7 @@ function ChangeAnswers({ asset, cat, version, busy, part, onSend, onClose }: { a
         </div>
       )}
       {asset.category === 'humanoid' && (
-        <label className="check-item">
-          <input type="checkbox" checked={faceMatters ?? true} disabled={busy} onChange={(e) => setFaceMatters(e.target.checked)} />
-          <span>The face matters</span>
-        </label>
+        <FaceMattersTick checked={faceMatters ?? true} disabled={busy} onChange={setFaceMatters} />
       )}
       <div className="row-gap drawn-actions">
         <button type="button" className="primary" disabled={busy || !buildReady(asset.category, form)} onClick={send}>

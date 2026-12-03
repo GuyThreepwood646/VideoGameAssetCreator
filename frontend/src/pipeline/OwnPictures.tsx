@@ -1,10 +1,11 @@
-// Start from your own images on the asset page: "Use my own picture" on the first step, "I have my own side or back
+// Start from your own images on the asset page: "Add my own picture" on the first step, "I have my own side or back
 // views" on the turnaround, and the experimental reference picture in "Change something".
 import { useEffect, useState } from 'react'
 import { api, ApiError, libraryUrl, type Asset, type CompleteBody, type FaceCloseup, type StageId, type Version, settingsOf } from '../api'
 import { ImageDrop, type PickedImage } from '../components/ImageDrop'
+import { FaceMattersTick } from '../components/FaceMattersTick'
 import { PictureBuild } from '../components/PictureBuild'
-import { PICTURE_BUILD, PICTURE_POSITION_GUIDE } from '../help'
+import { PICTURE_BUILD, PICTURE_CHOICE, PICTURE_POSITION_GUIDE } from '../help'
 import { asked, buildBody, buildReady, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
 import { MOVEMENT_CATEGORY } from './movement'
 import { MovementChoices } from './MovementQuestion'
@@ -139,18 +140,17 @@ export function BodyMaterial({ asset, busy, act }: { asset: Asset; busy: boolean
 export function FaceMatters({ asset, busy, act }: { asset: Asset; busy: boolean; act: Act }) {
   const on = asset.face_matters !== false
   return (
-    <label className="check-item face-matters" title="Off skips the face pass in this step: for a hidden or very simple face">
-      <input type="checkbox" checked={on} disabled={busy} onChange={(e) => act(() => api.updateAsset(asset.id, { face_matters: e.target.checked }))} />
-      <span>
-        The face matters
-        <span className="muted small">
-          {on
-            ? ' (every clean-up includes a face pass that sharpens the face and matches it to the picture; it adds a few minutes to each run)'
-            : ' (off: the face is left as the 3D step made it; turn on for a character whose face should look like the picture)'}
-        </span>
-      </span>
-      <Info term="term.face_matters" />
-    </label>
+    <FaceMattersTick
+      checked={on}
+      disabled={busy}
+      title="Off skips the face close-up in this step: for a hidden or very simple face"
+      hint={
+        on
+          ? '(every clean-up includes a face close-up pass that sharpens the face and matches it to the picture; it adds a few minutes to each run)'
+          : '(off: the face is left as the 3D step made it; turn on for a character whose face should look like the picture)'
+      }
+      onChange={(checked) => act(() => api.updateAsset(asset.id, { face_matters: checked }))}
+    />
   )
 }
 
@@ -286,6 +286,9 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
   const { ref } = useRefData()
   const cat = ref?.categories.find((c) => c.id === asset.category)
   const shape = questionShape(cat, asset.style_preset)
+  const pictureGuide = material
+    ? 'Best: taken straight on, in even light, the surface filling the whole photo.'
+    : `${PICTURE_POSITION_GUIDE} It is cut out and checked like a painted one. ${SIZE_ADVICE}${pictureHintEnd(cat, asset.style_preset)}`
   const [form, setForm] = useState<BuildForm>(() => {
     const f = formOf(asset.build)
     return { ...f, what: f.what || nounOf(asset.prompt) }
@@ -313,26 +316,25 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
   return (
     <div className="own-pictures">
       <div className="row-gap">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={material ? 'Make this material from a photo you have' : 'Start from a picture you already have instead of drawing one'}>
-          {material ? 'Use my own photo' : 'Use my own picture'}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={material ? 'Make this material from a photo you have' : PICTURE_CHOICE.addOwnHelp}>
+          {material ? 'Use my own photo' : PICTURE_CHOICE.addOwn}
         </button>
         <Info term="term.own_picture" />
       </div>
       {open && (
         <div className="own-pictures-panel">
+          {/* Once a picture is in, the long guide moves under the question: the question is the required control, and
+              the guide would otherwise push it below a phone's fold. Before a picture, the guide sits under the box. */}
           <ImageDrop
             value={picture}
             onChange={setPicture}
             label={material ? 'Your photo' : 'Your picture'}
             disabled={busy}
-            hint={
-              material
-                ? 'Best: taken straight on, in even light, the surface filling the whole photo.'
-                : `${PICTURE_POSITION_GUIDE} It is cut out and checked like a painted one. ${SIZE_ADVICE}${pictureHintEnd(cat, asset.style_preset)}`
-            }
+            hint={picture ? undefined : pictureGuide}
           />
           {!material && sizeNote(picture) && <div className="tool-note small">{sizeNote(picture)}</div>}
           {shape && onComplete && <PictureBuild cat={cat} look={asset.style_preset} value={form} onChange={setForm} disabled={busy} />}
+          {picture && <div className="field-hint">{pictureGuide}</div>}
           {drawing && asset.category === MOVEMENT_CATEGORY && (
             <div className="field">
               <span className="field-label">{PICTURE_BUILD.movesOn}</span>

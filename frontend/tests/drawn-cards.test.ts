@@ -39,7 +39,7 @@ const actions: AutopilotActions = { start: noop, stop: noop, resume: noop, resum
 const card = (a: Asset, st: AutopilotState, jobs: Job[] = []) =>
   renderToStaticMarkup(createElement(MemoryRouter, null, createElement(AutopilotCard, { asset: a, stage: 'concept', autopilot: st, jobs, stages: null, estimates: null, busy: false, actions })))
 const STOP_PART = 'Step 1 drew the whole thing from your picture. Everything your picture does not show was made up, so compare the two before the 3D steps.'
-const BROKEN = 'The drawing made from your picture did not finish. Press Draw it again, or Use my picture as it is.'
+const BROKEN = 'The drawing made from your picture did not finish. Press Draw it again, or Keep my picture unchanged.'
 
 // F7
 test('the stop card after a drawing has the pair and every button its sentence and the muted line name', () => {
