@@ -14,7 +14,8 @@ import { Info } from '../components/Info'
 import { PictureViewer, Zoomable } from '../components/PictureViewer'
 import { Disclosure } from '../components/ui'
 import { conceptCountDefault } from '../guide'
-import { HOVER_SENT_LABEL, hoverEdit } from '../help'
+import { DRAWN, HOVER_SENT_LABEL, hoverEdit } from '../help'
+import { isDrawn, markOf } from '../pictureBuild'
 import { DESCRIPTION_NOTE, DRAW_NEW_STEP_ONE_LABEL } from './descriptionNote'
 
 export function DescriptionEdit({
@@ -162,16 +163,18 @@ export function DescriptionReach({ asset, onError }: { asset: Asset; onError: (e
   )
 }
 
-// The picture the asset was started from: the oldest step 1 version made from the person's own picture.
+// The picture the asset was started from: the oldest step 1 version made from the person's own picture (for a drawing
+// from it, the stored copy of that picture, compose_1).
 function startingPicture(asset: Asset): Version | undefined {
-  const own = versionsOf(asset, 'concept').filter((v) => (v.params?.source === 'upload' || v.params?.source === 'from_model') && (v.files.original || v.files.image))
+  const own = versionsOf(asset, 'concept').filter((v) => ((v.params?.source === 'upload' || v.params?.source === 'from_model') && (v.files.original || v.files.image)) || (isDrawn(v) && v.files.compose_1))
   return own.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0]
 }
+const startingFile = (v: Version | undefined) => (v ? (isDrawn(v) ? v.files.compose_1 : v.files.original || v.files.image) : undefined)
 
 export function BriefCard({ asset, onSaved, onError }: { asset: Asset; onSaved: () => Promise<unknown> | void; onError: (e: unknown) => void }) {
   const start = startingPicture(asset)
   const [full, setFull] = useState(false)
-  const src = start ? libraryUrl(start.files.original || start.files.image) : null
+  const src = start ? libraryUrl(startingFile(start)) : null
   const fromModel = start?.params?.source === 'from_model'
   const startLabel = fromModel ? 'Your 3D model' : 'Your starting picture'
   return (
@@ -215,6 +218,8 @@ export function PromptSent({ version }: { version: Version }) {
   const note = String(version.params?.note ?? '').trim()
   const instruction = String(version.params?.instruction ?? '').trim()
   const hover = hoverEdit(version)
+  // A drawing from the person's picture: what the lines are (the person's picture is the first one the painter is given).
+  const drawnLine = isDrawn(version) ? (markOf(version)?.shows === 'part' ? DRAWN.sentPart : DRAWN.sentWhole) : null
   if (version.params?.source === 'from_model') return null
   if (version.params?.source === 'upload') {
     return note ? (
@@ -235,6 +240,7 @@ export function PromptSent({ version }: { version: Version }) {
   }
   return (
     <Disclosure label="Description sent to the picture model" className="prompt-sent">
+      {drawnLine && <div className="small">{drawnLine}</div>}
       {instruction && (
         <div className="small">
           Change you asked for: <span className="brief-text">{instruction}</span>

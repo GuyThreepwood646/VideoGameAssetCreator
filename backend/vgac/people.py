@@ -1,6 +1,6 @@
 """Finding the people in a feature photo (the New asset form), for a suggested box round the main person.
 
-  POST /api/people   {image}  ->  {status, picture: {width, height}, people: [{box, score}], main, suggested}
+  POST /api/people   {image}  ->  {status, picture: {width, height}, people: [{box, score}], main, suggested, shows}
 
 status is "ok" (people found), "none" (no person found), "unavailable" (the pose model or MediaPipe is not on this
 machine) or "failed" (the detector raised). Only "ok" gives boxes; the form then keeps the whole photo when the person
@@ -10,7 +10,8 @@ The detector is the MediaPipe pose landmarker the pose check already uses (build
 run with room for several people. No new model or package.
 
 Boxes in pixels of the picture: {x, y, w, h}. A person's box is the extent of the landmarks they show, plus a margin.
-The main person is the largest and most central of those found (main_person).
+The main person is the largest and most central of those found (main_person). `shows` says how much of the main person
+the picture holds (face, chest, thighs, knees or whole; null with nobody), for the form's hint to choose "Only part of it".
 """
 
 from __future__ import annotations
@@ -60,7 +61,8 @@ def _pose_detector() -> Any:
 
 
 def find(img: Image.Image) -> dict[str, Any]:
-    """The people in the picture as normalised boxes [x0, y0, x1, y1] (0 to 1) with a score: {status, people}."""
+    """The people in the picture as normalised boxes [x0, y0, x1, y1] (0 to 1) with a score and their pose landmarks
+    ([x, y, visibility] each, 0 to 1, MediaPipe's 33 in its order): {status, people}."""
     det = _pose_detector()
     if det is None:
         return {"status": "unavailable", "people": []}
@@ -80,7 +82,8 @@ def find(img: Image.Image) -> dict[str, Any]:
         xs = np.clip([s[0] for s in shown], 0.0, 1.0)
         ys = np.clip([s[1] for s in shown], 0.0, 1.0)
         people.append({"box": [float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())],
-                       "score": round(float(np.mean([s[2] for s in shown])), 3)})
+                       "score": round(float(np.mean([s[2] for s in shown])), 3),
+                       "landmarks": [[float(p.x), float(p.y), float(p.visibility)] for p in pose]})
     return {"status": "ok" if people else "none", "people": people}
 
 
@@ -101,6 +104,30 @@ def main_person(people: list[dict[str, Any]]) -> int | None:
         if score > best_score:
             best, best_score = i, score
     return best
+
+
+# The landmark pairs (MediaPipe's order) that say how far down the picture reaches, top to bottom, and what a picture that
+# stops above that pair shows.
+_REACH = (((11, 12), "face"), ((23, 24), "chest"), ((25, 26), "thighs"), ((27, 28), "knees"))
+
+
+def _seen(landmarks: list[list[float]], i: int) -> bool:
+    if i >= len(landmarks):
+        return False
+    x, y, vis = landmarks[i][:3]
+    return vis >= VIS_MIN and 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0
+
+
+def shows(person: dict[str, Any] | None) -> str | None:
+    """How much of this person the picture holds: "face" (no shoulders), "chest" (no hips), "thighs" (no knees), "knees"
+    (no ankles) or "whole"; None without a person. A pair counts when both its points are seen inside the picture."""
+    if not person:
+        return None
+    lm = person.get("landmarks") or []
+    for pair, answer in _REACH:
+        if not all(_seen(lm, i) for i in pair):
+            return answer
+    return "whole"
 
 
 def box_px(person: dict[str, Any], width: int, height: int) -> dict[str, int]:
@@ -182,4 +209,4 @@ def people_in_picture(body: PeopleIn) -> dict[str, Any]:
     suggested = suggest_box(people[main], W, H, [p for i, p in enumerate(people) if i != main]) if main is not None else None
     return {"status": found["status"], "picture": {"width": W, "height": H},
             "people": [{"box": box_px(p, W, H), "score": p["score"]} for p in people],
-            "main": main, "suggested": suggested}
+            "main": main, "suggested": suggested, "shows": shows(people[main]) if main is not None else None}

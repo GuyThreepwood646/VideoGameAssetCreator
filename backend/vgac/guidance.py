@@ -1920,3 +1920,39 @@ DELETE_BUSY_ASSET = "This asset is still working. Deleting it stops its work fir
 DELETE_BUSY_PROJECT = "This project is still working. Deleting it stops the work of its assets first, and what that work has made so far is lost."
 DELETE_STILL_STOPPING = "It is still stopping. Nothing was deleted. Try again in a moment."
 ASSET_GONE = "This asset was deleted, so nothing more can be started for it."
+
+
+# A step 1 picture drawn from the person's one picture (vgac/partial.py, compose.draw, POST .../stages/concept/complete):
+# refusals, job errors and the one stop of the automatic build.
+PARTIAL_UNKNOWN = "That choice does not belong to this kind of asset."
+PARTIAL_MATERIAL = "A repeating surface is made from your photo as it is, so there is nothing to complete."
+PARTIAL_NOT_PART = ("This kind of asset cannot be drawn whole from part of a picture in the {look} look yet. Choose The whole "
+                    "thing, or another look.")
+PARTIAL_NOT_DRAWING = ("This kind of asset cannot be drawn from a sketch in the {look} look yet. Choose The whole thing, or "
+                       "another look.")
+PARTIAL_NOT_CHANGE = ("This kind of asset cannot be changed while it is made in the {look} look yet. Leave out what should be "
+                      "different, and change step 1 before the 3D steps.")
+PARTIAL_NO_NOUN = "Say in a few words what the whole thing is, so the missing part can be drawn."
+PARTIAL_DETAILS_LONG = "Use at most 400 letters for what should be added or different."
+PARTIAL_NO_PICTURE = "Add the picture the rest should be drawn from."
+PARTIAL_WITH_PHOTOS = ("Feature photos cannot be used when step 1 is drawn from one picture. Take them out, or choose The whole "
+                       "thing and leave out what should be different.")
+PARTIAL_OTHER_VERSION = "Draw it again needs a step 1 picture of this asset."
+PARTIAL_BUILD_RUNNING = "The automatic build is running. Stop it first, then draw the picture again."
+PARTIAL_DRAWING_NOW = "Step 1 is being drawn already. Wait for it, or stop it first."
+PARTIAL_OWN_MODEL = ("This asset is built on your own 3D model, so its first picture is not drawn again. To build a new model "
+                     "from a new picture, use \"Just this step\" at step 1, then step 2, then step 3, and keep each result.")
+PARTIAL_SEVERAL = ("This picture was combined from several of yours, so there is no one picture to finish. Use Combine your "
+                   "pictures again.")
+PARTIAL_OTHER_KIND = ("The answers this picture was drawn from were made for another kind of asset. Press Change the answers "
+                      "and answer again.")
+PARTIAL_NOTHING_ASKED = "Nothing is asked of this picture now. Press Change the answers."
+PARTIAL_NO_FINE_TUNE = "Use Draw it again, Change the answers or Edit this drawing, under What it was drawn from."
+PARTIAL_NOT_CUT = "The drawing could not be cut out. Draw it again."
+PARTIAL_KIND_CHANGED = "The kind of asset changed since this was asked for. Draw it again."
+STOP_PART = ("Step 1 drew the whole thing from your picture. Everything your picture does not show was made up, so compare "
+             "the two before the 3D steps.")
+STOP_CHANGE = "Step 1 changed your picture as you asked. Compare the two before the 3D steps."
+REDRAW_FAILED = "The new drawing did not finish, so your earlier one is still here."
+AS_IT_IS_REASON = "Step 1 is now your picture as it is. Look at it, then continue."
+DRAWN_BROKEN = "The drawing made from your picture did not finish. Press Draw it again, or Use my picture as it is."

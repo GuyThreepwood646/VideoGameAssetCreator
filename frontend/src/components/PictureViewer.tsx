@@ -129,6 +129,20 @@ export function Zoomable({ label, onOpen, children, className = '', style }: { l
   )
 }
 
+// A small picture that is itself the button to see it full size: on a thumbnail a corner button would cover the face,
+// so the whole picture is the tap target and only a small icon is pinned to its corner (data-no-zoom keeps the page's
+// double-click opener off it).
+export function PictureTap({ src, alt, label, onOpen, className = '' }: { src: string; alt: string; label: string; onOpen: () => void; className?: string }) {
+  return (
+    <button type="button" className={'picture-tap ' + className} onClick={onOpen} aria-label={`See ${label} full size`} title="See it full size" data-no-zoom>
+      <img src={src} alt={alt} />
+      <svg className="picture-tap-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M9.5 2.5h4v4M13.5 2.5l-4.5 4.5M6.5 13.5h-4v-4M2.5 13.5l4.5-4.5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  )
+}
+
 // Every other picture in the app opens full size on a double-click too (owner, 2026-11-12: "pretty much all the images
 // should pop open"). One listener for the whole page instead of a wrapper at each of the twenty-odd places a picture is
 // shown. Left alone: pictures that already open themselves (inside a .zoomable), pictures inside a dialog or overlay

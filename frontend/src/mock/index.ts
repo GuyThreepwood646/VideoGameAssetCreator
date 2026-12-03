@@ -11,17 +11,13 @@ import { mockCredits } from './credits'
 import { SIZE_INFO, sizeFromDescription } from '../help'
 import { extraDownloads } from './extras'
 import { addedOf, changeMoves, characterMoves, moveLibrary, mockReadMoveFile, myMoveFiles, removedOf } from './moves'
+import { afterDrawing, applyAnswers, asideStoppedRedraw, cleanBuild, DRAWING_MESSAGE, HttpError, markFor, MSG, newestAnswers, originalPath, refuse, stopReason, type MarkAnswers } from './drawn'
+import { isCompleted, isDrawn, markOf, offered } from '../pictureBuild'
+import { pictureKind } from '../pipeline/startOver'
 
 type Handler = (m: RegExpMatchArray, body: Record<string, unknown>, query: URLSearchParams) => unknown
 type Route = { method: string; re: RegExp; handler: Handler }
 
-class HttpError extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
 
 const sockets = new Set<MockSocket>()
 
@@ -247,7 +243,7 @@ function rebalanceGpus() {
   }
 }
 
-function startJob(asset: Asset, version: Version, kind: string): Job {
+function startJob(asset: Asset, version: Version, kind: string, messages?: string[]): Job {
   const placed = mockRoute(version.stage, asset.category)
   const job: Job = {
     id: uid('j'),
@@ -268,7 +264,7 @@ function startJob(asset: Asset, version: Version, kind: string): Job {
   broadcast({ type: 'job', job: clone(job) })
 
   const total = DURATION[version.stage] / simulationSpeed
-  const steps = MESSAGES[version.stage]
+  const steps = messages ?? MESSAGES[version.stage]
   const stepMs = total / (steps.length + 1)
   let i = 0
   const queueDelay = 600 + Math.random() * 800
@@ -316,24 +312,34 @@ function startJob(asset: Asset, version: Version, kind: string): Job {
         return
       }
       window.clearInterval(timer)
-      const fail = typeof version.params.prompt_override === 'string' && version.params.prompt_override.includes('fail')
+      // A drawing from the person's picture fails when its details say "fail", so the failed cards can be seen.
+      const fail = (typeof version.params.prompt_override === 'string' && version.params.prompt_override.includes('fail')) || (markOf(version)?.answers?.build?.details ?? '').includes('fail')
       if (fail) {
         job.status = 'error'
         job.error = 'simulated failure (prompt_override contains "fail")'
         job.message = 'failed'
         version.status = 'error'
         version.error = job.error
+        if (markOf(version)) drawingFinished(asset, version, false)
       } else {
-        // The picture-edit records of this run (adjust) survive the fabricated metrics.
+        // The picture-edit records of this run (adjust) survive the fabricated metrics, as do a drawing's mark and the
+        // person's pictures it was made from.
         const editRecords = Object.fromEntries(EDIT_KNOB_IDS.filter((k) => k in version.metrics).map((k) => [k, version.metrics[k]]))
+        const theirs = Object.fromEntries(Object.entries(version.files).filter(([k]) => k.startsWith('compose_')))
+        const mark = version.metrics.drawn
         fabricate(asset, version)
         Object.assign(version.metrics, editRecords)
+        Object.assign(version.files, theirs)
+        if (mark) version.metrics.drawn = mark
+        if (isDrawn(version)) version.files.drawn = version.files.image
         version.status = 'done'
         job.status = 'done'
         job.progress = 1
         job.message = 'finished'
-        // A bald-pictures-only redraw (Hair from the library turned on later) is kept at once.
-        if (!asset.selected[version.stage] || version.params.bald_only === true) setSelected(asset, version)
+        // A drawing from the person's picture takes over step 1 (compose.after_drawing); a bald-pictures-only redraw (Hair
+        // from the library turned on later) is kept at once.
+        if (markOf(version)) drawingFinished(asset, version, true)
+        else if (!asset.selected[version.stage] || version.params.bald_only === true) setSelected(asset, version)
       }
       job.finished_at = nowIso()
       broadcast({ type: 'job', job: clone(job) })
@@ -565,7 +571,9 @@ on('POST', '/api/people', (_m, body) => {
     return { x, y, w: Math.min(width - x, Math.round(b.w * 1.2)), h: Math.min(height - y, Math.round(b.h * 1.12)) }
   }
   const main = 0 // the first box is the larger and more central one in both mock pictures
-  return { status: 'ok', picture: { width, height }, people: boxes.map((b) => ({ box: b, score: 0.9 })), main, suggested: pad(boxes[main]) }
+  // How much of the main person the picture shows (the form's nudge): a few picture widths stand for a cropped person.
+  const shows = ({ 640: 'face', 700: 'chest', 720: 'thighs', 760: 'knees' } as Record<number, string>)[width] ?? 'whole'
+  return { status: 'ok', picture: { width, height }, people: boxes.map((b) => ({ box: b, score: 0.9 })), main, suggested: pad(boxes[main]), shows }
 })
 on('POST', '/api/projects/:pid/assets', (m, body) => {
   const p = findProject(m.groups!.pid)
@@ -598,6 +606,22 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
   }
   if (typeof body.image === 'string') checkPicture(body.image) // a bad picture makes no asset, like the backend
   const features = checkFeatures(a.category, body.features)
+  // "What does your picture show?" (backend partial.clean), checked before anything is saved.
+  let build = cleanBuild(a, body.build)
+  if (build && typeof body.image !== 'string') throw new HttpError(400, MSG.noPicture)
+  if (build && features.length) throw new HttpError(400, MSG.withPhotos)
+  const cat = categories.find((c) => c.id === a.category)
+  const loneFace = !build && typeof body.image !== 'string' && features.length === 1 && features[0].role === 'face' && a.category === 'humanoid' && offered(cat, a.style_preset, 'part')
+  if (loneFace) build = { shows: 'part', drawing: false, what: '', details: (features[0].note ?? '').slice(0, 400) }
+  if (build) {
+    a.build = build
+    if (!a.prompt.trim()) a.prompt = build.what
+    if (body.face_matters === false) a.face_matters = false
+    if (typeof body.wears_armour === 'boolean') {
+      a.wears_armour = body.wears_armour
+      a.wears_armour_set = true
+    }
+  }
   if (typeof body.folder_id === 'string' && body.folder_id) a.folder_id = findFolder(body.folder_id).id
   store.assets.push(a)
   mockItemsOnCreate(a, body.items) // carried items set aside (items.ts)
@@ -607,6 +631,11 @@ on('POST', '/api/projects/:pid/assets', (m, body) => {
   const extra = face ? { face_closeup: true } : {}
   if (face) faceCloseups.set(a.id, { image: face.image, updated: Math.floor(Date.now() / 1000), origin: 'form' })
   const own = typeof body.image === 'string' ? body.image : null
+  if (build) {
+    // A new asset has nothing to protect: its answers are on it at once, and its mark starts applied.
+    const answers: MarkAnswers = { build, movement: a.movement ?? [], face_matters: a.face_matters ?? true, wears_armour: a.wears_armour ?? null }
+    return { ...a, ...extra, compose: drawFrom(a, own ?? features[0].image, answers, '', true, body.edit_addons as Record<string, string> | undefined, own ? 'character' : 'face') }
+  }
   if (features.length && (!own || features.some((f) => f.role !== 'face'))) return { ...a, ...extra, compose: composeConcept(a, features, own, body.edit_addons as Record<string, string> | undefined) }
   if (own) return { ...a, ...extra, upload: uploadConcept(a, own, null) }
   return { ...a, ...extra }
@@ -640,6 +669,18 @@ on('POST', '/api/assets/:id/variants', (m, body) => {
   copy.status = 'done'
   copy.files = { ...concept.files }
   copy.metrics = { ...concept.metrics }
+  // An edit or an upscale of a drawing: the person's picture and the drawing's mark come along, so Draw it again works.
+  a.build = base.build ?? null
+  if (!copy.files.compose_1) {
+    let o: Version | undefined = concept
+    const byId = new Map((base.stages.concept ?? []).map((v) => [v.id, v]))
+    for (let guard = 0; o && guard < 50 && !o.files.compose_1; guard++) o = byId.get((o.params.upscaled_from as string) ?? o.parent_version_id ?? '')
+    if (o && isDrawn(o)) {
+      copy.files.compose_1 = o.files.compose_1
+      copy.metrics.drawn = markOf(o)
+      copy.params.compose_roles = o.params.compose_roles
+    }
+  }
   setSelected(a, copy)
   const params: Record<string, unknown> = { ...concept.params, instruction: change, seed: Math.floor(Math.random() * 100000) }
   const v = newVersion(a, 'concept', copy.id, params)
@@ -718,6 +759,8 @@ on('POST', '/api/assets/:id/stages/:stage/run', (m, body) => {
     if (!parent) throw new HttpError(409, `select a ${STAGES[idx - 1]} version first`)
   }
   const count = Math.max(1, Math.min(stage === 'concept' ? 4 : 1, Number(body.count ?? 1)))
+  const againOf = stage === 'concept' ? (a.stages.concept ?? []).find((x) => x.id === body.again_of) : undefined
+  if (againOf && pictureKind(a, againOf) === 'drawn') return drawAgain(a, againOf, {})
   const results = []
   for (let i = 0; i < count; i++) {
     // Try again: the mock keeps every setting in params, so it repeats them with a new seed.
@@ -915,6 +958,92 @@ function uploadConcept(a: Asset, img: string, note: string | null) {
   const job = startJob(a, v, a.category === 'material' ? 'material.concept.upload' : 'concept.upload')
   return { job: clone(job), version: clone(v) }
 }
+// A step 1 picture drawn from the person's one picture (backend compose.start with answers): the mark is written before
+// the job is queued; nothing on the asset changes until the drawing has finished well (drawingFinished). build null: the
+// picture used as it is, with a mark and no `shows`.
+function drawFrom(a: Asset, picture: string, answers: MarkAnswers, replaces: string, applied = false, editAddons?: Record<string, string>, role = 'character') {
+  const build = answers.build
+  if (!build) {
+    const v = newVersion(a, 'concept', null, { source: 'upload', note: null })
+    v.files.image = picture.startsWith('data:') ? putUpload(v, 'image', picture) : picture
+    v.metrics = { drawn: markFor(v, a.category, replaces, answers, applied) }
+    const job = startJob(a, v, 'concept.upload')
+    return { job: clone(job), version: clone(v) }
+  }
+  const v = newVersion(a, 'concept', null, {
+    source: 'compose',
+    compose_roles: [{ role, note: null }],
+    words: a.prompt.trim() || null,
+    readiness_block: true,
+    seed: Math.floor(Math.random() * 100000),
+    ...(editAddons ? { edit_addons: editAddons } : {}),
+  })
+  v.files.compose_1 = picture.startsWith('data:') ? putUpload(v, 'compose_1', picture) : picture
+  v.metrics = { drawn: markFor(v, a.category, replaces, answers, applied) }
+  const said = DRAWING_MESSAGE[build.shows]
+  const job = startJob(a, v, 'concept.compose', [said, said, 'cutting out subject', 'scoring readiness'])
+  return { job: clone(job), version: clone(v) }
+}
+
+// Draw it again, Change the answers, Use my picture as it is, a new picture on step 1, and Try again of a drawing
+// (backend main.complete_concept and compose.draw): from the person's picture with the newest answers, each answer sent
+// taking the place of the newest one.
+function drawAgain(a: Asset, base: Version | undefined, body: Record<string, unknown>) {
+  refuse(a, apState(a).status)
+  const kept = (a.stages.concept ?? []).find((v) => v.selected)
+  let picture: string
+  if (typeof body.image === 'string' && body.image) {
+    checkPicture(body.image)
+    picture = body.image
+  } else picture = originalPath(a, base ?? kept)
+  const newest = newestAnswers(a)
+  let build: MarkAnswers['build']
+  if ('build' in body) {
+    build = cleanBuild(a, body.build)
+    if (body.build != null && build === null) throw new HttpError(409, MSG.nothingAsked)
+  } else if (!newest) throw new HttpError(409, MSG.otherKind)
+  else {
+    build = cleanBuild(a, newest.build ?? null) // the look may have left the list since
+    if (newest.build && !build) throw new HttpError(409, MSG.nothingAsked)
+  }
+  const pick = <K extends 'movement' | 'face_matters' | 'wears_armour'>(k: K) => (k in body ? (body[k] as MarkAnswers[K]) : (newest?.[k] ?? null))
+  const answers: MarkAnswers = { build, movement: pick('movement'), face_matters: pick('face_matters'), wears_armour: pick('wears_armour') }
+  const addons = 'edit_addons' in body ? (body.edit_addons as Record<string, string>) : newest?.edit_addons
+  const role = (base?.params?.compose_roles as { role?: string }[] | undefined)?.[0]?.role ?? 'character'
+  return drawFrom(a, picture, answers, kept?.id ?? '', false, addons, role)
+}
+on('POST', '/api/assets/:id/stages/concept/complete', (m, body) => {
+  const a = findAsset(m.groups!.id)
+  const base = typeof body.from_version === 'string' && body.from_version ? (a.stages.concept ?? []).find((v) => v.id === body.from_version) : undefined
+  if (body.from_version && !base) throw new HttpError(400, MSG.otherVersion)
+  return drawAgain(a, base, body)
+})
+
+// The ids of drawings the automatic build has stopped for once (autopilot state "asked").
+const drawnAsked = new Set<string>()
+// A drawing (or the picture used as it is) finished: on success it takes over step 1, its answers go on the asset, and
+// a paused or failed build moves its card to it; a redraw that failed pauses such a build at the picture it left.
+function drawingFinished(a: Asset, v: Version, ok: boolean) {
+  const st = apState(a)
+  if (ok) {
+    const old = afterDrawing(a, v)
+    if (old) drawnAsked.delete(old)
+    for (const s of STAGES) for (const x of a.stages[s] ?? []) broadcast({ type: 'version', version: clone(x) })
+    if (st.status === 'paused' || st.status === 'error') {
+      Object.assign(st, { status: 'paused', stage: 'concept', version_id: v.id, job_id: null, stopped_by_user: false, stages_done: [], reason: isCompleted(v) ? stopReason(v) : MSG.asItIs })
+      if (isCompleted(v)) drawnAsked.add(v.id)
+      apBroadcast(a)
+    }
+    return
+  }
+  if (markOf(v)?.replaces && (st.status === 'paused' || st.status === 'error')) {
+    const kept = (a.stages.concept ?? []).find((x) => x.selected && x.status === 'done')
+    if (!kept) return
+    Object.assign(st, { status: 'paused', stage: 'concept', version_id: kept.id, job_id: null, reason: `${MSG.redrawFailed} ${v.error ?? ''}`.trim() })
+    apBroadcast(a)
+  }
+}
+
 on('POST', '/api/assets/:id/stages/concept/upload', (m, body) =>
   uploadConcept(findAsset(m.groups!.id), String(body.image ?? ''), typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null),
 )
@@ -1049,6 +1178,7 @@ on('POST', '/api/projects/:id/style-from-image', (m, body) => {
 })
 on('POST', '/api/versions/:vid/adjust', (m, body) => {
   const { asset, version } = findVersion(m.groups!.vid)
+  if (isDrawn(version)) throw new HttpError(409, MSG.noFineTune)
   const params = { ...version.params, ...((body.params as Record<string, unknown>) ?? {}) }
   // "Try a different face" (backend stages/prep.py FACE_FRESH): new face seeds, the marker is not kept.
   if (params.face_fresh) {
@@ -1090,6 +1220,7 @@ on('POST', '/api/versions/:vid/select', (m) => {
   const { asset, version } = findVersion(m.groups!.vid)
   if (version.status !== 'done') throw new HttpError(409, 'only finished versions can be selected')
   setSelected(asset, version)
+  if (version.stage === 'concept') applyAnswers(asset, version)
   return version
 })
 on('POST', '/api/versions/:vid/reject', (m) => {
@@ -1317,7 +1448,19 @@ function apRunStage(asset: Asset, stage: StageId, fix?: { stage: StageId; params
       return
     }
     if (job.status === 'error') {
+      // A drawing from the person's picture that failed is never followed by a picture painted from the words.
+      if (stage === 'concept' && isCompleted(version)) {
+        apStop(asset, 'error', MSG.broken)
+        return
+      }
       apStop(asset, 'paused', `The "${stage}" step failed and needs another try.`)
+      return
+    }
+    // A drawing from the person's picture stops once, with both pictures side by side, unless the rule is "never".
+    if (stage === 'concept' && isCompleted(version) && st.stop_on !== 'never' && !drawnAsked.has(version.id)) {
+      drawnAsked.add(version.id)
+      if (!version.selected) setSelected(asset, version)
+      apStop(asset, 'paused', stopReason(version))
       return
     }
     const { blocking } = failingChecks(version, String(st.stop_on))
@@ -1352,6 +1495,20 @@ function apStep(asset: Asset) {
   // the new asset) is waited for, never duplicated.
   const running = (asset.stages[next] ?? []).find((v) => v.status === 'queued' || v.status === 'running')
   const job = running ? store.jobs.find((j) => j.version_id === running.id && (j.status === 'queued' || j.status === 'running')) : undefined
+  // Carried on past step 1: a stopped redraw is history now.
+  if (next !== 'concept') for (const v of asideStoppedRedraw(asset)) broadcast({ type: 'version', version: clone(v) })
+  // A drawing from the person's picture that failed, or a first one that was only stopped: stop with its own words.
+  if (next === 'concept' && !running) {
+    const pics = asset.stages.concept ?? []
+    const newest = [...pics].reverse().find((v) => !(v.status === 'rejected' && (v.error === 'cancelled' || v.error === 'stopped and set aside')))
+    const broken = newest ? (newest.status === 'error' && isCompleted(newest) ? newest : undefined) : pics.length && isCompleted(pics[pics.length - 1]) ? pics[pics.length - 1] : undefined
+    if (broken) {
+      st.stage = 'concept'
+      st.version_id = broken.id
+      apStop(asset, 'error', MSG.broken)
+      return
+    }
+  }
   if (running && !job) {
     apStop(asset, 'error', `"${next}" is already running; wait for it, then start the autopilot again.`)
     return
@@ -1457,6 +1614,8 @@ function stopAsset(a: Asset, stage: StageId | null): { stopped: string[]; autopi
 }
 
 function resumeStopped(a: Asset, stage: StageId | null): Version[] {
+  // A Resume that names no step leaves a stopped redraw set aside: only a Resume of step 1 brings it back.
+  if (!stage) for (const v of asideStoppedRedraw(a)) broadcast({ type: 'version', version: clone(v) })
   const resumed: Version[] = []
   for (const s of stage ? [stage] : STAGES) {
     for (const v of trailingStopped(a, s)) {
@@ -1484,6 +1643,7 @@ on('POST', '/api/assets/:id/resume', (m, body) => {
   if (st.stopped_by_user && st.status === 'paused') {
     // The autopilot carries on from the stopped step: that step runs again, then the rest follow.
     const target = apNextStage(a)
+    if (target !== 'concept') asideStoppedRedraw(a)
     if (target) for (const v of trailingStopped(a, target)) v.stopped = false
     st.stopped_by_user = false
     st.status = 'idle'

@@ -57,6 +57,10 @@ import { RigView } from './views/RigView'
 import { ShapeTab } from './views/ShapeTab'
 import { TurnaroundView } from './views/TurnaroundView'
 import { lightTestNote } from '../lightTest'
+import { DrawWholeOffer } from '../components/PictureBuild'
+import { drawWholeOffered, isDrawn } from '../pictureBuild'
+import { DrawnPanel } from './DrawnPanel'
+import { readDrawnRequest } from './drawnRequest'
 
 type Props = {
   asset: Asset
@@ -262,12 +266,37 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
     })
   // "Try again" (the keyboard R shortcut finds it by its words): what the person set on the version on screen, a new
   // seed, everything else worked out again (backend redo.py), and the step built from what is kept before it.
-  const tryAgain = (v: Version) =>
-    act(async () => {
+  const tryAgain = (v: Version) => {
+    if (stage === 'concept' && pictureKind(asset, v) === 'drawn') return void redrawFrom(v)
+    return act(async () => {
       // A rig is made again, not reused from another rig of the same model (backend stages/rig.py FRESH_ATTEMPT).
       const fresh = stage === 'rig' ? { fresh_attempt: true } : {}
       followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), again_of: v.id, params: fresh }))
     })
+  }
+  // A drawing from the person's picture: Draw it again, Change the answers and Use my picture as it is all go through the
+  // page's one function (it asks first when later steps are finished); the page then follows the new version.
+  const [answersFor, setAnswersFor] = useState<{ id: string; part: boolean; nonce: number } | null>(null)
+  const followDrawing = (sent: Promise<boolean> | void) =>
+    void Promise.resolve(sent).then((ok) => {
+      if (ok === false) return
+      setActiveId(null)
+      setFollowLatest(true)
+      setAnswersFor(null)
+    })
+  const redrawFrom = (v: Version) => followDrawing(autopilotActions.redraw(v))
+  const asItIs = (v: Version) => followDrawing(autopilotActions.useAsIs(v))
+  const sendAnswers = (v: Version, answers: Record<string, unknown>) => {
+    const sent = autopilotActions.complete({ ...answers, from_version: v.id })
+    followDrawing(sent)
+    return sent
+  }
+  // Edit this drawing: Change something on that version, with the words box focused (Mark an area included).
+  const editDrawing = (v: Version) => {
+    setActiveId(v.id)
+    setChangeOpen(true)
+    setToolFocus({ params: {}, nonce: Date.now() })
+  }
 
   // A Fix that opens a tool (2.5): go to the fix's stage, open "Change something" on the kept version and focus
   // the tool there. Nothing runs until the person applies it.
@@ -304,6 +333,21 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       setToolFocus(t)
     }
     // Drop the request from history so going back and forth does not open the tool again.
+    navigate(location.pathname, { replace: true, state: null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, stage])
+
+  const handledDrawn = useRef<number | null>(null)
+  useEffect(() => {
+    const r = readDrawnRequest(location.state)
+    if (!r || stage !== 'concept' || handledDrawn.current === r.nonce) return
+    handledDrawn.current = r.nonce
+    const v = versions.find((x) => x.id === r.version)
+    if (v && r.action === 'edit') editDrawing(v)
+    else if (v) {
+      setActiveId(v.id)
+      setAnswersFor({ id: v.id, part: r.action === 'part', nonce: r.nonce })
+    }
     navigate(location.pathname, { replace: true, state: null })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, stage])
@@ -495,7 +539,23 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
           </div>
         )}
         {stage === 'concept' && <BriefCard asset={asset} onSaved={onChanged} onError={onError} />}
-        <OwnPictures asset={asset} stage={stage} active={active} canRun={canRun} busy={busy} act={act} onCreated={(id) => setActiveId(id)} />
+        <OwnPictures asset={asset} stage={stage} active={active} canRun={canRun} busy={busy} act={act} onCreated={(id) => setActiveId(id)} onComplete={(body) => { const sent = autopilotActions.complete(body); followDrawing(sent); return sent }} />
+        {stage === 'concept' && active && (isDrawn(active) || answersFor?.id === active.id) && (
+          <DrawnPanel
+            key={`${active.id}-${answersFor?.nonce ?? 0}`}
+            asset={asset}
+            cat={ref?.categories.find((c) => c.id === asset.category)}
+            version={active}
+            busy={busy || (autopilot?.status === 'running')}
+            answersOpen={answersFor?.id === active.id}
+            part={answersFor?.id === active.id && answersFor.part}
+            onAnswersOpen={(open) => setAnswersFor(open ? { id: active.id, part: false, nonce: Date.now() } : null)}
+            onRedraw={redrawFrom}
+            onSend={sendAnswers}
+            onEdit={editDrawing}
+            onAsItIs={asItIs}
+          />
+        )}
         <CandidateStrip versions={versions} stage={stage} jobs={jobs} activeId={active?.id ?? null} selectedId={selected?.id ?? null} onPick={setActiveId} />
         {failedRemovable.length > 1 && (
           <div className="strip-tools muted small">
@@ -680,6 +740,9 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                   <Info term="term.gate_ok" />
                 </div>
                 <PlainChecks checks={checks} ctx={ctx} onFix={fix} busy={busy} compact skipIds={stage === 'export' && isFinished(asset) ? new Set(attentionItems(asset).map((i) => i.id)) : undefined} skippedNote="The checks that need a look on the finished asset are listed once, in the finished card above." />
+                {drawWholeOffered(ref?.categories.find((c) => c.id === asset.category), asset.style_preset, active) && (
+                  <DrawWholeOffer disabled={busy} onOpen={() => setAnswersFor({ id: active.id, part: true, nonce: Date.now() })} />
+                )}
                 {stage === 'concept' && active.status === 'done' && (
                   <FixTicks version={active} checks={checks} busy={busy} onRun={(ids, instruction) => act(async () => { const out = await api.refine(active.id, { instruction, fix_for: ids }); setActiveId(out.version.id) })} />
                 )}
@@ -699,7 +762,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 onKeep={() => keepVersion(active.id)}
                 saving={keepingId === active.id}
                 tryLabel={tryLabel}
-                combined={picture === 'combined'}
+                combined={picture === 'combined' || picture === 'drawn'}
                 onTryAgain={() => tryAgain(active)}
                 onReject={() => act(() => api.reject(active.id))}
                 onFeedbackSaved={onChanged}
@@ -815,7 +878,7 @@ function BuiltOnLine({ metrics }: { metrics: Record<string, unknown> }) {
 // While a step runs, show what it is working from, faded, and the redraw as soon as it exists (UI-18).
 function RunningPlaceholder({ version, asset }: { version: Version; asset: Asset }) {
   const parent = version.parent_version_id ? Object.values(asset.stages ?? {}).flatMap((l) => l ?? []).find((v) => v.id === version.parent_version_id) : undefined
-  const from = parent ? libraryUrl(parent.files.front_cutout ?? parent.files.cutout ?? parent.files.image ?? parent.files.front) : undefined
+  const from = parent ? libraryUrl(parent.files.front_cutout ?? parent.files.cutout ?? parent.files.image ?? parent.files.front) : libraryUrl(version.files.compose_1 ?? undefined)
   const redraw = libraryUrl(version.files.pose_ready_picture ?? undefined)
   // The clean-up step's face close-up, shown while the step goes on (face_detail.show_closeup), with what is known of it.
   const closeup = libraryUrl(version.files.face_closeup_draft ?? undefined)
@@ -1402,7 +1465,11 @@ function ChangePanel({
       {confirms && ok && pending && !understood && (
         <div className="warn-text">Apply and re-run sends only the Fine-tune settings. Your typed words are not sent: they stay in the box.</div>
       )}
-      <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
+      {/* A drawing from the person's picture is never fine-tuned (the backend refuses it): Draw it again, Change the
+          answers and Edit this drawing are its ways, under What it was drawn from. */}
+      {!isDrawn(target) && (
+        <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
+      )}
     </div>
   )
 }

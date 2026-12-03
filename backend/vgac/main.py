@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 import psutil
+from PIL import Image
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -28,7 +29,7 @@ from sqlalchemy.orm import Session, selectinload
 from . import restart as restart_mod
 from . import serverlog
 from . import report as bug_report_mod
-from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, describe, estimates, fixes, handwork, library, lora_defaults, move_gate, own_images, paintsave, people, pipeline, read_change, redo, reference, reshape, shape, safepath
+from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, declared_parts, describe, estimates, fixes, guidance, handwork, library, lora_defaults, move_gate, own_images, paintsave, partial, people, pipeline, read_change, redo, reference, reshape, shape, safepath
 from .comfy import ComfyClient
 from .config import BACKEND_DIR, get_settings
 from .db import (JOB_STATUSES, STAGES, VERSION_STATUSES, Asset, Job, Project, ProjectFolder, Version, asset_to_dict, get_session, init_db, utcnow,
@@ -40,6 +41,8 @@ from .jobs import FINISHED_HOOKS as _FINISHED_HOOKS  # noqa: E402
 
 if _item_suggest.after_rig not in _FINISHED_HOOKS:
     _FINISHED_HOOKS.append(_item_suggest.after_rig)  # WP-69: a finished rig queues the suggested worn item once
+if compose.after_drawing not in _FINISHED_HOOKS:
+    _FINISHED_HOOKS.append(compose.after_drawing)  # a drawing from the person's picture takes over when it succeeds
 from .pipeline import PipelineError
 from . import credits as credits_mod, step_defaults, hairlib, items, my_hair, comfy_find, comfy_install, hardware_setup, models_setup, setup_settings, tools_setup, user_addons, lora_folders
 
@@ -221,43 +224,6 @@ def _movement(value: list[str] | None, category: str) -> list[str] | None:
         raise HTTPException(400, str(e))
 
 
-def _apply_movement(a: Asset, movement: list[str] | None, keep_parts: bool, keep_hover: bool,
-                    keep_move: bool = False) -> None:
-    """A changed answer to "How does it move?": the wheels part and Hover follow it. Parts the person named and a
-    hover they have tuned stay, except under "Does not move", which takes every moving part and the hover off."""
-    from . import declared_parts
-
-    if a.category != declared_parts.MOVEMENT_CATEGORY or movement == a.movement:
-        return
-    before = declared_parts.default_hover(a.category, a.name, a.prompt, a.movement)
-    was_still = a.movement == ["none"]
-    a.movement = movement
-    still = "none" in (movement or [])
-    if not keep_parts:
-        fallback = [str(n) for n in (reference.category(a.category).get("parts_default") or [])]
-        defaults = declared_parts.item_defaults(a.category, a.name, a.prompt, fallback, movement)
-        wheel_names = ("wheel", declared_parts.WHEEL_PART)
-        kept = [p for p in a.parts
-                if not (p["kind"] == "spin" and p["name"].lower() in wheel_names)
-                and not (still and p["kind"] in declared_parts.MOVING_KINDS)]
-        have = {p["name"].lower() for p in kept}
-        a.parts = kept + [p for p in defaults if p["name"].lower() not in have]
-    if not keep_move:
-        # A vehicle that does not move has nothing for step 5 to make.
-        if still and not any(p["kind"] in declared_parts.MOVING_KINDS for p in a.parts):
-            a.make_it_move = False
-        elif was_still and not still:
-            a.make_it_move = True
-    if not keep_hover:
-        after = declared_parts.default_hover(a.category, a.name, a.prompt, movement)
-        untouched = bool(before) and a.hover == declared_parts.hover_values(before)
-        if after and (not declared_parts.hover_on(a.hover) or untouched):
-            a.hover = declared_parts.hover_values(after)
-            a.make_it_move = True
-        elif not after and (before or still):
-            a.hover = None
-
-
 def _hover_values(body: HoverIn) -> dict[str, float] | None:
     """The stored Hover values: None when every slider is at 0 (no hover, no clip)."""
     from . import declared_parts
@@ -307,6 +273,9 @@ class AssetIn(BaseModel):
     features: list[compose.FeatureIn] | None = Field(default=None, max_length=compose.PICTURES_MAX)
     # The person's own LoRAs for combining the feature photos (compose.py): {id: off | subtle | normal | strong}.
     edit_addons: dict[str, str] | None = None
+    # What step 1 draws from `image` (partial.py): {shows: part | whole, drawing, what, details}. None, or the whole
+    # thing with nothing asked, is today's route.
+    build: dict[str, Any] | None = None
 
 
 class AssetPatch(BaseModel):
@@ -744,7 +713,8 @@ def categories() -> list[dict[str, Any]]:
              "size_label": c.get("size_label"), "size_hint": c.get("size_hint"), "parts_default": c.get("parts_default", []), "budgets": c.get("budgets", {}),
              "views": c.get("views"), "lod_ratios": c.get("lod_ratios"), "topology": c.get("topology"), "input_view_default": c.get("input_view_default"),
              "skips": list(c.get("skips") or []), "moves_by_default": bool(c.get("moves_by_default", True)), "noun": reference.CATEGORY_NOUNS.get(c["id"]) or str(c["label"]).lower(),
-             "group": reference.category_group(c["id"]), "even_finish": bool(c.get("even_finish"))}
+             "group": reference.category_group(c["id"]), "even_finish": bool(c.get("even_finish")),
+             "complete": partial.public(c)}
             for c in sorted(reference.categories(), key=lambda c: reference.category_order(c["id"]))]
 
 
@@ -1012,7 +982,23 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     movement = _movement(body.movement, body.category)
     edit_addons = _edit_choices(body.edit_addons)  # checked before anything is saved
     size = _size(body.category, body.size)
-    a = Asset(project_id=pid, name=body.name, category=body.category, style_preset=body.style_preset, platform_target=platform, prompt=body.prompt)
+    asks = isinstance(body.build, dict) and (body.build.get("shows") == "part" or bool(str(body.build.get("details") or "").strip()))
+    if asks and picture is None:
+        raise HTTPException(400, guidance.PARTIAL_NO_PICTURE)
+    build = partial.clean(body.category, body.style_preset, body.build, body.prompt)
+    if build is not None and picture is None:
+        raise HTTPException(400, guidance.PARTIAL_NO_PICTURE)
+    if build is not None and features:
+        raise HTTPException(400, guidance.PARTIAL_WITH_PHOTOS)
+    role = None
+    if (build is None and picture is None and len(features) == 1 and features[0][0]["role"] == "face"
+            and body.category == "humanoid" and partial.offered(body.category, body.style_preset, "part")):
+        # A lone face photo with a description: the whole person is drawn from it, as from any part.
+        role = {"role": "face", "note": features[0][0]["note"]}
+        build = {"shows": "part", "drawing": False, "what": "", "details": " ".join((role["note"] or "").split())[:partial.DETAILS_MAX]}
+    prompt = body.prompt if body.prompt.strip() or not build else build.get("what") or ""
+    a = Asset(project_id=pid, name=body.name, category=body.category, style_preset=body.style_preset, platform_target=platform, prompt=prompt)
+    a.build = build
     a.concept_model = body.concept_model
     a.size = size
     a.folder_id = _folder_of(db, pid, body.folder_id)
@@ -1051,6 +1037,14 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     extra: dict[str, Any] = {"face_closeup": True} if face_closeup else {}
     if compose.face_closeup_too_small(a, features):
         extra["face_closeup_too_small"] = True
+    if build is not None:
+        given = {"build": build, "movement": movement, "face_matters": a.face_matters, "wears_armour": a.wears_armour}
+        if role is not None:
+            started = compose.start(db, a, [], features[0][1], edit_addons=edit_addons, answers=given, applied=True, role=role)
+        else:
+            started = compose.start(db, a, [], picture, edit_addons=edit_addons, answers=given, applied=True)
+        db.refresh(a)
+        return {**asset_to_dict(a), **extra, "compose": started}
     if compose.needs_drawing(features, picture):
         started = compose.start(db, a, features, picture, edit_addons=edit_addons)
         db.refresh(a)
@@ -1060,6 +1054,62 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     started = own_images.start_concept_from_picture(db, a, picture)
     db.refresh(a)
     return {**asset_to_dict(a), **extra, "upload": started}
+
+
+class CompleteIn(BaseModel):
+    # The picture to draw from (base64 or a data: URL); else the person's picture behind from_version, or behind the kept
+    # step 1 picture.
+    image: str | None = Field(default=None, max_length=own_images.IMAGE_FIELD_MAX)
+    from_version: str | None = None
+    # partial.py's build; sent as null: the picture used as it is. Each answer left out comes from the newest answers.
+    build: dict[str, Any] | None = None
+    movement: list[str] | None = Field(default=None, max_length=16)
+    wears_armour: bool | None = None
+    face_matters: bool | None = None
+    edit_addons: dict[str, str] | None = None
+
+
+@app.post("/api/assets/{aid}/stages/concept/complete")
+def complete_concept(aid: str, body: CompleteIn, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Draw step 1 again from the person's one picture with these answers (or use it as it is). Nothing on the asset
+    changes here: the answers go on when the drawing succeeds (compose.after_drawing). -> {job, version}"""
+    a = db.get(Asset, aid)
+    if a is None:
+        raise HTTPException(404, "asset not found")
+    compose.refuse(db, a)
+    sent = body.model_fields_set
+    base = None
+    if body.from_version:
+        base = db.get(Version, body.from_version)
+        if base is None or base.asset_id != a.id or base.stage != "concept":
+            raise HTTPException(400, guidance.PARTIAL_OTHER_VERSION)
+    if body.image:
+        picture, role = own_images.decode_or_400(body.image), {"role": "character", "note": None}
+    else:
+        base = base or pipeline.selected(db, a.id, "concept")
+        roles, files = compose.originals(db, base) if base is not None else ([], [])
+        if len(files) > 1:
+            raise HTTPException(409, guidance.PARTIAL_SEVERAL)
+        if not files:
+            raise HTTPException(409, "The pictures this one was combined from are no longer in the library, so it cannot be combined again.")
+        with Image.open(files[0]) as im:
+            picture = im.copy()
+        role = roles[0]
+    newest = compose.answers(a)
+    if "build" in sent:
+        build = partial.clean(a.category, a.style_preset, body.build, a.prompt)
+        if body.build is not None and build is None:
+            raise HTTPException(409, guidance.PARTIAL_NOTHING_ASKED)
+    elif newest is None:
+        raise HTTPException(409, guidance.PARTIAL_OTHER_KIND)
+    else:
+        build = newest["build"]
+    given: dict[str, Any] = {"build": build}
+    for key in ("movement", "wears_armour", "face_matters"):
+        given[key] = getattr(body, key) if key in sent else (newest or {}).get(key)
+    given["movement"] = _movement(given["movement"], a.category)
+    addons = _edit_choices(body.edit_addons) if "edit_addons" in sent else (newest or {}).get("edit_addons")
+    return compose.draw(db, a, picture, role, given, addons)
 
 
 class VariantIn(BaseModel):
@@ -1095,6 +1145,7 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     a.make_it_move = base.make_it_move
     a.wears_armour = base.wears_armour
     a.body_is_metal = base.body_is_metal
+    a.build = base.build
     db.add(a)
     db.commit()
     db.refresh(a)
@@ -1115,6 +1166,17 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
         except Exception as e:  # noqa: BLE001
             log.warning("variant of %s: could not copy %s (%s): %s", src.id[:8], key, rel, e)
             continue
+    # An edit or an upscale of a drawing from the person's picture: the picture it was drawn from (with its stick figure
+    # and face) and the drawing's mark come along, so Draw it again works on the variant too. Its mark names another
+    # version, so the copy is drawn and not a fresh drawing.
+    drawn_from = compose.origin_of(db, src) if "compose_1" not in files else None
+    if drawn_from is not None and compose.drawn(drawn_from):
+        for key in ("compose_1", "compose_guide", "face_crop"):
+            rel = (drawn_from.files or {}).get(key)
+            if rel:
+                files[key] = library.rel_path(library.import_file(folder, library.abs_path(rel, settings)), settings)
+        copy.metrics = {**copy.metrics, "drawn": compose.mark(drawn_from)}
+        copy.params = {**copy.params, "compose_roles": list((drawn_from.params or {}).get("compose_roles") or [])}
     copy.files = files
     db.commit()
     # Refine with the change so the identity holds.
@@ -1142,6 +1204,8 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         _validate_category(body.category)
         if asset_size.on_grid(body.category) != asset_size.on_grid(a.category) or not asset_size.sized(body.category):
             a.size = None  # an answer in metres means nothing on the grid, and the other way round
+        if body.category != a.category:
+            a.build = None  # the answers of a drawing belong to its kind of asset
         a.category = body.category
     if body.size is not None:
         a.size = _size(a.category, body.size)
@@ -1162,7 +1226,7 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         if declared_parts.hover_on(a.hover):
             a.make_it_move = True
     if body.movement is not None:
-        _apply_movement(a, _movement(body.movement, a.category), keep_parts=body.parts is not None,
+        declared_parts.apply_movement(a, _movement(body.movement, a.category), keep_parts=body.parts is not None,
                         keep_hover=body.hover is not None, keep_move=body.make_it_move is not None)
     if body.wears_armour is not None:
         a.wears_armour = body.wears_armour
@@ -1236,6 +1300,8 @@ class AutopilotIn(BaseModel):
 async def start_autopilot(aid: str, body: AutopilotIn | None = None, db: Session = Depends(get_session)) -> dict[str, Any]:
     a = _asset(db, aid)
     body = body or AutopilotIn()
+    if body.fix and compose.redrawing(a) is not None:
+        raise HTTPException(409, guidance.PARTIAL_DRAWING_NOW)  # its result would be set aside when the drawing takes over
     if body.fix and body.fix.get("stage") in STAGES:
         body.fix = {**body.fix, "params": _params(body.fix["stage"], body.fix.get("params"), a.category)}
         _remember_size(db, a, body.fix["stage"], body.fix["params"])
@@ -1344,6 +1410,13 @@ async def stop_asset(aid: str, body: StageIn | None = None) -> dict[str, Any]:
     return _stop_asset(aid, stage)
 
 
+def _newest_stopped_drawing(a: Asset) -> Version | None:
+    """The newest stopped step 1 version, when it has a mark (a drawing, or a picture used as it is)."""
+    stopped = [v for v in a.versions if v.stage == "concept" and is_stopped(v)]
+    v = max(stopped, key=lambda x: x.created_at) if stopped else None
+    return v if v is not None and compose.mark(v) else None
+
+
 @app.post("/api/assets/{aid}/resume")
 async def resume_asset(aid: str, body: StageIn | None = None, db: Session = Depends(get_session)) -> dict[str, Any]:
     """The Resume button. Puts the stopped versions back in the queue with the same settings (the step runs again
@@ -1353,6 +1426,14 @@ async def resume_asset(aid: str, body: StageIn | None = None, db: Session = Depe
     if stage and stage not in STAGES:
         raise HTTPException(400, f"unknown stage {stage!r}")
     state = autopilot.get_state(a)
+    stopped = _newest_stopped_drawing(a)
+    if stopped is not None and stage in (None, "concept"):
+        # A stopped drawing from the person's picture: never brought back under a running build; a Resume that names no
+        # step, of a build stopped at a later step, leaves a redraw the person carried on past set aside.
+        if state.get("status") == "running":
+            raise HTTPException(409, guidance.PARTIAL_BUILD_RUNNING)
+        if stage is None and state.get("stage") not in (None, "concept") and compose.mark(stopped).get("replaces"):
+            _queue().dismiss_stopped(aid, "concept")
     resumed = _queue().resume_asset(aid, stage)
     if state.get("stopped_by_user") and state.get("status") == "paused":
         state = autopilot.start(aid, until_stage=state.get("until_stage", "export"), stop_on=state.get("stop_on", "block"))
@@ -1461,6 +1542,8 @@ def adjust_version(vid: str, body: AdjustIn, db: Session = Depends(get_session))
         raise HTTPException(409, why)
     a = _asset(db, parent.asset_id)
     aparams = _params(parent.stage, body.params, a.category)
+    if parent.stage == "concept" and compose.drawn(parent):
+        raise HTTPException(409, guidance.PARTIAL_NO_FINE_TUNE)
     if parent.stage == "concept" and (parent.params or {}).get("source") in ("compose", "compose_edit") and aparams.get("prompt_override"):
         raise HTTPException(409, compose.YOUR_OWN)  # other words would paint over the person's pictures
     _remember_size(db, a, parent.stage, aparams)

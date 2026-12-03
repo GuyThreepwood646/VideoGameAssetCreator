@@ -43,6 +43,20 @@ export const categories: Category[] = [
     size_hint: 'In metres, from the ground to the top of the head. A person is about 1.8 m.',
     parts_default: [],
     budgets: { mobile_low: { triangles: 8000, texture: 1024 }, pc_mid: { triangles: 30000, texture: 2048 }, high: { triangles: 80000, texture: 4096 } },
+    // The real lists ship empty until the in-app trial fills them; the mock fills two looks so the pages can be seen.
+    complete: {
+      part: ['painted', 'realistic_pbr'],
+      change: ['painted', 'realistic_pbr'],
+      drawing: [],
+      chips: [
+        { label: 'Boots', text: 'They wear brown leather boots.' },
+        { label: 'Jeans', text: 'They wear dark blue jeans.' },
+        { label: 'Armour', text: 'They wear plate armour on the arms and legs.' },
+        { label: 'Cloak', text: 'They wear a long cloak down the back.' },
+        { label: 'Hat', text: 'They wear a wide straw hat.' },
+        { label: 'Bare feet', text: 'Their feet are bare.' },
+      ],
+    },
   },
   {
     id: 'quadruped',
@@ -85,6 +99,19 @@ export const categories: Category[] = [
     size_word: 'long',
     parts_default: ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr', 'turret'],
     budgets: { mobile_low: { triangles: 5000, texture: 1024 }, pc_mid: { triangles: 20000, texture: 2048 }, high: { triangles: 50000, texture: 4096 } },
+    // No change list: a whole vehicle changed in words lost its trial and keeps today's route.
+    complete: {
+      part: ['painted', 'realistic_pbr'],
+      change: [],
+      drawing: [],
+      chips: [
+        { label: 'Spoiler', text: 'It has a large rear spoiler.' },
+        { label: 'Roof rack', text: 'It has a roof rack.' },
+        { label: 'Blue paint', text: 'The body paint is deep blue.' },
+        { label: 'Flat bed', text: 'Behind the cab is a long flat bed with low wooden side boards.' },
+        { label: 'Worn', text: 'The paint is worn and scratched.' },
+      ],
+    },
   },
   {
     id: 'prop_rigid',

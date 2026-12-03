@@ -4,7 +4,8 @@ import { isSetAside, isStopped, libraryUrl, versionFeedback, type Job, type Stag
 import { StatusBadge, TrafficDot } from '../components/ui'
 import { useGlbSnapshot } from '../glbSnapshot'
 import { useState } from 'react'
-import { failingTier, firstFailing, looksGood } from '../help'
+import { DRAWN, failingTier, firstFailing, looksGood } from '../help'
+import { isDrawn } from '../pictureBuild'
 import { confirmLeaveUnsavedPaint } from '../unsavedPaint'
 
 export function CandidateStrip({
@@ -185,6 +186,11 @@ function CandidateCard({
         <span className="row-between">
           <strong title={`Technical id: ${shortId(version.id)}`}>Version {index}</strong>
         </span>
+        {stage === 'concept' && isDrawn(version) && (
+          <span className="chip chip-accent" title={DRAWN.chipTitle}>
+            {DRAWN.chip}
+          </span>
+        )}
         {stage === 'concept' && version.params.source === 'upload' && (
           <span className="chip chip-accent" title="Made from a picture you added, not drawn by the app">
             Your picture

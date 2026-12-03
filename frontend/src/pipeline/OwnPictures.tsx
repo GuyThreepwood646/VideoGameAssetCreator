@@ -1,9 +1,13 @@
 // Start from your own images on the asset page: "Use my own picture" on the first step, "I have my own side or back
 // views" on the turnaround, and the experimental reference picture in "Change something".
 import { useEffect, useState } from 'react'
-import { api, ApiError, libraryUrl, type Asset, type FaceCloseup, type StageId, type Version, settingsOf } from '../api'
+import { api, ApiError, libraryUrl, type Asset, type CompleteBody, type FaceCloseup, type StageId, type Version, settingsOf } from '../api'
 import { ImageDrop, type PickedImage } from '../components/ImageDrop'
-import { PICTURE_POSITION_GUIDE } from '../help'
+import { PictureBuild } from '../components/PictureBuild'
+import { PICTURE_BUILD, PICTURE_POSITION_GUIDE } from '../help'
+import { asked, buildBody, buildReady, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
+import { MOVEMENT_CATEGORY } from './movement'
+import { MovementChoices } from './MovementQuestion'
 import { SIZE_ADVICE, sizeNote } from '../pictureSize'
 import { Info } from '../components/Info'
 import { Disclosure, PanelClose } from '../components/ui'
@@ -64,6 +68,7 @@ export function OwnPictures({
   busy,
   act,
   onCreated,
+  onComplete,
 }: {
   asset: Asset
   stage: StageId
@@ -72,11 +77,13 @@ export function OwnPictures({
   busy: boolean
   act: Act
   onCreated: (versionId: string) => void
+  // A new step 1 picture drawn from the picture added here (the page's one drawing function, which asks first).
+  onComplete?: (body: CompleteBody) => Promise<boolean> | void
 }) {
   if (stage === 'concept')
     return (
       <>
-        <ConceptUpload asset={asset} busy={busy} act={act} onCreated={onCreated} />
+        <ConceptUpload asset={asset} busy={busy} act={act} onCreated={onCreated} onComplete={onComplete} />
         {asset.category === 'humanoid' && <BodyMaterial asset={asset} busy={busy} act={act} />}
       </>
     )
@@ -269,11 +276,31 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
   )
 }
 
-function ConceptUpload({ asset, busy, act, onCreated }: { asset: Asset; busy: boolean; act: Act; onCreated: (id: string) => void }) {
+function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Asset; busy: boolean; act: Act; onCreated: (id: string) => void; onComplete?: (body: CompleteBody) => Promise<boolean> | void }) {
   const [open, setOpen] = useState(false)
   const [picture, setPicture] = useState<PickedImage | null>(null)
   const [note, setNote] = useState('')
   const material = asset.category === 'material'
+  // "What does your picture show?", where this kind of asset and look offer it: Only part of it is drawn whole, and the
+  // whole thing with something asked is changed. The whole thing with nothing asked is today's upload.
+  const { ref } = useRefData()
+  const cat = ref?.categories.find((c) => c.id === asset.category)
+  const shape = questionShape(cat, asset.style_preset)
+  const [form, setForm] = useState<BuildForm>(() => {
+    const f = formOf(asset.build)
+    return { ...f, what: f.what || nounOf(asset.prompt) }
+  })
+  const [movement, setMovement] = useState<string[] | null>(asset.movement_set && asset.movement ? asset.movement : null)
+  const drawing = !!shape && !!onComplete && asked(form)
+  const draw = () => {
+    if (!picture || !onComplete) return
+    const body: CompleteBody = { image: picture.dataUrl, build: buildBody(asset.category, form), ...(asset.category === MOVEMENT_CATEGORY && movement !== null ? { movement } : {}) }
+    void Promise.resolve(onComplete(body)).then((sent) => {
+      if (sent === false) return
+      setPicture(null)
+      setOpen(false)
+    })
+  }
   const send = () =>
     act(async () => {
       if (!picture) return
@@ -301,11 +328,19 @@ function ConceptUpload({ asset, busy, act, onCreated }: { asset: Asset; busy: bo
             hint={
               material
                 ? 'Best: taken straight on, in even light, the surface filling the whole photo.'
-                : `${PICTURE_POSITION_GUIDE} It is cut out and checked like a painted one. ${SIZE_ADVICE}`
+                : `${PICTURE_POSITION_GUIDE} It is cut out and checked like a painted one. ${SIZE_ADVICE}${pictureHintEnd(cat, asset.style_preset)}`
             }
           />
           {!material && sizeNote(picture) && <div className="tool-note small">{sizeNote(picture)}</div>}
-          {!asset.prompt.trim() && (
+          {shape && onComplete && <PictureBuild cat={cat} look={asset.style_preset} value={form} onChange={setForm} disabled={busy} />}
+          {drawing && asset.category === MOVEMENT_CATEGORY && (
+            <div className="field">
+              <span className="field-label">{PICTURE_BUILD.movesOn}</span>
+              <MovementChoices value={movement ?? []} onChange={setMovement} disabled={busy} />
+              {form.shows === 'part' && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
+            </div>
+          )}
+          {!asset.prompt.trim() && !drawing && (
             <label className="field">
               <span className="field-label">
                 What is it? (optional, helps the later steps)
@@ -315,9 +350,15 @@ function ConceptUpload({ asset, busy, act, onCreated }: { asset: Asset; busy: bo
             </label>
           )}
           <div className="row-gap">
-            <button type="button" className="primary" disabled={busy || !picture} onClick={send}>
-              {material ? 'Use this photo' : 'Use this picture'}
-            </button>
+            {drawing ? (
+              <button type="button" className="primary" disabled={busy || !picture || !buildReady(asset.category, form)} onClick={draw}>
+                {form.shows === 'part' ? PICTURE_BUILD.drawWhole : PICTURE_BUILD.changePicture}
+              </button>
+            ) : (
+              <button type="button" className="primary" disabled={busy || !picture} onClick={send}>
+                {material ? 'Use this photo' : 'Use this picture'}
+              </button>
+            )}
             <button type="button" className="link small" onClick={() => setOpen(false)}>
               Cancel
             </button>

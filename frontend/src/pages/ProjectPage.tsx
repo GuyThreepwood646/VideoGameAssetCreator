@@ -2,7 +2,7 @@ import { openFolderAndSay, say } from '../notify'
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { assetAttention } from '../pipeline/finish'
-import { api, ApiError, itemsApi, libraryUrl, selectedVersion, stageState, stepsFor, STYLE_MODELS, MODEL_KINDS, MODEL_MAX_MB, type AssetSummary, type Category, type EditChoice, type ItemDetect, type PlatformId, type Project, type ProjectFolder, type Suggestion, type Job, type UnityProjectImport } from '../api'
+import { api, ApiError, itemsApi, libraryUrl, selectedVersion, stageState, stepsFor, STYLE_MODELS, MODEL_KINDS, MODEL_MAX_MB, type AssetSummary, type Category, type EditChoice, type ItemDetect, type PeopleShows, type PlatformId, type Project, type ProjectFolder, type Suggestion, type Job, type UnityProjectImport } from '../api'
 import { ImageDrop, nameFromFile, type PickedImage } from '../components/ImageDrop'
 import { FeaturePhotos } from '../components/FeaturePhotos'
 import { UnityProjectPanel } from '../components/UnityProject'
@@ -14,9 +14,11 @@ import { Info } from '../components/Info'
 import { ChipInput, Disclosure, ErrorText, Field, SubmitTextarea, useAsync } from '../components/ui'
 import { useEvents } from '../events'
 import { autopilotDefault, rememberAutopilotDefault, rememberConceptModel } from '../guide'
-import { CATEGORY_HELP, exampleName, examplePrompts, fmtDuration, joinAnd, plainJargon, modelLabel, PICTURE_POSITION_GUIDE, platformConsequence, platformPlain, PROMPT_TEMPLATE, stagePlainFor, suggestFallback, totalEstimate } from '../help'
+import { CATEGORY_HELP, exampleName, examplePrompts, fmtDuration, joinAnd, plainJargon, modelLabel, PICTURE_BUILD, PICTURE_POSITION_GUIDE, platformConsequence, platformPlain, PROMPT_TEMPLATE, stagePlainFor, suggestFallback, totalEstimate } from '../help'
 import { hairNotes } from '../hairNotes'
-import { editLoras } from '../editLoras'
+import { editLoras, loraDefaults } from '../editLoras'
+import { NounLine, PictureBuild } from '../components/PictureBuild'
+import { addonChoices, addonsToSend, asked, buildBody, buildReady, EMPTY_FORM, footerLine, loneFaceDrawn, notInLookLine, noun, nounLineShown, nounSent, nudgeLine, photosToSend, photosWhileAsked, pictureHintEnd, poseFirstSent, formQuestion, routeOf, secondQuestion, type BuildForm } from '../pictureBuild'
 import { EditLoras } from '../pipeline/EditLoras'
 import { useMyAddons } from '../pipeline/AddMyAddon'
 import { HairFormRow, hairFormState, hairLibraryOffer, useHairLibraryCheck } from '../pipeline/HairSetting'
@@ -555,6 +557,12 @@ export function autoName(prompt: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : ''
 }
 
+// For a picture of only part of a thing, the name comes from the whole thing step 1 draws, read from the description
+// ("the front of a red sports car" is named "Red sports car"); with no noun to read, the usual name.
+export function newAssetName(prompt: string, part: boolean): string {
+  return autoName((part && noun(prompt)[1]) || prompt)
+}
+
 // The kind the project has most of; null for an empty project (UX-08).
 export function mostUsedCategory(assets: AssetSummary[]): string | null {
   const counts = new Map<string, number>()
@@ -605,6 +613,12 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const [modelFile, setModelFile] = useState<File | null>(null)
   const [modelProgress, setModelProgress] = useState<number | null>(null)
   const [picture, setPicture] = useState<PickedImage | null>(null)
+  // "What does your picture show?" (pictureBuild.ts): the answers, whether the person changed the noun line read from
+  // the description, and how much of a person the picture shows (the nudge while The whole thing is chosen).
+  const [buildForm, setBuildForm] = useState<BuildForm>(EMPTY_FORM)
+  const [nounEdited, setNounEdited] = useState(false)
+  const [people, setPeople] = useState<{ picture: PickedImage; shows: PeopleShows | null } | null>(null)
+  const peopleShows = people && people.picture === picture ? people.shows : null
   // Carried items in the description (a sword, a quiver): made separately unless the person keeps them on the body.
   const [found, setFound] = useState<ItemDetect | null>(null)
   const [itemChoice, setItemChoice] = useState<'separate' | 'keep'>('separate')
@@ -685,6 +699,19 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
     }
   }, [prompt, category])
 
+  // The nudge: how much of the main person the picture shows, read once per picture. No finder, or a failed one: no line.
+  useEffect(() => {
+    if (startFrom !== 'picture' || !picture || category !== 'humanoid') return
+    let alive = true
+    api.findPeople(picture.dataUrl).then(
+      (r) => alive && setPeople({ picture, shows: r.shows ?? null }),
+      () => undefined,
+    )
+    return () => {
+      alive = false
+    }
+  }, [picture, category, startFrom])
+
   const changeCategory = (id: string) => {
     setCategory(id)
     setSize(null)
@@ -710,11 +737,30 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const hairRow = category === 'humanoid'
   const hairRule = fromModel ? { ok: false, reason: 'A 3D model you bring is used as it is.' } : hairLibraryOffer(prompt, style, category)
   const hairState = hairFormState(hairRule, useHairLibraryCheck(platform, hairRow && hairRule.ok), platform)
-  const ready = !!category && (fromModel ? !!modelFile && category !== 'material' : fromPicture ? !!picture : !!prompt.trim())
-  const features = usedFeatures(featureSlots, startFrom, category)
-  const myLoras = useMyAddons(features.length > 0 && startFrom !== 'model')
-  const combineChoices = Object.fromEntries(Object.entries(combineLoras).filter(([id, c]) => c !== 'off' && editLoras(myLoras).some((e) => e.id === id)))
-  const fallbackName = autoName(prompt) || (fromPicture && picture ? nameFromFile(picture.name) : '') || (fromModel && modelFile ? nameFromFile(modelFile.name) : '') || 'Untitled'
+  // The question shows only for a picture the person has, in a category and look that offer it.
+  const shape = formQuestion(startFrom, cat, style)
+  const form: BuildForm | null = shape ? { ...buildForm, shows: shape.part ? buildForm.shows : 'whole', what: nounSent(prompt, nounEdited, buildForm.what) } : null
+  const formAsked = !!form && asked(form)
+  const partShown = form?.shows === 'part'
+  const ready = !!category && (fromModel ? !!modelFile && category !== 'material' : fromPicture ? !!picture && (!form || buildReady(category, form)) : !!prompt.trim())
+  const chosenFeatures = usedFeatures(featureSlots, startFrom, category)
+  // Feature photos cannot be used when step 1 is drawn from one picture: never sent then (photosToSend).
+  const features = photosToSend(chosenFeatures, formAsked)
+  const photos = photosWhileAsked(chosenFeatures, formAsked)
+  // The add-ons (LoRAs) for combining or drawing from the picture: those that start on for this kind of asset show as on,
+  // and whenever the list is shown every switch is sent as the person left it ('off' and {} included).
+  // A drawing from the picture shows the list only when the person has any; the photo-combining list shows as before.
+  const myLoras = useMyAddons((features.length > 0 || formAsked) && !fromModel)
+  const loraListShown = !fromModel && (features.length > 0 || (formAsked && editLoras(myLoras).length > 0))
+  const loraStartsOn = loraDefaults(editLoras(myLoras), 'edit_addons', category)
+  // Until the list has loaded nothing is sent, so the backend's own defaults stand.
+  const combineChoices = addonsToSend(editLoras(myLoras).map((e) => e.id), loraStartsOn, combineLoras, loraListShown && myLoras !== null)
+  // What step 1 does: draws the whole thing (a part, or the lone face photo of a person), changes the picture, or neither.
+  const route = routeOf(form) ?? (loneFaceDrawn(cat, style, fromPicture && !!picture, features) ? 'part' : null)
+  // "2." goes to the picture question where it has its tiles, else to the description box.
+  const second = secondQuestion(startFrom, shape)
+  const lookLine = fromPicture ? notInLookLine(cat, style, lookLabelForStyle(presets, style, style)) : null
+  const fallbackName = newAssetName(prompt, partShown) || (fromPicture && picture ? nameFromFile(picture.name) : '') || (fromModel && modelFile ? nameFromFile(modelFile.name) : '') || 'Untitled'
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -746,7 +792,8 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
               }),
             }
           : {}),
-        ...(Object.keys(combineChoices).length && features.length && !fromModel ? { edit_addons: combineChoices } : {}),
+        ...(combineChoices ? { edit_addons: combineChoices } : {}),
+        ...(form && buildBody(category, form) ? { build: buildBody(category, form) } : {}),
         ...(found?.items.length ? { items: itemChoice } : {}),
         ...(hairRow && hairState.usable && hairChoice === 'library' ? { hair: 'library' as const } : {}),
         ...(category === 'humanoid' && !faceMatters ? { face_matters: false } : {}),
@@ -777,7 +824,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         // Build it automatically. A backend without the endpoint (404) just lands on the asset page.
         try {
           // Pose for 3D first is one of the step settings; a setting the person changed under the step settings wins.
-          const stage_params = mergeStepParams(fromPicture && category === 'humanoid' && poseFirst ? { turnaround: { pose_ready: true } } : undefined, stepSettings)
+          const stage_params = mergeStepParams(poseFirstSent(fromPicture, category, poseFirst, form) ? { turnaround: { pose_ready: true } } : undefined, stepSettings)
           await api.startAutopilot(a.id, { stop_on: 'block', until_stage: 'export', stage_params })
         } catch (err) {
           if (!(err instanceof ApiError && err.status === 404)) console.warn('autopilot did not start', err)
@@ -837,7 +884,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           value={picture}
           onChange={setPicture}
           label="Your picture"
-          hint={`${PICTURE_POSITION_GUIDE} The app cuts it out and checks it is ready for 3D. ${SIZE_ADVICE}`}
+          hint={`${PICTURE_POSITION_GUIDE} The app cuts it out and checks it is ready for 3D. ${SIZE_ADVICE}${pictureHintEnd(cat, style)}`}
         />
       )}
       {fromPicture && sizeNote(picture) && <div className="tool-note small">{sizeNote(picture, category !== 'humanoid' || faceMatters)}</div>}
@@ -860,8 +907,44 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           ))}
         </div>
       </Field>
-      {fromPicture || fromModel ? (
-        <Field label={fromModel ? 'Describe your model (optional)' : 'Describe your picture (optional)'} term="term.what_is_it_note" hint="For example: a knight in red armour with a round shield.">
+      {lookLine && <div className="muted small">{lookLine}</div>}
+      {form && (
+        <PictureBuild
+          cat={cat}
+          look={style}
+          value={form}
+          onChange={setBuildForm}
+          disabled={busy}
+          what="outside"
+          number={second === 'question' ? '2. ' : ''}
+          photos
+          nudge={nudgeLine(category, form, peopleShows)}
+          beside={partShown && category === 'humanoid' ? <FaceMattersTick checked={faceMatters} onChange={setFaceMatters} /> : null}
+          whatField={
+            category !== 'humanoid' ? (
+              <>
+                <Field label={`${PICTURE_BUILD.whatLabel} (required)`} term="term.what_is_it_note" hint={PICTURE_BUILD.whatHint}>
+                  <SubmitTextarea ctrlEnter rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={PICTURE_BUILD.whatPlaceholder} aria-label={PICTURE_BUILD.whatLabel} />
+                </Field>
+                {nounLineShown(prompt, nounEdited) && (
+                  <NounLine
+                    description={prompt}
+                    value={buildForm.what}
+                    edited={nounEdited}
+                    disabled={busy}
+                    onChange={(text) => {
+                      setNounEdited(true)
+                      setBuildForm((f) => ({ ...f, what: text }))
+                    }}
+                  />
+                )}
+              </>
+            ) : null
+          }
+        />
+      )}
+      {partShown && category !== 'humanoid' ? null : fromPicture || fromModel ? (
+        <Field label={`${second === 'describe' ? '2. ' : ''}${fromModel ? 'Describe your model (optional)' : 'Describe your picture (optional)'}`} term="term.what_is_it_note" hint="For example: a knight in red armour with a round shield.">
           <SubmitTextarea ctrlEnter rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={fromModel ? 'A few words about your model' : 'A few words about your picture'} aria-label={fromModel ? 'Describe your model' : 'Describe your picture'} />
         </Field>
       ) : (
@@ -873,11 +956,11 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
       {asksMovement && (
         <div className="field">
           <span className="field-label">
-            How does it move? (optional)
+            {shape ? PICTURE_BUILD.movesOn : 'How does it move? (optional)'}
             <Info term="term.movement" />
           </span>
           <MovementChoices value={movement} onChange={setMovement} />
-          <span className="field-hint">Tick all that fit. With nothing ticked, the app goes by your description.</span>
+          <span className="field-hint">{partShown ? PICTURE_BUILD.movesOnPartHint : 'Tick all that fit. With nothing ticked, the app goes by your description.'}</span>
           {movementNotes(movement).map((n) => (
             <span className="field-hint" key={n}>
               {n}
@@ -886,12 +969,22 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           {movingHover && <HoverControls value={hoverEdited ?? movingHover} onChange={setHoverEdited} />}
         </div>
       )}
-      <FeaturePhotos slots={featureSlots} onChange={setFeatureSlots} startFrom={startFrom} category={category} disabled={busy} />
-      {features.length > 0 && !fromModel && (
+      {photos.note ? (
+        <div className="field feature-photos-unused" role="status">
+          <span className="field-hint">{photos.note}</span>
+          <button type="button" className="small-btn" disabled={busy} onClick={() => setFeatureSlots([])}>
+            {PICTURE_BUILD.removePhotos}
+          </button>
+        </div>
+      ) : photos.shown ? (
+        <FeaturePhotos slots={featureSlots} onChange={setFeatureSlots} startFrom={startFrom} category={category} disabled={busy} />
+      ) : null}
+      {loraListShown && (
         <EditLoras
-          purpose="Your photo-combining add-ons (LoRAs)"
+          purpose={formAsked ? 'Your picture-edit add-ons (LoRAs)' : 'Your photo-combining add-ons (LoRAs)'}
           entries={editLoras(myLoras)}
-          choices={combineLoras}
+          choices={addonChoices(loraStartsOn, combineLoras)}
+          startsOn={loraStartsOn}
           disabled={busy}
           onChange={(id, choice) => setCombineLoras((cur) => ({ ...cur, [id]: choice }))}
         />
@@ -919,15 +1012,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         </div>
       ))}
       {hairRow && <HairFormRow value={hairChoice} onChange={setHairChoice} state={hairState} platform={platform} />}
-      {category === 'humanoid' && (
-        <label className="check-item" title="Off for a hidden or very simple face: the clean-up step then skips the face pass">
-          <input type="checkbox" checked={faceMatters} onChange={(e) => setFaceMatters(e.target.checked)} />
-          <span>
-            The face matters <span className="muted small">(sharpen it and match it to the picture; turn off for a hood, mask, helmet or a very simple face)</span>
-          </span>
-          <Info term="term.face_matters" />
-        </label>
-      )}
+      {category === 'humanoid' && !partShown && <FaceMattersTick checked={faceMatters} onChange={setFaceMatters} />}
       {cat?.moves_by_default === false && (
         <label className="check-item" title="Off for most objects: they need no skeleton. On adds a skeleton and moves in step 5">
           <input type="checkbox" checked={moveOn} onChange={(e) => setMoveOn(e.target.checked)} />
@@ -953,7 +1038,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           )}
         </div>
       )}
-      {fromPicture && category === 'humanoid' && autopilot && (
+      {fromPicture && category === 'humanoid' && autopilot && !partShown && (
         <label className="check-item" title="Redraws your picture in an A-pose with open, empty hands before the other views are made">
           <input type="checkbox" checked={poseFirst} onChange={(e) => setPoseFirst(e.target.checked)} />
           <span>
@@ -1120,11 +1205,24 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           {busy ? (fromModel && modelProgress !== null ? 'Sending your model...' : 'Creating...') : fromModel ? 'Create and read my model' : autopilot ? 'Create and make it' : 'Create asset'}
         </button>
         <span className="muted small">
-          {fromModel ? 'Next: Blender reads your model and takes pictures of it for steps 1 and 2.' : autopilot ? 'Next: every step runs by itself.' : fromPicture ? (features.some((f) => f.role !== 'face') ? 'Next: we draw one picture from your picture and your feature photos.' : 'Next: we cut out your picture and check it is ready for 3D.') : features.length ? 'Next: we draw one picture from your feature photos and description.' : 'Next: we paint the first picture.'}
+          {footerLine(route, autopilot, 'block') ?? (fromModel ? 'Next: Blender reads your model and takes pictures of it for steps 1 and 2.' : autopilot ? 'Next: every step runs by itself.' : fromPicture ? (features.some((f) => f.role !== 'face') ? 'Next: we draw one picture from your picture and your feature photos.' : 'Next: we cut out your picture and check it is ready for 3D.') : features.length ? 'Next: we draw one picture from your feature photos and description.' : 'Next: we paint the first picture.')}
         </span>
         <ErrorText error={error} />
       </div>
     </form>
+  )
+}
+
+// "The face matters": under the form, or beside the question when only part of a person is in the picture.
+function FaceMattersTick({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="check-item" title="Off for a hidden or very simple face: the clean-up step then skips the face pass">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        The face matters <span className="muted small">(sharpen it and match it to the picture; turn off for a hood, mask, helmet or a very simple face)</span>
+      </span>
+      <Info term="term.face_matters" />
+    </label>
   )
 }
 

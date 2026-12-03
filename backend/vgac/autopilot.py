@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import change_words, check_tiers, meshgeom, pipeline, quality, redo
+from . import change_words, check_tiers, compose, guidance, meshgeom, partial, pipeline, quality, redo
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -149,7 +149,11 @@ ASK_ON_EXISTING = frozenset({"concept"})
 
 def attention_reason(v: Version, stop_on: str) -> str | None:
     """The plain sentence(s) for a finished version that fails a STOP_AND_ASK check, or None. Only for stop_on "block":
-    "warn" has stopped on any failed check already and "never" never stops."""
+    "warn" has stopped on any failed check already and "never" never stops. A step 1 picture drawn from the person's
+    picture is the exception: it always stops once (unless "never"), with its own sentence alone; its failed checks are
+    listed on the card with their own fixes."""
+    if stop_on != "never" and v.stage == "concept" and compose.completed(v):
+        return partial.stop_reason(v)
     if stop_on != "block":
         return None
     # A failed check the app shows as "likely to show in the game" stops the autopilot after its step (honest Ready: the
@@ -186,6 +190,27 @@ def attention_reason(v: Version, stop_on: str) -> str | None:
 
 def _asked_with(state: dict[str, Any], vid: str) -> list[str]:
     return [*[x for x in (state.get("asked") or []) if x != vid], vid]
+
+
+def show_drawn(aid: str, old_id: str | None, new_id: str) -> None:
+    """A new step 1 picture took over from the person's picture (compose.after_drawing): the old one is asked about again
+    if it is ever kept again. A build that is paused or failed, at any step, moves its card to the new picture; one that
+    runs reads the state again after its wait and finds the new picture kept."""
+    with session_factory()() as db:
+        a = db.get(Asset, aid)
+        new = db.get(Version, new_id)
+        if a is None or new is None:
+            return
+        state = get_state(a)
+        asked = [x for x in (state.get("asked") or []) if x != old_id]
+        fields: dict[str, Any] = {"asked": asked}
+        if state.get("status") in ("paused", "error"):
+            done = compose.completed(new)
+            fields.update(status="paused", stage="concept", version_id=new.id, job_id=None, stopped_by_user=False,
+                          stages_done=[], reason=partial.stop_reason(new) if done else guidance.AS_IT_IS_REASON)
+            if done:
+                fields["asked"] = [*asked, new.id]
+    _set(aid, **fields)
 
 
 REDRAW_PAUSE_REASON = "Step 2 redrew your character for 3D (open hands, standing pose). Check the redraw before the 3D build."
@@ -399,6 +424,21 @@ def _own_picture(a: Asset, v: Version) -> bool:
     return (v.params or {}).get("source") in OWN_PICTURES
 
 
+def _redraw_failed(aid: str, version_ids: list[str]) -> bool:
+    """After waiting for a step 1 drawing: when a redraw that was to replace the kept picture failed, pause at the kept
+    one and say so, so the build never carries on by itself as if nothing had been asked. True when it paused."""
+    with session_factory()() as db:
+        vs = [db.get(Version, vid) for vid in version_ids]
+        failed = next((v for v in vs if v is not None and v.status == "error" and compose.mark(v).get("replaces")), None)
+        kept = pipeline.selected(db, aid, "concept") if failed is not None else None
+        if failed is None or kept is None or kept.status != "done":
+            return False
+        reason = f"{guidance.REDRAW_FAILED} {failed.error or ''}".strip()
+        kept_id = kept.id
+    _set(aid, status="paused", stage="concept", version_id=kept_id, job_id=None, reason=reason)
+    return True
+
+
 def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
     """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
     a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
@@ -500,6 +540,8 @@ async def _run(aid: str) -> None:
                             break
                         continue
                     sel = pipeline.selected(db, aid, s)
+                    if s == "concept" and compose.redrawing(a) is not None:
+                        sel = None  # a drawing on its way replaces it: wait for it, never build on the old picture
                     if sel is not None and sel.status == "done" and stale(db, sel):
                         # Made from a clean-up since replaced: made again from the kept one. It stays kept until the new
                         # one is, so a failure, a stop or a restart loses nothing.
@@ -510,6 +552,13 @@ async def _run(aid: str) -> None:
                             _set(aid, note=f"{note} {told}" if note else told)
                         sel = None
                     if sel is not None and sel.status == "done":
+                        if s == "concept":
+                            # A redraw the person stopped and then carried on past is history: Resume never brings it back.
+                            stopped = [v for v in a.versions if v.stage == "concept" and is_stopped(v)]
+                            if stopped and compose.mark(max(stopped, key=lambda v: v.created_at)).get("replaces"):
+                                q = active_queue()
+                                if q is not None:
+                                    q.dismiss_stopped(aid, "concept")
                         # A kept picture (the person's own, or one made by hand) is asked about once too.
                         ask = attention_reason(sel, stop_on) if s in ASK_ON_EXISTING and sel.id not in (state.get("asked") or []) else None
                         if ask:
@@ -538,6 +587,8 @@ async def _run(aid: str) -> None:
                     version_ids = [v.id for v in inflight]
                     _set(aid, status="running", stage=target, job_id=inflight[0].job_id, version_id=inflight[0].id, stages_done=stages_done)
                     await _wait(version_ids)
+                    if target == "concept" and _redraw_failed(aid, version_ids):
+                        return
                     if _stopped_among(version_ids):
                         _set(aid, status="paused", stage=target, job_id=None, reason=STOPPED_REASON, stopped_by_user=True)
                         return
@@ -547,6 +598,10 @@ async def _run(aid: str) -> None:
                 if finished:
                     best = sorted(finished, key=_rank, reverse=True)[0]
                     ok, reason = _passes(best, stop_on)
+                    if not ok and target in ASK_ON_EXISTING and compose.completed(best) and best.id not in (state.get("asked") or []):
+                        _set(aid, status="paused", stage=target, version_id=best.id, job_id=None,
+                             reason=attention_reason(best, stop_on), stages_done=stages_done, asked=_asked_with(state, best.id))
+                        return
                     if ok:
                         # A picture the person added is asked about once (the pose), then carried on with as it is.
                         ask = attention_reason(best, stop_on) if target in ASK_ON_EXISTING and best.id not in (state.get("asked") or []) else None
@@ -567,12 +622,22 @@ async def _run(aid: str) -> None:
                 # Only the newest picture counts, and one that was stopped or set aside is no picture at all: an old
                 # failed upload that was replaced since does not stop the build.
                 if target == "concept":
-                    newest = next((v for v in reversed(a.versions) if v.stage == "concept"
-                                   and not (v.status == "rejected" and v.error in (STOPPED_ERROR, SET_ASIDE_ERROR))), None)
+                    pictures = [v for v in a.versions if v.stage == "concept"]
+                    newest = next((v for v in reversed(pictures)
+                                   if not (v.status == "rejected" and v.error in (STOPPED_ERROR, SET_ASIDE_ERROR))), None)
                     if newest is not None and newest.status == "error" and (newest.params or {}).get("source") == "upload":
                         _set(aid, status="error", stage=target, version_id=newest.id, job_id=None, stages_done=stages_done,
                              reason="We could not prepare your picture. Add it again, or reject that version to have a picture "
                                     "painted from the description instead.")
+                        return
+                    # A drawing from the person's picture that failed, or a first one that was only stopped and set aside,
+                    # is never followed by pictures painted from the words.
+                    broken = newest if newest is not None and newest.status == "error" and compose.completed(newest) else None
+                    if newest is None and pictures and compose.completed(pictures[-1]):
+                        broken = pictures[-1]
+                    if broken is not None:
+                        _set(aid, status="error", stage=target, version_id=broken.id, job_id=None, stages_done=stages_done,
+                             reason=guidance.DRAWN_BROKEN)
                         return
                 # Run the stage.
                 count = CONCEPT_CANDIDATES if target == "concept" else 1

@@ -77,10 +77,35 @@ def selected(db: Session, asset_id: str, stage: str) -> Version | None:
 
 
 def select(db: Session, v: Version) -> None:
-    """Keep `v`; its siblings in the stage are unkept."""
+    """Keep `v`; its siblings in the stage are unkept. A finished step 1 picture drawn from the person's picture brings
+    the answers it was drawn with onto the asset the first time it, or an edit of it, is kept (compose.apply)."""
     for sib in db.scalars(sql_select(Version).where(Version.asset_id == v.asset_id, Version.stage == v.stage)).all():
         sib.selected = sib.id == v.id
     db.commit()
+    if v.stage == "concept" and v.status == "done":
+        from . import compose
+
+        a = db.get(Asset, v.asset_id)
+        if a is not None:
+            compose.apply(db, a, v)
+
+
+def supersede(db: Session, a: Asset, new: Version) -> str | None:
+    """A new step 1 picture takes over: it is kept; the old kept one is rejected unless it is a drawing or was made
+    without a job (a variant's copy), which stay done and unkept so Keep brings them back; every later step is set
+    aside. Returns the old kept version's id."""
+    from . import compose
+
+    old = selected(db, a.id, "concept")
+    for sib in db.scalars(sql_select(Version).where(Version.asset_id == a.id, Version.stage == "concept")).all():
+        sib.selected = sib.id == new.id
+    if old is not None and old.id != new.id and old.status == "done" and not compose.drawn(old) and old.job_id:
+        old.status = "rejected"
+    db.commit()
+    set_aside(db, a, [s for s in STAGE_ORDER if s != "concept"])
+    if old is not None and old.id != new.id:
+        bus.publish_threadsafe({"type": "version", "version": version_to_dict(old)})
+    return old.id if old is not None and old.id != new.id else None
 
 
 def set_aside(db: Session, a: Asset, stages: list[str]) -> list[Version]:

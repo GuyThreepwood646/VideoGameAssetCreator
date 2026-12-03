@@ -2,12 +2,15 @@
 // guide while the autopilot owns the asset, and the finishing moment card.
 import { Fragment, useContext, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { api, firstStaleStage, holdsYourPictures, libraryUrl, selectedVersion, stepsFor, stoppedVersions, STAGES, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Check, type Job, type StageId, type StageInfo, type StopOn, type Version } from '../api'
+import { api, firstStaleStage, holdsYourPictures, libraryUrl, selectedVersion, stepsFor, stoppedVersions, STAGES, versionsOf, type Asset, type AutopilotBody, type AutopilotState, type Check, type CompleteBody, type Job, type StageId, type StageInfo, type StopOn, type Version } from '../api'
 import { BeautyPicture } from '../components/BeautyPicture'
 import { Info } from '../components/Info'
-import { PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
+import { PictureTap, PictureViewer, Zoomable, type PictureItem } from '../components/PictureViewer'
 import { Disclosure, PlainChecks, ResumeButton, StopButton, TrafficDot, type FixRequest } from '../components/ui'
-import { autopilotLine, autopilotSecondsLeft, checkFix, checkPassed, fixTooltip, fmtDuration, humanError, isNote, plainJargon, stagePlain, STOP_ON_OPTIONS } from '../help'
+import { autopilotLine, autopilotSecondsLeft, checkFix, checkPassed, DRAWN, fixTooltip, fmtDuration, humanError, isNote, plainJargon, stagePlain, STOP_ON_OPTIONS } from '../help'
+import { drawWholeOffered, isDrawn, redrawFailure, redrawRunning, yourPicture } from '../pictureBuild'
+import { DrawWholeOffer } from '../components/PictureBuild'
+import { useRefData } from '../refdata'
 import Viewer from '../Viewer'
 import { ViewerPausedContext } from '../previewLight'
 import { versionLook } from '../recipe'
@@ -32,6 +35,25 @@ export type AutopilotActions = {
   fixAndContinue: (fix: FixRequest) => void
   continueAnyway: () => void
   dismiss: () => void
+  // A step 1 picture drawn from the person's picture (one function each, asked first when later steps are finished):
+  // draw it again from that picture with the newest answers, open Change the answers (with Only part of it pressed for
+  // "Draw the whole thing"), open Change something on the drawing, or use the person's picture as it is.
+  // complete, redraw and useAsIs say whether the drawing was asked for (false when the person said no or it was refused).
+  // complete sends a new step 1 picture from the person's picture with these answers (build null: used as it is).
+  complete: (body: CompleteBody) => Promise<boolean> | void
+  redraw: (v: Version) => Promise<boolean> | void
+  changeAnswers: (v: Version, part?: boolean) => void
+  editDrawing: (v: Version) => void
+  useAsIs: (v: Version) => Promise<boolean> | void
+}
+
+// Which card a paused or failed build shows for a step 1 picture drawn from the person's picture. The version's mark
+// decides, never its status: a first drawing that was only stopped, then set aside, gets the error card too.
+export function drawnCard(asset: Asset, ap: AutopilotState | null | undefined): 'stop' | 'error' | null {
+  const v = ap ? autopilotVersion(asset, ap) : undefined
+  if (!ap || !v || v.stage !== 'concept' || !isDrawn(v)) return null
+  if (ap.status === 'error') return 'error'
+  return ap.status === 'paused' && !ap.stopped_by_user && v.status === 'done' ? 'stop' : null
 }
 
 // The end and the stopping rule the person chose, sent again by every start of a running or paused build, so a start never
@@ -210,6 +232,40 @@ function RedrawPair({ asset, version }: { asset: Asset; version: Version }) {
   )
 }
 
+// The stop after a drawing: the person's picture beside the picture drawn from it (tap to enlarge; one column on a phone).
+export function DrawnPair({ asset, version }: { asset: Asset; version: Version }) {
+  const [open, setOpen] = useState<number | null>(null)
+  const yours = yourPicture(asset, version)
+  const items: PictureItem[] = [...(yours ? [{ src: libraryUrl(yours)!, label: DRAWN.yours }] : []), ...(version.files.image ? [{ src: libraryUrl(version.files.image)!, label: DRAWN.drawn }] : [])]
+  if (!items.length) return null
+  return (
+    <div className="redraw-pair drawn-pair" aria-label={DRAWN.pairLabel}>
+      {items.map((it, i) => (
+        <figure key={it.label} className="redraw-pair-cell">
+          <PictureTap className="redraw-pair-image" src={it.src} alt={it.label} label={it.label.toLowerCase()} onOpen={() => setOpen(i)} />
+          <figcaption className="small">{it.label}</figcaption>
+        </figure>
+      ))}
+      {open !== null && <PictureViewer items={items} start={open} checker={false} onClose={() => setOpen(null)} />}
+    </div>
+  )
+}
+
+// While a new drawing is on its way: its bar, its message and Stop.
+function RedrawProgress({ jobs, version, busy, onStop }: { jobs: Job[]; version: Version; busy: boolean; onStop: () => void }) {
+  const job = jobs.find((j) => j.version_id === version.id)
+  const progress = job?.progress ?? 0
+  return (
+    <div className="guide-progress redraw-progress">
+      <div className="progress" aria-label={`progress ${Math.round(progress * 100)} percent`}>
+        <div className="progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
+      </div>
+      <span className="muted small">{plainJargon(job?.message) || 'waiting'}</span>
+      <StopButton onClick={onStop} disabled={busy} stopping={job?.message === 'cancelling'} title="Stops the new drawing. Your picture and everything made from it stay as they are." />
+    </div>
+  )
+}
+
 // The clean-up step's face close-up while the autopilot still works on it (face_detail.show_closeup: files.face_closeup_draft and
 // metrics.face_closeup_live of the running version), with its caption, so the autopilot card shows it as the step's own card does.
 function LiveCloseup({ version }: { version: Version | undefined }) {
@@ -231,6 +287,8 @@ function LiveCloseup({ version }: { version: Version | undefined }) {
 // The card shown instead of "Your next step" while the autopilot runs, is paused or stopped.
 export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estimates, busy, actions, onOpenTool }: CardProps) {
   const confirm = useConfirm()
+  const { ref } = useRefData()
+  const cat = ref?.categories.find((c) => c.id === asset.category)
   const apStage = autopilotStage(ap)
   const info = (s: StageId) => stages?.find((x) => x.id === s) ?? null
   const elsewhere = apStage && apStage !== stage ? (
@@ -283,7 +341,9 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
   // A pause for the pose (before the 3D steps) offers the pose redraw as the fix and continue, whatever else fails.
   const poseAsk = ap.status === 'paused' && !!ap.reason?.startsWith('Before the 3D steps')
   const fixable = poseAsk && failing.some((c) => c.name === 'pose_for_3d' && checkFix(c) !== null) ? failing.filter((c) => c.name === 'pose_for_3d') : failing
-  const firstFix = fixable.map((c) => checkFix(c)).find((f) => f !== null && !f.ui && f.op !== 'upscale') ?? null
+  // A drawing from the person's picture has its own buttons; no fix of the drawing carries on by itself.
+  const drawn = drawnCard(asset, ap)
+  const firstFix = drawn ? null : (fixable.map((c) => checkFix(c)).find((f) => f !== null && !f.ui && f.op !== 'upscale') ?? null)
   const firstFixCheck = firstFix ? failing.find((c) => checkFix(c)?.label === firstFix.label) : undefined
   const onFix = (f: FixRequest) => (f.op === 'upscale' ? version && void api.upscale(version.id) : f.ui ? onOpenTool?.(f) : actions.fixAndContinue(f))
   const versionFailed = version?.status === 'error'
@@ -294,6 +354,52 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
   const keptInstead = !!version && !!keptHere && keptHere.id !== version.id && keptHere.status === 'done' && !continueKeepsPaused(asset, ap)
   const stepVersions = apStage ? versionsOf(asset, apStage) : []
   const waiting = !!version && !keptInstead && version.status === 'done' && stepVersions.some((x) => x.status === 'done' && !x.selected && stepVersions.indexOf(x) > stepVersions.indexOf(version))
+  // The drawing shown in the pair: the kept one when another drawing was kept while the build waited.
+  const pairVersion = drawn === 'stop' && version ? (keptInstead && keptHere && isDrawn(keptHere) ? keptHere : version) : undefined
+  const redrawing = drawn ? redrawRunning(asset) : undefined
+  const failedRedraw = pairVersion ? redrawFailure(asset, pairVersion) : undefined
+  const offerWhole = paused && !drawn && apStage === 'concept' && !!version && drawWholeOffered(cat, asset.style_preset, version)
+
+  // The error card of a drawing that failed, or of a first drawing that was only stopped: draw it again, change the
+  // answers or use the picture as it is. Never Start again (it would meet the same guard) or a delete of the picture.
+  if (drawn === 'error' && version) {
+    return (
+      <section className="guide guide-error" aria-live="polite">
+        <div className="guide-body">
+          <div className="guide-kicker">
+            Autopilot stopped
+            <Info term="term.autopilot" />
+            <span className="muted"> (step 1 of {STAGES.length}: {stagePlain('concept', info('concept'))}{idx ? `, version ${idx}` : ''})</span>
+          </div>
+          <div className="guide-happened">{ap.reason || DRAWN.redrawFailed}</div>
+          {version.error && (
+            <div className="guide-now">
+              {humanError(version.error)}
+              <Disclosure label="Show details" className="inline-disclosure">
+                <pre className="raw-error">{version.error}</pre>
+              </Disclosure>
+            </div>
+          )}
+          {redrawing && <RedrawProgress jobs={jobs} version={redrawing} busy={busy} onStop={actions.stop} />}
+          <div className="guide-now muted small">{DRAWN.muted} {elsewhere}</div>
+        </div>
+        <div className="guide-action guide-action-col drawn-actions">
+          <button type="button" className="primary" disabled={busy || !!redrawing} onClick={() => actions.redraw(version)}>
+            {DRAWN.again}
+          </button>
+          <button type="button" disabled={busy || !!redrawing} onClick={() => actions.changeAnswers(version)}>
+            {DRAWN.answers}
+          </button>
+          <button type="button" disabled={busy || !!redrawing} onClick={() => actions.useAsIs(version)}>
+            {DRAWN.asItIs}
+          </button>
+          <button type="button" className="link small" disabled={busy} onClick={actions.dismiss} title="Hide this card and steer by hand">
+            {DRAWN.dismiss}
+          </button>
+        </div>
+      </section>
+    )
+  }
 
   // Stopped by the person: one clear way on.
   if (paused && ap.stopped_by_user) {
@@ -364,6 +470,13 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
         </div>
         <div className="guide-happened">{ap.reason || (paused ? 'The autopilot is waiting for you.' : 'The autopilot stopped.')}</div>
         {paused && version?.status === 'done' && ap.reason?.startsWith('Step 2 redrew') && <RedrawPair asset={asset} version={version} />}
+        {pairVersion && <DrawnPair asset={asset} version={pairVersion} />}
+        {pairVersion && failedRedraw && !ap.reason?.startsWith(DRAWN.redrawFailed) && (
+          <div className="guide-now redraw-failed" role="status">
+            {DRAWN.redrawFailed} {humanError(failedRedraw.error)}
+          </div>
+        )}
+        {drawn === 'stop' && redrawing && <RedrawProgress jobs={jobs} version={redrawing} busy={busy} onStop={actions.stop} />}
         {versionFailed && version?.error && (
           <div className="guide-now">
             {humanError(version.error)}
@@ -375,10 +488,13 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
         {failing.length > 0 && (
           <div className="guide-now">
             <PlainChecks checks={checks} ctx={{ platform: asset.platform_target, category: asset.category }} onFix={onFix} busy={busy} compact />
+            {offerWhole && version && <DrawWholeOffer disabled={busy} onOpen={() => actions.changeAnswers(version, true)} />}
           </div>
         )}
         <div className="guide-now muted small">
-          {paused
+          {drawn === 'stop'
+            ? DRAWN.muted
+            : paused
             ? failing.length
               ? firstFix
                 ? `"${firstFix.label} and continue" fixes ${firstFixCheck?.message ? `"${firstFixCheck.message}"` : 'the first problem listed'} and carries on. You can also keep this result as it is.`
@@ -405,9 +521,25 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
           </button>
         )}
         {paused && !versionFailed && version?.status === 'done' && (
-          <button type="button" className={firstFix ? 'link small' : 'primary'} disabled={busy} onClick={actions.continueAnyway} title={keptInstead ? 'Runs the remaining steps from the kept version' : 'Keeps this result and runs the remaining steps'}>
-            {ap.reason?.startsWith('Step 2 redrew') ? 'Looks right, continue' : 'Continue anyway'}
+          <button type="button" className={firstFix ? 'link small' : 'primary'} disabled={busy || !!redrawing} onClick={actions.continueAnyway} title={keptInstead ? 'Runs the remaining steps from the kept version' : 'Keeps this result and runs the remaining steps'}>
+            {ap.reason?.startsWith('Step 2 redrew') || drawn === 'stop' ? DRAWN.continue : 'Continue anyway'}
           </button>
+        )}
+        {drawn === 'stop' && pairVersion && (
+          <div className="drawn-actions col">
+            <button type="button" disabled={busy || !!redrawing} onClick={() => actions.redraw(pairVersion)}>
+              {DRAWN.again}
+            </button>
+            <button type="button" disabled={busy || !!redrawing} onClick={() => actions.changeAnswers(pairVersion)}>
+              {DRAWN.answers}
+            </button>
+            <button type="button" disabled={busy || !!redrawing} onClick={() => actions.editDrawing(pairVersion)}>
+              {DRAWN.edit}
+            </button>
+            <button type="button" disabled={busy || !!redrawing} onClick={() => actions.useAsIs(pairVersion)}>
+              {DRAWN.asItIs}
+            </button>
+          </div>
         )}
         {paused && (versionFailed || !version) && (
           <button type="button" className="primary" disabled={busy} onClick={() => actions.start()}>
