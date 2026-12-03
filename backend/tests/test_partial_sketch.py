@@ -136,7 +136,7 @@ def test_stick_figure_for_a_drawing_only_where_switched_on():
 # --- P3: the further categories' keys ------------------------------------------------------------------------------------
 
 
-SHIPPED = {("prop_rigid", "part"): ["painted"]}  # the further categories' looks that ship
+SHIPPED = {("prop_rigid", "part"): ["painted"], ("environment", "part"): ["painted"]}  # the further categories' looks that ship
 
 
 def test_further_categories_ship_their_keys_with_their_canvas_and_chips():

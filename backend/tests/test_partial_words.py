@@ -334,7 +334,8 @@ def _complete_keys():
 
 
 # The looks each answer ships with; every other list is empty.
-SHIPPED = {("vehicle", "drawing"): ["painted"], ("prop_rigid", "part"): ["painted"]}
+SHIPPED = {("vehicle", "drawing"): ["painted"], ("prop_rigid", "part"): ["painted"],
+           ("environment", "part"): ["painted"]}
 
 
 def test_shipped_lists_are_the_won_looks_and_chips_say_what_is_added():
