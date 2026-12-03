@@ -46,6 +46,14 @@ def _models(hand: dict[str, Any]) -> list[dict[str, Any]]:
         out.append(_entry(m.get("name", mid), does, o.get("author", ""), m.get("licence", ""), o.get("link", ""),
                           attribution_required=o.get("attribution_required", False), in_your_assets=False,
                           note=o.get("note", ""), confirmed=o.get("confirmed", "records")))
+    # Companion files with their own terms (DINOv3, Gemma, Anima's text encoder) are listed by name here, not by a
+    # generic loop over every companion, so a plainly open companion stays off the page.
+    comps = _yaml("models.yaml").get("companions") or {}
+    for cid in hand.get("companions_with_terms") or []:
+        m = comps[cid]
+        o = over.get(cid, {})
+        out.append(_entry(m.get("name", cid), o.get("does", ""), o.get("author", ""), m.get("licence", ""), o.get("link", ""),
+                          note=o.get("note", ""), confirmed=o.get("confirmed", "records")))
     return out
 
 

@@ -334,6 +334,52 @@ def test_15_planted_fault_raw_value_compared(monkeypatch):
     assert not (.79996 >= E.MATCH_MIN)
 
 
+def test_16_only_people_are_evened_by_default():
+    from vgac import reference
+    assert {c["id"] for c in reference.categories() if c.get("even_finish")} == {"humanoid"}
+
+
+# ---------------------------------------------------------------- a person's head takes the first pass alone
+def _two_passes(monkeypatch):
+    S = setup()
+    monkeypatch.setattr(E, "solve", lambda g, flats: ([S.good if flats else S.cut], dict(passes=2 if flats else 1, match_flat=None, before={}, after={})))
+    return S
+
+
+@pytest.mark.parametrize("person,flat,has", [(True, True, True), (False, True, False), (True, False, False)])
+def test_head_pictures_only_for_a_person_with_two_passes(monkeypatch, person, flat, has):
+    S = _two_passes(monkeypatch)
+    sh = F.sheet(S.good)
+    out, rec = F.solve(S.cut, sh, sh if flat else None, person)
+    assert ("on_head" in rec) is has
+    if has:
+        assert rec["on_head"] is S.cut and out is S.good
+
+
+def test_head_share_is_the_top_of_the_height():
+    S = setup()
+    y = S.mesh["verts"][:, 1]
+    at = lambda h: np.array([[0.0, y.min() + h * np.ptp(y), 0.0]])
+    assert [float(F.head_share(S.mesh, at(h))[0]) for h in (0.0, .7, .86, 1.0)] == [0.0, 0.0, 1.0, 1.0]
+    assert 0 < float(F.head_share(S.mesh, at(.825))[0]) < 1
+
+
+def test_head_texels_take_the_head_pictures_and_the_rest_does_not(monkeypatch):
+    """The head's pictures here change nothing: its texels keep the colour as painted, those below the neck are evened."""
+    S = setup()
+    monkeypatch.setattr(F, "VIEWS", VIEWS4)
+    monkeypatch.setattr(F, "TEXELS", TEX)
+    plain = F._even_maps(S.mesh, S.lit, None, S.cut, S.good)["base"]
+    made = F._even_maps(S.mesh, S.lit, None, S.cut, S.good, S.cut)["base"]
+    a = F.head_share(S.mesh, S.X)
+    head, body = np.zeros(S.cov.shape, bool), np.zeros(S.cov.shape, bool)
+    head[S.cov], body[S.cov] = a == 1, a == 0
+    inner = lambda m: cv2.erode(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    assert inner(head).sum() > 50 and inner(body).sum() > 500
+    assert np.abs(stops(made, S.lit, inner(head))).mean() < .03
+    assert np.array_equal(made[inner(body)], plain[inner(body)])
+
+
 # ---------------------------------------------------------------- 16 when the pass is asked for
 @pytest.mark.parametrize("params,key,engine,mat,want", [
     ({"even_finish": True}, False, None, False, True),
@@ -373,6 +419,7 @@ class Sc:
     def __init__(self, tmp, marigold=None, klein=None, stop_on=None):
         self.dir = Path(tmp)
         self.version = SimpleNamespace(id="v" * 32, metrics={})
+        self.asset = SimpleNamespace(category="prop_rigid")
         self.settings = SimpleNamespace()
         self.files, self.calls, self.fractions, self.models = {}, [], [], []
         self.marigold, self.klein, self.stop_on = marigold, klein, stop_on
@@ -472,7 +519,7 @@ def fake_solve(monkeypatch):
     seen = []
     out, rec = solved()     # made with the real solve before it is replaced
 
-    def solve(cutouts, albedo, flat):
+    def solve(cutouts, albedo, flat, person=False):
         seen.append(flat)
         return out, {**rec, "passes": 1 if flat is None else 2}
 

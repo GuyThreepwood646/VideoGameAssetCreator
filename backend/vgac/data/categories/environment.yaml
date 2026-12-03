@@ -71,7 +71,7 @@ budgets:
 # A step 1 picture drawn from the person's one picture (vgac/partial.py), as in humanoid.yaml. Empty lists offer nothing.
 # Chips never name a person or a wearer: a picture of anything but a character shows none.
 complete:
-  part: []
+  part: [painted]
   change: []
   drawing: []
   size: [1024, 1024]

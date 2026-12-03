@@ -17,7 +17,7 @@ export type ViewId = (typeof TURNAROUND_VIEWS)[number]
 
 // Seconds each stage usually takes, used only until GET /api/stages (estimate_seconds) has loaded or when it is
 // unreachable. The backend's guidance.STAGE_GUIDE is the source; these are its numbers (measured, STATUS.md).
-export const STAGE_ESTIMATE_FALLBACK: Record<StageId, number> = { concept: 25, turnaround: 180, mesh: 200, prep: 20, rig: 90, export: 120 }
+export const STAGE_ESTIMATE_FALLBACK: Record<StageId, number> = { concept: 25, turnaround: 180, mesh: 200, prep: 100, rig: 90, export: 120 }
 
 // Seconds a stage usually takes: estimate_seconds from GET /api/stages, else the fallback above.
 export function stageEstimateSeconds(stage: StageId, info?: Pick<StageInfo, 'estimate_seconds'> | null): number {

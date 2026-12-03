@@ -33,11 +33,13 @@ summary:
 
 # Models: who made each and what it does. Licence and file come from models.yaml. in_assets is false for all of them:
 # the model files are not shipped, only what they make.
+# Companion files (models.yaml `companions:`) that carry their own terms: listed on the Credits page with the models.
+companions_with_terms: [trellis2_dino, pixal3d_dino, gemma3_12b, anima_te]
 models:
   zturbo: {author: "Tongyi-MAI (Alibaba)", link: "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo", does: "Paints the first concept picture quickly.", confirmed: lookup}
   pose_control: {author: "Alibaba PAI", link: "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1", does: "Makes the first picture of a character follow a fixed standing pose, and of a snake or eel a flat S.", confirmed: lookup}
   zbase: {author: "Tongyi-MAI (Alibaba)", link: "https://huggingface.co/Tongyi-MAI/Z-Image", does: "Paints the concept picture at higher quality, more slowly.", confirmed: records}
-  klein: {author: "Black Forest Labs", link: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B", does: "Paints quick draft concept pictures.", confirmed: lookup}
+  klein: {author: "Black Forest Labs", link: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B", does: "Paints quick draft concept pictures and evens out the light in the colours.", confirmed: lookup}
   anima: {author: "circlestone-labs", link: "https://huggingface.co/circlestone-labs/Anima", does: "Paints anime line-art concept pictures.", attribution_required: false, note: "The model is non-commercial; what it makes may be used commercially. Do not sell or host the model itself.", confirmed: lookup}
   chroma: {author: "lodestones", link: "https://huggingface.co/lodestones/Chroma1-HD", does: "Paints loose, painterly concept pictures.", confirmed: lookup}
   qwen_edit: {author: "Qwen team (Alibaba)", link: "https://huggingface.co/Qwen/Qwen-Image-Edit-2511", does: "Edits a picture and draws the side, back and other views of your concept (the turnaround).", confirmed: records}
@@ -60,6 +62,10 @@ models:
   ual2: {skip: true}
   mesh2motion: {skip: true}
   hair_library: {skip: true}
+  trellis2_dino: {author: "Meta (DINOv3)", link: "https://github.com/facebookresearch/dinov3", does: "Reads the picture for the TRELLIS.2 3D builder.", note: "DINOv3 License (Meta). The Comfy-Org copy says MIT for its own files; Meta's terms still apply. Read 2026-11-24.", confirmed: records}
+  pixal3d_dino: {author: "Meta (DINOv3); NAF weights from Tencent ARC", link: "https://github.com/TencentARC/Pixal3D", does: "Reads the four pictures for the Pixal3D 3D builder.", note: "DINOv3 License (Meta); NAF code Apache-2.0.", confirmed: records}
+  gemma3_12b: {author: "Google", link: "https://huggingface.co/Comfy-Org/ltx-2", does: "Optional: lets the app judge its own pictures.", note: "Gemma Terms of Use. You accept them yourself; the app never accepts for you.", confirmed: records}
+  anima_te: {author: "Qwen team (Alibaba)", link: "https://huggingface.co/circlestone-labs/Anima", does: "Reads your words for the Anima concept painter.", note: "Non-commercial model; what it makes may be used commercially. Do not sell or host the model file itself.", confirmed: lookup}
 
 addons:
   qwen_lightning: {author: "lightx2v", link: "https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning"}

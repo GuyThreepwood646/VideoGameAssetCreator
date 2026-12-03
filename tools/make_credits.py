@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.metadata as md
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -52,9 +53,28 @@ def _licence(d: md.Distribution) -> str:
     return lic.replace("|", "/")
 
 
+# Test-only roots in backend/requirements.txt. Anything they pull in that the shipped roots do not need is test-only.
+TEST_ONLY_ROOTS = {"pytest", "pytest-xdist"}
+
+# Licences the lock file does not state, taken from the package's own source. Each entry names the source link.
+JS_LICENCE_OVERRIDES = {
+    "three-mesh-bvh": ("MIT", "https://github.com/gkjohnson/three-mesh-bvh"),
+}
+
+
+def _requirement_roots(path: Path) -> list[str]:
+    roots = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            roots.append(re.split(r"[<>=!~\[ ]", line, maxsplit=1)[0])
+    return roots
+
+
 def python_packages() -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-    """(shipped, test_only) from the installed metadata in backend/.venv: the dependency closure of requirements.txt
-    without pytest is shipped; what only pytest pulls in is test-only."""
+    """(shipped, test_only). The roots are backend/requirements.txt, the file the installer uses for the backend venv;
+    the versions and licences come from the installed metadata in backend/.venv. Test-only roots are left out of the
+    shipped set, and what only they pull in is test-only."""
     dists = {_canon(d.metadata["Name"]): d for d in md.distributions()}
 
     def closure(roots: list[str]) -> set[str]:
@@ -71,15 +91,13 @@ def python_packages() -> tuple[list[tuple[str, str, str]], list[tuple[str, str, 
                 todo.append(_canon(re.split(r"[ ;<>=!~\[(]", r.strip(), maxsplit=1)[0]))
         return seen
 
-    roots = []
-    for line in (ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8").splitlines():
-        line = line.split("#")[0].strip()
-        if line:
-            roots.append(re.split(r"[<>=!~\[ ]", line, maxsplit=1)[0])
-    shipped = closure([r for r in roots if _canon(r) != "pytest"])
+    roots = _requirement_roots(ROOT / "backend" / "requirements.txt")
+    shipped_roots = [r for r in roots if _canon(r) not in {_canon(t) for t in TEST_ONLY_ROOTS}]
+    shipped = closure(shipped_roots)
     # uvicorn[standard] pulls these in through an extra
     shipped |= closure(["httptools", "watchfiles", "uvloop", "python-dotenv", "colorama", "pyyaml", "websockets"])
-    test = closure(["pytest"]) - shipped
+    test = closure(list(TEST_ONLY_ROOTS)) - shipped
+    assert not ({"pytest", "pytest-xdist"} & shipped), "a test-only package reached the shipped set"
 
     def row(n: str) -> tuple[str, str, str]:
         return (dists[n].metadata["Name"], dists[n].version, _licence(dists[n]))
@@ -97,13 +115,64 @@ def js_packages(folder: str) -> tuple[list[tuple[str, str, str]], list[tuple[str
         name = key.split("node_modules/")[-1]
         lic = v.get("license") or "not stated in the lock file"
         lic = lic if isinstance(lic, str) else json.dumps(lic)
+        if name in JS_LICENCE_OVERRIDES and not v.get("license"):
+            override, source = JS_LICENCE_OVERRIDES[name]
+            lic = f"{override} (source: {source}; the lock file states no licence)"
         row = (name, v.get("version", ""), lic.replace("|", "/"))
         (build if v.get("dev") or v.get("devOptional") or name.startswith("@types/") else shipped).append(row)
     return sorted(shipped), sorted(build)
 
 
+def finder_packages() -> list[tuple[str, str, str]]:
+    """The item finder's pinned packages (setup/finder-requirements.txt, installed by Setup-ItemFinder.ps1). The version
+    is the pinned one; the licence comes from the finder environment (local/finder/venv in the project, or the folder
+    named by VGAC_FINDER_VENV, which a git worktree needs because local/ is not in the worktree)."""
+    venv = Path(os.environ.get("VGAC_FINDER_VENV") or ROOT / "local" / "finder" / "venv")
+    site = venv / "Lib" / "site-packages"
+    dists = {_canon(d.metadata["Name"]): d for d in md.distributions(path=[str(site)])} if site.is_dir() else {}
+    rows = []
+    for line in (ROOT / "setup" / "finder-requirements.txt").read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if not line:
+            continue
+        name, _, ver = line.partition("==")
+        d = dists.get(_canon(name))
+        rows.append((name, ver, _licence(d) if d else "not checked (finder environment not on this machine)"))
+    return sorted(rows, key=lambda r: r[0].lower())
+
+
 def _table(rows: list[tuple[str, str, str]]) -> list[str]:
     return ["| Package | Version | Licence |", "|---|---|---|"] + [f"| {n} | {v} | {lic} |" for n, v, lic in rows] + [""]
+
+
+# Downloaded model files whose licence is not plainly MIT, Apache-2.0 or BSD. Source links are the ones in
+# backend/vgac/data/models.yaml (and setup/downloads.json for the licence page). "On your acceptance" means the
+# download refuses until the person types the phrase in setup/downloads.json `gates`.
+MODEL_TERMS = [
+    ("DINOv3 ViT-L image encoder (TRELLIS.2)", "Meta", "DINOv3 License (Meta)",
+     "https://huggingface.co/Comfy-Org/TRELLIS.2", "On your acceptance (DINOv3 gate); licence text https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md"),
+    ("DINOv3 ViT-L image encoder with NAF weights (Pixal3D)", "Meta", "DINOv3 License (Meta); NAF code Apache-2.0",
+     "https://github.com/TencentARC/Pixal3D", "On your acceptance (DINOv3 gate); licence text https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md"),
+    ("Gemma 3 12B text encoder (picture judge)", "Google", "Gemma Terms of Use and Prohibited Use Policy",
+     "https://huggingface.co/Comfy-Org/ltx-2", "On your acceptance (Gemma gate); terms https://ai.google.dev/gemma/terms"),
+    ("Anima Turbo v1.1", "circlestone-labs", "Non-commercial model; what it makes may be used commercially",
+     "https://huggingface.co/circlestone-labs/Anima", "On your acceptance (Anima gate)"),
+    ("Qwen 3 0.6B text encoder (Anima)", "Qwen team (Alibaba)", "Non-commercial model; what it makes may be used commercially",
+     "https://huggingface.co/circlestone-labs/Anima", "On your acceptance (Anima gate)"),
+    ("Hunyuan3D-2mv (optional 3D model)", "Tencent", "Tencent Hunyuan Community Licence",
+     "https://huggingface.co/tencent/Hunyuan3D-2mv", "On your acceptance (Hunyuan gate); licence https://huggingface.co/tencent/Hunyuan3D-2mv/blob/main/LICENSE"),
+    ("4xRealWebPhoto v4 (DAT2) upscaler", "Philip Hofmann (Phhofm)", "CC-BY-4.0 (attribution required)",
+     "https://huggingface.co/Phips/4xRealWebPhoto_v4_dat2", "Downloaded by the app; credit the author"),
+]
+
+
+def _model_terms() -> list[str]:
+    out = ["## Downloaded AI models with their own terms", "",
+           "These model files are not part of the app. The app downloads them for you, and the terms below are the owner's. "
+           "Where a row says on your acceptance, the download waits until you accept the terms yourself.", "",
+           "| Model | Owner | Licence | Source | How it arrives |", "|---|---|---|---|---|"]
+    out += [f"| {m} | {o} | {lic} | {src} | {how} |" for m, o, lic, src, how in MODEL_TERMS]
+    return out + [""]
 
 
 def render_notices() -> str:
@@ -118,11 +187,15 @@ def render_notices() -> str:
     out += ["## JavaScript packages in the frontend build", ""] + _table(fe)
     out += ["## Desktop launcher", "",
             "The launcher packs Electron, which ships Chromium and Node.js; Electron's own licence files (LICENSE and LICENSES.chromium.html) "
-            "travel inside every build it makes. Electron is MIT. Nothing else in desktop/ is shipped.", "",
-            "## Used to build or test, not shipped", "", "Python (tests only)", ""] + _table(py_test)
+            "travel inside every build it makes. Electron is MIT. Nothing else in desktop/ is shipped.", ""]
+    out += ["## Item finder environment (optional)", "",
+            "The suggested worn-item finder runs in its own Python environment, set up by setup\\Setup-ItemFinder.ps1 from "
+            "setup/finder-requirements.txt (pinned versions). It is installed only when you set up the finder.", ""] + _table(finder_packages())
+    out += ["## Used to build or test, not shipped", "", "Python (tests only)", ""] + _table(py_test)
     out += ["Frontend build tools and type definitions", ""] + _table(fe_build)
-    out += [f"Desktop build tools (electron-builder and what it pulls in): {len(dk_build)} packages, listed in desktop/package-lock.json.", "",
-            "Generated by tools/make_credits.py. Do not edit by hand.", ""]
+    out += [f"Desktop build tools (electron-builder and what it pulls in): {len(dk_build)} packages, listed in desktop/package-lock.json.", ""]
+    out += _model_terms()
+    out += ["Generated by tools/make_credits.py. Do not edit by hand.", ""]
     return "\n".join(out)
 
 

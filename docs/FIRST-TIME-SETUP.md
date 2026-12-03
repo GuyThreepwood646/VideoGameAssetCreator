@@ -64,7 +64,7 @@ Open **System** in the top bar. Work in this order.
 | 1 | Blender 5.0 or newer (tested with 5.2.3) | **Find or get Blender** or **Look at my Blender** | Uses a copy you have; if there is none, downloads 5.2.3 portable into the project | about 400 MB |
 | 2 | ComfyUI (the engine that runs the AI models) | **Find or use my ComfyUI**, under **Your own ComfyUI** below **Models** | Installs the app's own copy (alone, or sharing your models) with the two node packs it needs (add-ons to ComfyUI), or links yours (0.36.0 or newer) and adds the node packs after you agree | own copy: about 2.7 GB to download, about 8.4 GB free needed, 10 to 20 minutes |
 | 3 | Restart | **Restart now**, under the **Restart the app's engine** heading | With your own ComfyUI, first press **Look at my graphics cards**, then **Use this plan** | |
-| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 71 GB; about 100 GB free needed |
+| 4 | Models | **Get or check the models**, then **Download this set** | The **Starter set** is the one you need | about 77 GB; about 107 GB free needed |
 | 5 | Check it works | **Make one test character** | Setup is proven when it reaches the end | |
 
 Other model sets are optional. Anima and the Gemma picture judge ask you to type a sentence before they download; the
@@ -101,21 +101,21 @@ Without them, human characters are handed off without the shared walk, run and i
 
 ## Model files
 
-These are the files the app looks for, by exact name. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) are part of the Starter set; **Add the four-view builder** under **Extra downloads** gets only them.
+These are the files the app looks for, by exact name. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) are part of the Starter set; **Add the four-view builder** under **Extra downloads** gets only them. The Starter set also holds the files that even out the light in a person's colours (FLUX.2 Klein, its image decoder and the three Marigold files); if you got the set before they were added, **Download this set** fetches what is missing (up to 6.4 GB).
 
 | File | Used for | Engine | Licence | Required |
 |------|----------|--------|---------|----------|
 | `z-image-turbo-fp8-aio.safetensors` | Z-Image Turbo, the default picture model | B | Apache-2.0 | Yes |
 | `z_image_int8_convrot.safetensors` | Z-Image Base | B | Apache-2.0 | Optional |
-| `flux-2-klein-4b-fp8.safetensors` | FLUX.2 Klein 4B; also evens out the light a second time | B | Apache-2.0 | Optional |
+| `flux-2-klein-4b-fp8.safetensors` | FLUX.2 Klein 4B; also evens out the light a second time; in the Starter set | B | Apache-2.0 | Optional |
 | `anima-turbo-v1.1.safetensors` | Anima Turbo | B | Non-commercial model; its outputs are usable commercially | Optional |
 | `Chroma1-HD-fp8mixed.safetensors` | Chroma1-HD | B | Apache-2.0 | Optional |
 | `qwen_image_edit_2511_fp8mixed.safetensors` | Side views and picture edits | B | Apache-2.0 | Yes |
 | `qwen-image-edit-2511-multiple-angles-lora.safetensors` | Side views | B | Apache-2.0 | Yes |
 | `Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors` | Fast side views | B | Apache-2.0 | Yes |
-| `marigold_v2_albedo.safetensors` (in `loras\Qwen`) | Evens out the light in the model's colours (Even out the light, step 4); in More looks | B | Apache-2.0 | Optional |
-| `marigold_v2_albedo_vae.safetensors` (in `vae\Qwen`) | With the file above; not the Qwen image VAE | B | Apache-2.0 | Optional |
-| `marigold_v2_albedo_conditioning.safetensors` (in `embeddings`) | With the file above | B | Apache-2.0 | Optional |
+| `marigold_v2_albedo.safetensors` (in `loras\Qwen`) | Evens out the light in the model's colours (Even out the light, step 4); in the Starter set | B | Apache-2.0 | For even light, on for people |
+| `marigold_v2_albedo_vae.safetensors` (in `vae\Qwen`) | With the file above; not the Qwen image VAE | B | Apache-2.0 | With the file above |
+| `marigold_v2_albedo_conditioning.safetensors` (in `embeddings`) | With the file above | B | Apache-2.0 | With the file above |
 | `zit_ps1_redmond.safetensors` (in `loras\VGAC`) | The Retro 64 look's pictures (late-90s add-on); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Retro 64 |
 | `zit_stylized_illustration.safetensors` (in `loras\VGAC`) | The Clean cartoon look's pictures (cel-shading add-on, from civitai.com); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Clean cartoon |
 | `birefnet.safetensors` | Cutting the picture out | B | MIT | Yes |

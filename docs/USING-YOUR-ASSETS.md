@@ -40,7 +40,7 @@ Each exported asset has a `provenance.json` that lists the models its steps used
 | Z-Image Turbo pose control | Holds a character's pose | [Apache-2.0](https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union-2.1) | Yes | |
 | Qwen-Image-Edit 2511 | Side views and picture changes | [Apache-2.0](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) | Yes | |
 | Qwen Lightning add-on | Side views | [Apache-2.0](https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning) | Yes | |
-| Marigold V2 albedo, three files | Evens out the light in the model's colours (optional) | [Apache-2.0](https://huggingface.co/Comfy-Org/marigold-v2-0) | Yes | Trained on Hypersim (CC BY-SA 3.0); neither model page attaches a condition to the weights or to what they make |
+| Marigold V2 albedo, three files | Evens out the light in the model's colours (on by itself for people) | [Apache-2.0](https://huggingface.co/Comfy-Org/marigold-v2-0) | Yes | Trained on Hypersim (CC BY-SA 3.0); neither model page attaches a condition to the weights or to what they make |
 | Multiple-angles add-on | Side views | [Apache-2.0](https://huggingface.co/fal/Qwen-Image-Edit-2511-Multiple-Angles-LoRA) | Yes | |
 | Turnaround sheet add-on | Side views (choice) | [Apache-2.0](https://huggingface.co/tarn59/character_turnaround_sheet_qwen_edit_2511) | Yes | |
 | Camera-angle add-on | Prop views (choice) | [Apache-2.0](https://huggingface.co/berkerdooo/qwen-image-edit-2511-camera-angle-lora) | Yes | Its page says it was trained on CC BY 4.0 and CC0 3D objects |

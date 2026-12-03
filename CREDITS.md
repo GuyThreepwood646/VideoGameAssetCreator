@@ -32,7 +32,7 @@ These run on your computer. Their files are not part of your game; what they mak
 |---|---|---|---|---|---|
 | [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Paints the first concept picture quickly. | Tongyi-MAI (Alibaba) | Apache-2.0 | no | no |
 | [Z-Image base](https://huggingface.co/Tongyi-MAI/Z-Image) | Paints the concept picture at higher quality, more slowly. | Tongyi-MAI (Alibaba) | Apache-2.0 | no | no |
-| [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Paints quick draft concept pictures. | Black Forest Labs | Apache-2.0 | no | no |
+| [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Paints quick draft concept pictures and evens out the light in the colours. | Black Forest Labs | Apache-2.0 | no | no |
 | [Anima turbo](https://huggingface.co/circlestone-labs/Anima) | Paints anime line-art concept pictures. | circlestone-labs | Non-commercial model, outputs usable commercially (The model is non-commercial; what it makes may be used commercially. Do not sell or host the model itself.) | no | no |
 | [Chroma1-HD](https://huggingface.co/lodestones/Chroma1-HD) | Paints loose, painterly concept pictures. | lodestones | Apache-2.0 | no | no |
 | [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) | Edits a picture and draws the side, back and other views of your concept (the turnaround). | Qwen team (Alibaba) | Apache-2.0 | no | no |
@@ -50,6 +50,10 @@ These run on your computer. Their files are not part of your game; what they mak
 | [Pixal3D multi-view](https://github.com/TencentARC/Pixal3D) | Optional 3D model that builds the shape and colours from the front, left, back and right pictures together. | Tencent ARC | MIT (Offered only when its files are installed. It loads a DINOv3 image encoder file under Meta's own DINOv3 licence, and MoGe-2 (MIT) to estimate the camera angle.) | no | no |
 | [Hunyuan3D-2mv](https://huggingface.co/tencent/Hunyuan3D-2mv) | Optional second 3D model that builds the shape from several views. | Tencent | Tencent Hunyuan Community Licence (Tencent community licence, read in full on 2026-11-06: a licence request to Tencent is needed above 1 million monthly users of your products. What it makes may not be used or distributed in the European Union, the United Kingdom or South Korea, or used to improve other AI models (read 2026-11-28; see docs/USING-YOUR-ASSETS.md).) | no | no |
 | [SkinToken](https://github.com/VAST-AI-Research/SkinTokens) | Rigs the 3D model: builds its skeleton and works out how the surface follows each bone. | VAST-AI-Research | MIT | no | no |
+| [DINOv3 ViT-L image encoder (TRELLIS.2)](https://github.com/facebookresearch/dinov3) | Reads the picture for the TRELLIS.2 3D builder. | Meta (DINOv3) | DINOv3 License (Meta) (DINOv3 License (Meta). The Comfy-Org copy says MIT for its own files; Meta's terms still apply. Read 2026-11-24.) | no | no |
+| [DINOv3 ViT-L image encoder with NAF weights (Pixal3D)](https://github.com/TencentARC/Pixal3D) | Reads the four pictures for the Pixal3D 3D builder. | Meta (DINOv3); NAF weights from Tencent ARC | DINOv3 License (Meta); NAF code Apache-2.0 (DINOv3 License (Meta); NAF code Apache-2.0.) | no | no |
+| [Gemma 3 12B text encoder (picture judge)](https://huggingface.co/Comfy-Org/ltx-2) | Optional: lets the app judge its own pictures. | Google | Gemma Terms of Use (Gemma Terms of Use. You accept them yourself; the app never accepts for you.) | no | no |
+| [Qwen 3 0.6B base text encoder](https://huggingface.co/circlestone-labs/Anima) | Reads your words for the Anima concept painter. | Qwen team (Alibaba) | Non-commercial model, outputs usable commercially (Non-commercial model; what it makes may be used commercially. Do not sell or host the model file itself.) | no | no |
 
 ## Add-ons (LoRAs: small files that steer a model toward a look)
 

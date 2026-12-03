@@ -43,6 +43,18 @@ def test_every_model_and_addon_appears():
         assert a["label"] in names, a["id"]
 
 
+def test_companions_with_their_own_terms_are_listed_with_their_licence():
+    ans = credits.credits()
+    models_group = next(g for g in ans["groups"] if g["id"] == "models")
+    by_name = {e["name"]: e for e in models_group["entries"]}
+    comps = yaml.safe_load((DATA_DIR / "models.yaml").read_text(encoding="utf-8"))["companions"]
+    listed = yaml.safe_load((DATA_DIR / "credits.yaml").read_text(encoding="utf-8"))["companions_with_terms"]
+    assert set(listed) == {"trellis2_dino", "pixal3d_dino", "gemma3_12b", "anima_te"}
+    for cid in listed:
+        assert comps[cid]["name"] in by_name, cid
+        assert by_name[comps[cid]["name"]]["licence"] == comps[cid]["licence"], cid
+
+
 def test_every_hairstyle_appears():
     names = {e["name"] for e in _all_entries(credits.credits())}
     styles = json.loads((DATA_DIR / "hairlib" / "catalogue.json").read_text(encoding="utf-8"))["styles"]

@@ -36,6 +36,7 @@ export const categories: Category[] = [
     label: 'Humanoid',
     rig_engine: 'make_it_animatable',
     symmetric: true,
+    even_finish: true,
     pose_block: 'full body, A-pose, arms slightly away from the body, neutral expression, facing camera',
     size_m: 1.8,
     size_axis: 'height',

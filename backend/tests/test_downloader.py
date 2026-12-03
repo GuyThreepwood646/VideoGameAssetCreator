@@ -125,7 +125,8 @@ ALLOWED_HF = {  # owner/repo: each one is the author's, the publisher's, or Comf
 }
 ALLOWED_GH = {"xinntao/Real-ESRGAN", "Rizzlord/ComfyUI-SkinToken", "Comfy-Org/ComfyUI",
               "Kim2091/Kim2091-Models",  # Kim2091: the publisher of 4x-PBRify UpscalerV4 (CC0), its own release page
-              "Mesh2Motion/mesh2motion-app"}  # Mesh2Motion: the author of the CC0 animal clips, fetched from a pinned commit
+              "Mesh2Motion/mesh2motion-app",  # Mesh2Motion: the author of the CC0 animal clips, fetched from a pinned commit
+              "facebookresearch/dinov3"}  # Meta's own repository: the DINOv3 licence text the acceptance step links to
 
 
 def test_every_address_in_the_shipped_list_is_on_an_allowed_host():
