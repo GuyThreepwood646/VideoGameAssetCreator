@@ -925,11 +925,12 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           whatField={
             category !== 'humanoid' ? (
               <>
-                <Field label={`${PICTURE_BUILD.whatLabel} (required)`} term="term.what_is_it_note" hint={PICTURE_BUILD.whatHint}>
-                  <SubmitTextarea ctrlEnter rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={PICTURE_BUILD.whatPlaceholder} aria-label={PICTURE_BUILD.whatLabel} />
+                <Field label={`${PICTURE_BUILD.whatLabel} (required)`} term="term.what_is_it_note" hint={PICTURE_BUILD.whatHint(category)}>
+                  <SubmitTextarea ctrlEnter rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={PICTURE_BUILD.whatPlaceholder(category)} aria-label={PICTURE_BUILD.whatLabel} />
                 </Field>
                 {nounLineShown(prompt, nounEdited) && (
                   <NounLine
+                    category={category}
                     description={prompt}
                     value={buildForm.what}
                     edited={nounEdited}
@@ -1069,7 +1070,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
           <strong>{projectLook && style === projectStyleId ? projectLook.label : lookLabelForStyle(presets, style, 'Custom look')}</strong> look, {platformPlain(platform).split(':')[0]}
           {suggestion ? `, ${fmtDuration(totalEstimate(suggestion.estimates, ref))} to a finished asset` : ''}.
         </span>
-        <button type="button" className="link small" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((v) => !v)}>
+        <button type="button" className="link small tap" aria-expanded={settingsOpen} onClick={() => setSettingsOpen((v) => !v)}>
           {settingsOpen ? 'Hide' : 'Change'}
         </button>
       </div>
@@ -1223,7 +1224,7 @@ function ExtraChip({ summary, children }: { summary: string; children: React.Rea
     <div className="extra-chip">
       <div className="small">
         <span className="chip chip-accent">{summary}</span>{' '}
-        <button type="button" className="link small" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <button type="button" className="link small tap" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           {open ? 'Hide' : 'Change'}
         </button>
       </div>

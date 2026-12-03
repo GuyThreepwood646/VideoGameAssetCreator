@@ -378,7 +378,7 @@ def test_unsure_marks_do_not_stop_autopilot_by_default():
 def test_with_the_stop_on_autopilot_stops_and_asks(monkeypatch):
     v = _unsure_version({"body_marks_stop": True})
     reason = autopilot.attention_reason(v, "block")
-    assert reason and "Mark the body" in reason and "Resume" in reason
+    assert reason and "Mark the body" in reason and "Continue anyway" in reason
     monkeypatch.setattr(BM, "STOP_WHEN_UNSURE", True)
     assert BM.stop_on({}) is True and BM.stop_on({"body_marks_stop": False}) is False
     assert autopilot.attention_reason(_unsure_version(), "block")

@@ -31,7 +31,8 @@ import { fmtDuration, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
 import { autopilotKeep, drawnCard, isAutopilotActive, isFinished, type AutopilotActions } from './AutopilotPanel'
-import { attentionItems } from './finish'
+import { appliedLine } from './applied'
+import { attentionItems, readiness } from './finish'
 import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
 import { HairRailLine, HairSettingPanel, useHairPanel } from './HairSetting'
@@ -124,6 +125,8 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const tryLabel = tryAgainLabel(stage, { count, picture })
   const [busy, setBusy] = useState(false)
   const [changeOpen, setChangeOpen] = useState(false)
+  // The version the last Apply made, from the version it was applied on.
+  const [appliedTo, setAppliedTo] = useState<{ from: string; id: string } | null>(null)
   // Settings chosen for the first build of this step (shown while it has no versions); the build buttons send them.
   const [firstParams, setFirstParams] = useState<{ params: Record<string, unknown>; names: string[] } | null>(null)
   // "Start this step over": the settings form is open over a step that already has versions.
@@ -133,7 +136,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
   const [hairOpen, setHairOpen] = useState(false)
   // The saved defaults for this look and platform, for this step (WP-14). null until they are read.
   const [savedApplied, setSavedApplied] = useState<Record<string, unknown> | null>(null)
-  const { ref } = useRefData()
+  const { ref } = useRefData(asset.category)
   const stageInfo = ref?.stages.find((s) => s.id === stage) ?? null
   const schema = stageInfo?.adjust_schema ?? []
   const usual = usualSeconds(stage, stageInfo, suggestion)
@@ -785,18 +788,33 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
                 suggestion={suggestion}
                 disabled={busy}
                 focus={toolFocus}
+                applied={(() => {
+                  const made = appliedTo?.from === active.id ? versions.find((v) => v.id === appliedTo.id) : undefined
+                  if (!made) return null
+                  return {
+                    line: appliedLine(versions.indexOf(made) + 1, made.status),
+                    onShow: () => {
+                      setActiveId(made.id)
+                      document.querySelector('.stage-main .section')?.scrollIntoView({ block: 'start' })
+                    },
+                  }
+                })()}
                 text={changeText}
                 onText={setChangeText}
                 onRefine={async (instruction, views, reference, params, editAddons, mask): Promise<boolean | void> => {
                   // Step 2: the chosen view, or every view for "all views"; the same path as the tick boxes.
                   if (stage === 'turnaround') return refineViews(active, views ?? [], instruction, { reference, params, editAddons, mask })
                   setChangeText('')
-                  await act(() => api.refine(active.id, { instruction, ...(params ? { params } : {}), ...(reference ? { reference_image: reference } : {}), ...(editAddons ? { edit_addons: editAddons } : {}), ...(mask ? { mask_png: mask } : {}) }))
+                  await act(async () => {
+                    const out = await api.refine(active.id, { instruction, ...(params ? { params } : {}), ...(reference ? { reference_image: reference } : {}), ...(editAddons ? { edit_addons: editAddons } : {}), ...(mask ? { mask_png: mask } : {}) })
+                    if (params) setAppliedTo({ from: active.id, id: out.version.id })
+                  })
                 }}
                 onAdjust={async (params) => {
                   let taken = false
                   await act(async () => {
-                    await api.adjust(active.id, params)
+                    const out = await api.adjust(active.id, params)
+                    setAppliedTo({ from: active.id, id: out.version.id })
                     taken = true
                   })
                   return taken
@@ -957,6 +975,7 @@ function StageViewer({ describeWords, stage, version, asset, viewTool, onFix, ca
         <TurnaroundView
           key={version.id}
           version={version}
+          category={category}
           busy={busy}
           onRedraw={onRedrawViews}
           words={words}
@@ -983,7 +1002,7 @@ function StageViewer({ describeWords, stage, version, asset, viewTool, onFix, ca
         </>
       )
     case 'export':
-      return <ExportView version={version} hideReady={hideReady} assetName={assetName} onChanged={onChanged} />
+      return <ExportView version={version} hideReady={hideReady} assetName={assetName} onChanged={onChanged} title={readiness(attentionItems(asset)).title} />
   }
 }
 
@@ -1241,6 +1260,7 @@ function ChangePanel({
   onText: setText,
   onRefine,
   onAdjust,
+  applied,
   onAgain,
   wait,
   onOpenItem,
@@ -1261,6 +1281,8 @@ function ChangePanel({
   // views it applies to: the one chosen, or every view for "all views".
   onRefine: (instruction: string, views?: string[], reference?: string, params?: Record<string, unknown>, editAddons?: Record<string, EditChoice>, mask?: string) => Promise<boolean | void> | void
   onAdjust: (params: Record<string, unknown>) => Promise<boolean>
+  // The version the last Apply made, for the line beside Apply (FineTune).
+  applied: { line: string; onShow: () => void } | null
   // Steps 4 and 5: a confirmed new skeleton, and a confirmed way to a tool.
   onAgain: () => Promise<boolean>
   // How long this step usually takes, in words.
@@ -1344,8 +1366,8 @@ function ChangePanel({
   const chosenViews = stage === 'turnaround' ? (view ? [view] : availableViews) : undefined
   // Apply and re-run: with text waiting in Describe the change, both go in one new version.
   const adjustOrBoth = (params: Record<string, unknown>) => {
-    if (!ok || !reads) return void onAdjust(params)
-    void Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
+    if (!ok || !reads) return onAdjust(params)
+    return Promise.resolve(onRefine(text.trim(), chosenViews, takesReference && reference ? reference : undefined, params, editsToSend, markable && mask ? mask : undefined)).then((sent) => {
       if (sent === false) return
       setReference(null)
       setMarking(false)
@@ -1474,7 +1496,7 @@ function ChangePanel({
       {/* A drawing from the person's picture is never fine-tuned (the backend refuses it): Draw it again, Change the
           answers and Edit this drawing are its ways, under What it was drawn from. */}
       {!isDrawn(target) && (
-        <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
+        <FineTune stage={stage} schema={schema} target={target} asset={asset} refData={refData} suggestion={suggestion} disabled={disabled} onSubmit={adjustOrBoth} applied={applied} focus={focus} describedChange={reads ? text : ''} resetNonce={resetNonce} onPending={(params, names) => setPending(params ? { params, names } : null)} />
       )}
     </div>
   )

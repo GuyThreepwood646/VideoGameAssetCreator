@@ -63,17 +63,31 @@ def lent_seconds(result_json: str | None) -> float:
         return 0.0
 
 
+def used_a_card(instance: str, result_json: str | None) -> bool:
+    """Whether the job drew on a graphics card. A job queued on a card did; a job on the computer itself (the
+    clean-up) only when its record lists a card it drew on or borrowed."""
+    if instance != "host":
+        return True
+    try:
+        cards = json.loads(result_json or "{}").get("cards") or []
+        return any(c.get("role") in ("drew", "lent") for c in cards)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _durations(db: Session, kind: str, category: str | None, lent: bool | None = None) -> list[float]:
     """Seconds of the last finished runs of `kind`. lent True: only runs that had a second card, False: only runs
-    that did not (older runs, which recorded nothing, count here), None: all."""
-    q = select(Job.started_at, Job.finished_at, Job.result_json).where(
+    that drew on one card alone (a run that needed no card says nothing about what one card takes), None: all."""
+    q = select(Job.started_at, Job.finished_at, Job.result_json, Job.instance).where(
         Job.kind == kind, Job.status == "done", Job.started_at.is_not(None), Job.finished_at.is_not(None))
     if category:
         q = q.join(Asset, Asset.id == Job.asset_id).where(Asset.category == category)
     rows = db.execute(q.order_by(Job.finished_at.desc()).limit(HISTORY_RUNS * 4)).all()
     out = []
-    for s, f, r in rows:
+    for s, f, r, instance in rows:
         if lent is not None and (lent_seconds(r) >= LENT_MIN_SECONDS) != lent:
+            continue
+        if lent is False and not used_a_card(instance, r):
             continue
         out.append((f - s).total_seconds())
     return [d for d in out if d >= MIN_SECONDS][:HISTORY_RUNS]
@@ -82,10 +96,11 @@ def _durations(db: Session, kind: str, category: str | None, lent: bool | None =
 def stage_seconds(db: Session, stage: str, category: str | None = None, material: bool = False,
                   op: str = "run", lent: bool | None = None) -> tuple[int, int] | None:
     """(seconds, number of runs it rests on) or None when there is too little history. lent: see _durations; when
-    there are too few runs of that kind the figure over all runs stands."""
+    there are too few runs of that kind the figure over all runs stands. The category's own runs of either kind come
+    before other categories' runs."""
     kind = f"material.{stage}.{op}" if material else f"{stage}.{op}"
-    for want in ((lent, None) if lent is not None else (None,)):
-        for cat in ((category, None) if category else (None,)):
+    for cat in ((category, None) if category else (None,)):
+        for want in ((lent, None) if lent is not None else (None,)):
             runs = _durations(db, kind, cat, want)
             if len(runs) >= MIN_RUNS:
                 return round(pick(runs)), len(runs)
@@ -105,11 +120,13 @@ def second_card_free(queue: Any = None) -> bool:
     return len(free) >= 2
 
 
-def split_estimates(db: Session, stage: str, category: str | None = None) -> tuple[int | None, int | None]:
+def split_estimates(db: Session, stage: str, category: str | None = None,
+                    material: bool = False) -> tuple[int | None, int | None]:
     """(seconds with a second card, seconds on one card) from runs that recorded which they had; None where there are
     fewer than MIN_RUNS of that kind. Only steps that borrow a card (step 2, the clean-up) have both."""
-    two = _durations(db, f"{stage}.run", category, True)
-    one = _durations(db, f"{stage}.run", category, False)
+    kind = f"material.{stage}.run" if material else f"{stage}.run"
+    two = _durations(db, kind, category, True)
+    one = _durations(db, kind, category, False)
     return (round(pick(two)) if len(two) >= MIN_RUNS else None, round(pick(one)) if len(one) >= MIN_RUNS else None)
 
 
@@ -170,17 +187,23 @@ def activity(status: dict[str, Any]) -> str:
 
 def with_history(db: Session, stages: list[dict[str, Any]], category: str | None = None) -> list[dict[str, Any]]:
     """The /api/stages list with estimate_seconds taken from history where there is some, plus estimate_basis
-    ("history" or "default") and estimate_runs."""
+    ("history" or "default") and estimate_runs. Times with both cards and with one are compared only within one kind of
+    asset (`category`): different kinds do different work in the same step."""
     out = []
     free = second_card_free()
+    material = category == "material"
+    cat = None if material else category
     for s in stages:
-        got = stage_seconds(db, s["id"], category, lent=free)
+        got = stage_seconds(db, s["id"], cat, material, lent=free)
+        two, one = split_estimates(db, s["id"], cat, material) if category else (None, None)
+        if two is not None and one is not None and two > one:
+            # A second card cannot make a step slower: these runs differ in something else, so all runs count.
+            got = stage_seconds(db, s["id"], cat, material)
         item = ({**s, "estimate_seconds": got[0], "estimate_basis": "history", "estimate_runs": got[1]} if got
                 else {**s, "estimate_basis": "default", "estimate_runs": 0})
-        two, one = split_estimates(db, s["id"], category)
         if two is not None and one is not None:
             item["estimate_two_cards"], item["estimate_one_card"] = two, one
-            if max(two, one) >= 1.3 * min(two, one):
+            if one >= 1.3 * two:
                 item["estimate_note"] = f"{minutes_text(two)} with both cards, {minutes_text(one)} with one"
         out.append(item)
     return out

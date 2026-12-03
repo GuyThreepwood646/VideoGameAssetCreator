@@ -1442,6 +1442,10 @@ button.btn-lg {
   align-items: center;
   gap: var(--s1);
 }
+/* The drawing tick's hint takes its own line under the label. */
+.picture-build-drawing > span > .muted {
+  display: block;
+}
 
 /* Stage viewers */
 .viewer {
@@ -3391,6 +3395,17 @@ button.btn-lg {
 .unity-handoff-note {
   margin-top: var(--s1);
   padding-left: 18px;
+}
+/* A Unity path has no spaces to break at, so it breaks anywhere rather than widening the page. */
+.unity-handoff,
+.unity-handoff-line > span,
+.finish-deliver > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The words stay beside their status dot and wrap within the rest of the line. */
+.unity-handoff-line > span:not(.traffic) {
+  flex: 1 1 200px;
 }
 
 /* Stop and Resume: the same two buttons on every step. */
@@ -5812,5 +5827,27 @@ textarea::placeholder {
     justify-content: center;
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+/* A finger needs 44 px: a small text button and a "..." menu keep their size and take taps from a larger area. */
+@media (max-width: 700px), (pointer: coarse) {
+  button.link.tap,
+  .more-menu > summary {
+    position: relative;
+  }
+  button.link.tap::after,
+  .more-menu > summary::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+  /* Room under the last "Edit" of the side list for the whole of its area. */
+  .rail-edit {
+    padding-bottom: var(--s1);
   }
 }

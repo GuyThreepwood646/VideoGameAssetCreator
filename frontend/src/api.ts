@@ -1096,7 +1096,8 @@ export const api = {
   categories: () => get<Category[]>('/api/categories').then((list) => { rememberSkips(list); return list }),
   styles: () => get<StylePreset[]>('/api/styles'),
   platforms: () => get<Platform[]>('/api/platforms'),
-  stages: () => get<StageInfo[]>('/api/stages'),
+  // With a category, the time estimates rest on past runs of that kind of asset.
+  stages: (category?: string) => get<StageInfo[]>('/api/stages' + q({ category })),
   checkTiers: () => get<CheckTiers>('/api/check-tiers'),
   models: () => get<ModelInfo[]>('/api/models'),
   credits: () => get<CreditsAnswer>('/api/credits'),

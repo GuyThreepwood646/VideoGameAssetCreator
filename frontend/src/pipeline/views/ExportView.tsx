@@ -74,7 +74,7 @@ export function Deliverables({ version }: { version: Version }) {
 }
 
 // hideReady: the finishing card above already shows the title and the downloads.
-export function ExportView({ version, hideReady = false, assetName = '', onChanged }: { version: Version; hideReady?: boolean; assetName?: string; onChanged?: () => void }) {
+export function ExportView({ version, hideReady = false, assetName = '', onChanged, title = 'Your asset is ready' }: { version: Version; hideReady?: boolean; assetName?: string; onChanged?: () => void; title?: string }) {
   const glb = libraryUrl(version.files.glb)
   const lods = Array.isArray(version.metrics.lods) ? (version.metrics.lods as Lod[]) : []
   const unity = unityReport(version)
@@ -86,7 +86,7 @@ export function ExportView({ version, hideReady = false, assetName = '', onChang
     <div className="export-view">
       {!hideReady && (
         <div className="ready-box">
-          <div className="ready-title">Your asset is ready</div>
+          <div className="ready-title">{title}</div>
           <div className="muted small">Download the files for your game engine. FBX works in Unity and Godot; GLB works on the web and in Godot.</div>
           <Deliverables version={version} />
         </div>

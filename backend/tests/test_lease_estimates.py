@@ -17,7 +17,8 @@ from test_gpus import client, fake_execute  # noqa: F401
 from test_lend_frees_memory import running_job, no_settle  # noqa: F401
 
 
-def add_runs(kind: str, seconds: list[float], lent: float | None = None, category: str = "humanoid") -> None:
+def add_runs(kind: str, seconds: list[float], lent: float | None = None, category: str = "humanoid",
+             instance: str = "b", cards: list | None = None) -> None:
     with session_factory()() as db:
         p = Project(name="P")
         db.add(p)
@@ -28,10 +29,12 @@ def add_runs(kind: str, seconds: list[float], lent: float | None = None, categor
         t = utcnow()
         for i, s in enumerate(seconds):
             end = t - timedelta(minutes=len(seconds) - i)
-            j = Job(instance="b", kind=kind, asset_id=a.id, status="done", payload_json="{}", message="",
+            j = Job(instance=instance, kind=kind, asset_id=a.id, status="done", payload_json="{}", message="",
                     started_at=end - timedelta(seconds=s), finished_at=end)
             if lent is not None:
                 j.result_json = json.dumps({"lent": [{"card": "a", "seconds": lent}]})
+            elif cards is not None:
+                j.result_json = json.dumps({"cards": cards})
             db.add(j)
         db.commit()
 
@@ -88,19 +91,19 @@ def test_the_stage_list_carries_both_figures_and_the_sentence(settings, client, 
     add_runs("turnaround.run", [240, 250, 260], lent=200)
     add_runs("turnaround.run", [900, 950, 1000], lent=None)
     monkeypatch.setattr(estimates, "second_card_free", lambda queue=None: True)
-    s = next(x for x in client.get("/api/stages").json() if x["id"] == "turnaround")
+    s = next(x for x in client.get("/api/stages?category=humanoid").json() if x["id"] == "turnaround")
     assert s["estimate_two_cards"] == 255 and s["estimate_one_card"] == 975
     assert s["estimate_seconds"] == 255                                   # a second card is free: the two-card figure
     assert s["estimate_note"] == "about 5 minutes with both cards, about 17 minutes with one"
     monkeypatch.setattr(estimates, "second_card_free", lambda queue=None: False)
-    s = next(x for x in client.get("/api/stages").json() if x["id"] == "turnaround")
+    s = next(x for x in client.get("/api/stages?category=humanoid").json() if x["id"] == "turnaround")
     assert s["estimate_seconds"] == 975
 
 
 def test_no_sentence_when_the_two_figures_are_close(settings, client):
     add_runs("rig.run", [60, 61, 62], lent=40)
     add_runs("rig.run", [63, 64, 65], lent=None)
-    s = next(x for x in client.get("/api/stages").json() if x["id"] == "rig")
+    s = next(x for x in client.get("/api/stages?category=humanoid").json() if x["id"] == "rig")
     assert "estimate_note" not in s and s["estimate_two_cards"] is not None
 
 
@@ -112,3 +115,36 @@ def test_second_card_free_counts_idle_enabled_cards(settings):
     q.workers["a"].current_job_id = None
     q.disabled.add("b")
     assert estimates.second_card_free(q) is False
+
+
+DREW = [{"card": "b", "role": "drew", "seconds": 60}]
+
+
+def stage(client, category: str, name: str = "prep") -> dict:
+    return next(x for x in client.get(f"/api/stages?category={category}").json() if x["id"] == name)
+
+
+def test_times_are_not_compared_across_kinds_of_asset(settings, client):
+    add_runs("prep.run", [900, 950, 1000], lent=80, instance="host")
+    add_runs("prep.run", [180, 190, 200], category="vehicle", instance="host", cards=DREW)
+    assert "estimate_note" not in stage(client, "humanoid") and "estimate_note" not in stage(client, "vehicle")
+    assert stage(client, "vehicle")["estimate_seconds"] == 195
+    assert all("estimate_note" not in x for x in client.get("/api/stages").json())
+
+
+def test_a_host_run_that_used_no_card_is_not_a_one_card_run(settings, client):
+    add_runs("prep.run", [900, 950, 1000], lent=80, instance="host")
+    add_runs("prep.run", [100, 110, 120], instance="host")
+    assert "estimate_one_card" not in stage(client, "humanoid")
+    add_runs("prep.run", [1500, 1550, 1600], instance="host", cards=DREW)
+    s = stage(client, "humanoid")
+    assert (s["estimate_two_cards"], s["estimate_one_card"]) == (975, 1575)
+    assert s["estimate_note"] == "about 17 minutes with both cards, about 27 minutes with one"
+
+
+def test_one_card_measured_faster_says_nothing_and_counts_every_run(settings, client, monkeypatch):
+    add_runs("turnaround.run", [900, 950, 1000], lent=200)
+    add_runs("turnaround.run", [240, 250, 260])
+    monkeypatch.setattr(estimates, "second_card_free", lambda queue=None: True)
+    s = stage(client, "humanoid", "turnaround")
+    assert "estimate_note" not in s and s["estimate_runs"] == 6

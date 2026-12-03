@@ -206,7 +206,10 @@ export function stagePlaceholder(stage: StageId, category?: string, reads = true
 // heavy model can take a minute or more).
 export const MODEL_IMPORT_SECONDS = 45
 
-export function stageGerund(stage: StageId): string {
+// A kind of asset with no skeleton (moving parts or none) is made to move, not given a skeleton.
+export function stageGerund(stage: StageId, category?: string): string {
+  const engine = category ? categoryCache[category]?.rig_engine : undefined
+  if (stage === 'rig' && (engine === 'hinge' || engine === 'none')) return 'Making it move'
   return STAGE_TEXT[stage].gerund
 }
 
@@ -745,11 +748,11 @@ export const STOP_ON_OPTIONS: { id: 'block' | 'warn' | 'never'; label: string; h
 ]
 
 // "Autopilot: Building the 3D model, about 7 minutes left, step 3 of 6".
-export function autopilotLine(stage: StageId | null, secondsLeft: number | null, extra?: { queued?: boolean }): string {
+export function autopilotLine(stage: StageId | null, secondsLeft: number | null, extra?: { queued?: boolean; category?: string }): string {
   if (!stage) return 'Autopilot: starting.'
   const k = STAGES.indexOf(stage) + 1
   const time = extra?.queued ? 'waiting for the graphics card' : secondsLeft !== null ? `${fmtDuration(secondsLeft)} left` : ''
-  const g = stageGerund(stage)
+  const g = stageGerund(stage, extra?.category)
   return `Autopilot: ${g.charAt(0).toLowerCase() + g.slice(1)}${time ? `, ${time}` : ''}, step ${k} of ${STAGES.length}`
 }
 
@@ -2057,6 +2060,11 @@ export const DELETE_BUSY_TEXT = {
 }
 
 // --- A whole asset from part of a picture, or a whole picture changed as asked (backend partial.py, compose.py) ---------
+const WHAT_EXAMPLES: Record<string, string> = {
+  quadruped: 'a grey wolf', winged: 'a hawk', multileg: 'a spider', serpent: 'a python', vehicle: 'a sports car',
+  prop_rigid: 'a stone lantern', prop_articulated: 'a treasure chest', environment: 'a stone cottage', foliage: 'an oak tree',
+}
+
 // The question on the New asset form, on "Add my own picture" and in Change the answers (components/PictureBuild.tsx).
 export const PICTURE_BUILD = {
   heading: 'What does your picture show?',
@@ -2071,8 +2079,9 @@ export const PICTURE_BUILD = {
   // The category offers it, but not in the chosen look.
   notInLook: (look: string) => `Drawing the rest from part of a picture is not offered in the ${look} look yet. Another look may offer it.`,
   whatLabel: 'What is the whole thing?',
-  whatHint: 'For example: a sports car. Colours and changes go below.',
-  whatPlaceholder: 'a sports car',
+  // One example per kind of asset.
+  whatPlaceholder: (category: string) => WHAT_EXAMPLES[category] ?? WHAT_EXAMPLES.prop_rigid,
+  whatHint: (category: string) => `For example: ${WHAT_EXAMPLES[category] ?? WHAT_EXAMPLES.prop_rigid}. Colours and changes go below.`,
   whatNeeded: 'Say in a few words what the whole thing is, so the missing part can be drawn.',
   nounLine: 'Step 1 draws all of:',
   nounLineHint: 'Read from your words. Change it if it is wrong.',

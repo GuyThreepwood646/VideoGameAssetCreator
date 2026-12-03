@@ -15,7 +15,7 @@ import Viewer from '../Viewer'
 import { ViewerPausedContext } from '../previewLight'
 import { versionLook } from '../recipe'
 import { useConfirm } from '../components/Confirm'
-import { attentionItems, finishLineFix, finishLines, notMeasuredNotes, unityHowto, verdictLine } from './finish'
+import { attentionItems, finishLineFix, finishLines, notMeasuredNotes, readiness, unityHowto, verdictLine } from './finish'
 import { TieredChecks } from './TieredChecks'
 import { redoNote } from './startOver'
 import { StepSettingsChoice } from './StepSettingsChoice'
@@ -133,7 +133,7 @@ export function MakeItAction({ asset, stages, estimates, busy, primary, onStart 
       {!changing ? (
         <div className="make-it-stop small muted">
           {opt.id === 'block' ? 'Stops for serious problems.' : opt.id === 'warn' ? 'Stops for any warning.' : 'Never stops for checks.'}{' '}
-          <button type="button" className="link small" onClick={() => setChanging(true)}>
+          <button type="button" className="link small tap" onClick={() => setChanging(true)}>
             Change
           </button>
         </div>
@@ -310,7 +310,7 @@ export function AutopilotCard({ asset, stage, autopilot: ap, jobs, stages, estim
             Autopilot
             <Info term="term.autopilot" />
           </div>
-          <div className="guide-happened">{autopilotLine(apStage, left, { queued })}</div>
+          <div className="guide-happened">{autopilotLine(apStage, left, { queued, category: asset.category })}</div>
           <div className="guide-now">
             It runs every step and only stops if something needs you. You can leave this page and come back. {elsewhere}
           </div>
@@ -605,11 +605,11 @@ export function FinishCard({ asset, byAutopilot, onMakeVariant, onFix, busy = fa
     <section className="guide guide-finished finish-card" aria-live="polite">
       <div className="guide-body">
         <div className="guide-kicker">{byAutopilot ? `Autopilot finished all ${stepCount} steps` : 'Finished'}</div>
-        <div className="guide-happened finish-title">{attention.some((i) => i.tier === 'likely') ? 'Your asset is not ready yet' : 'Your asset is ready'}</div>
+        <div className="guide-happened finish-title">{readiness(attention).title}</div>
         <div className="finish-verdict" role="status">{verdictLine(attention)}</div>
         {notMeasured.map((t) => <div key={t} className="muted small finish-note">{t}</div>)}
         <div className="guide-now muted">
-          Your {asset.name} went through all {stepCount} steps. Download the files or hand them to your game engine. Everything is kept, so you can still change any step below.
+          Your {asset.name} went through all {stepCount} steps. {readiness(attention).next} Everything is kept, so you can still change any step below.
         </div>
         {exp && (
           <div className="row-gap finish-deliver">

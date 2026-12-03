@@ -81,8 +81,8 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
       {anew && what === 'inline' && cat.id !== 'humanoid' && (
         <label className="field">
           <span className="field-label">{PICTURE_BUILD.whatLabel}</span>
-          <input value={value.what} maxLength={WHAT_MAX} disabled={disabled} required placeholder={PICTURE_BUILD.whatPlaceholder} aria-label={PICTURE_BUILD.whatLabel} onChange={(e) => set({ what: e.target.value })} />
-          <span className="field-hint">{value.what.trim() ? PICTURE_BUILD.whatHint : PICTURE_BUILD.whatNeeded}</span>
+          <input value={value.what} maxLength={WHAT_MAX} disabled={disabled} required placeholder={PICTURE_BUILD.whatPlaceholder(cat.id)} aria-label={PICTURE_BUILD.whatLabel} onChange={(e) => set({ what: e.target.value })} />
+          <span className="field-hint">{value.what.trim() ? PICTURE_BUILD.whatHint(cat.id) : PICTURE_BUILD.whatNeeded}</span>
         </label>
       )}
       {anew && what === 'outside' && whatField}
@@ -121,12 +121,12 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
 
 // The New asset form's noun line under its description box: the noun read from the description, with its article, which
 // the person can change; it is what is sent as the whole thing.
-export function NounLine({ description, value, edited, onChange, disabled = false }: { description: string; value: string; edited: boolean; onChange: (text: string) => void; disabled?: boolean }) {
+export function NounLine({ category, description, value, edited, onChange, disabled = false }: { category: string; description: string; value: string; edited: boolean; onChange: (text: string) => void; disabled?: boolean }) {
   const shown = edited ? value : nounOf(description)
   return (
     <label className="field noun-line">
       <span className="field-label">{PICTURE_BUILD.nounLine}</span>
-      <input value={shown} maxLength={WHAT_MAX} disabled={disabled} placeholder={PICTURE_BUILD.whatPlaceholder} aria-label={PICTURE_BUILD.nounLine} onChange={(e) => onChange(e.target.value)} />
+      <input value={shown} maxLength={WHAT_MAX} disabled={disabled} placeholder={PICTURE_BUILD.whatPlaceholder(category)} aria-label={PICTURE_BUILD.nounLine} onChange={(e) => onChange(e.target.value)} />
       <span className="field-hint">{shown.trim() ? PICTURE_BUILD.nounLineHint : PICTURE_BUILD.whatNeeded}</span>
     </label>
   )
