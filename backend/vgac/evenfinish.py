@@ -20,6 +20,10 @@ numpy, OpenCV, Pillow and the app's own rasteriser (vgac.face). run() asks a car
 Only the base colour changes. Emission, normal, roughness, metallic and alpha are never touched. When solve() refuses (a cell
 under MATCH_MIN, or stray over STRAY_MAX) the texture is left byte for byte.
 
+On a person the head takes the albedo copy's pass alone, fading into both passes over the neck (head_share): the flat
+redraw has no features at a face's size on the sheet, and levelling a face after it paints patches beside the nose, along
+the jaw and on the neck. The body keeps both passes, and with them the flatter side light.
+
 bake() is cut in gains, fill and put so that a second texture on the same mesh (a separate hair map) can reuse the same
 pictures: gains reads the views, fill spreads the gain to texels no view sees from a chosen source, put writes it on a texture.
 """
@@ -37,11 +41,11 @@ import numpy as np
 from PIL import Image
 
 from . import evenlight as R
-from . import face
+from . import face, headtris
 
 log = logging.getLogger("vgac.evenfinish")
 
-METHOD = 1                          # the version of this recipe, written to the record
+METHOD = 2                          # the version of this recipe, written to the record
 SIZE = 768                          # pixels per render
 VIEWS = [(0, 12), (60, 12), (120, 12), (180, 12), (240, 12), (300, 12), (0, 72), (180, -50)]   # (yaw, tilt) degrees; front first
 TEXELS = 1024                       # the gain is worked out on this atlas and enlarged to the texture
@@ -58,6 +62,8 @@ BASE = 0.965                        # where the step's progress bar stands while
 PROGRESS = "Evening out the light in the colours"
 LEASE_STEP = "even out the light"   # the card lease's step name, shown in the card's queue
 CHECK = "paint_even"
+NECK_FADE = 0.05                    # share of a person's height, under the head, over which the redraw's part comes in
+HEAD_MARGIN = 0.02                  # share of the height under the top HEAD_SHARE that still counts as head (chin, neck)
 # Why a pass that was asked for could not be made, by code: the sentence goes after "The light was not evened out, because ".
 # It promises nothing about the colours then: in a look that removes light, today's light removal runs after a failed pass.
 WHY = {
@@ -222,10 +228,11 @@ def bake(mesh, tex, cutouts, evened, views=VIEWS) -> np.ndarray:
     return put(tex, cov, fill(g, W, X, N, ok, float(np.ptp(mesh["verts"], axis=0).max())))
 
 
-def solve(cutouts, albedo: Image.Image, flat: Image.Image | None) -> tuple[list[Image.Image] | None, dict]:
+def solve(cutouts, albedo: Image.Image, flat: Image.Image | None, person: bool = False) -> tuple[list[Image.Image] | None, dict]:
     """The step 2 recipe on the eight cut-outs as one set. albedo and flat are the card's copies of sheet(cutouts); flat may be
     None. Returns the evened cut-outs (None when refused) and the record: why and match when refused, else match, match_flat
-    and passes. One group is built directly: two equal pictures must stay two cells."""
+    and passes. One group is built directly: two equal pictures must stay two cells. For a person whose second pass was
+    taken, the record also holds on_head, the cut-outs evened without the flat redraw, for the head."""
     st = stray(albedo, cutouts)
     pm = [R.over_grey(c) for c in cutouts]
     g = R.Group([str(i) for i in range(len(cutouts))], list(cutouts), [p for p, _ in pm], [m for _, m in pm])
@@ -236,8 +243,11 @@ def solve(cutouts, albedo: Image.Image, flat: Image.Image | None) -> tuple[list[
     flats = [flat] if flat is not None else None
     out, rec = R.solve([g], flats)
     mf = rec["match_flat"]
-    return out[0], dict(match=min(m), match_flat=min(mf.values()) if mf else None, passes=rec["passes"],
-                        stray=round(max(st), 3), before=rec["before"], after=rec["after"])
+    info = dict(match=min(m), match_flat=min(mf.values()) if mf else None, passes=rec["passes"],
+                stray=round(max(st), 3), before=rec["before"], after=rec["after"])
+    if person and rec["passes"] == 2:
+        info["on_head"] = R.solve([g], None)[0][0]
+    return out[0], info
 
 
 def wanted(params: dict, category_key: bool, engine: str | None, is_material: bool = False) -> bool:
@@ -268,8 +278,18 @@ def _gain_record(g: np.ndarray) -> list[float]:
     return [round(float(v), 3) for v in np.percentile(s, [5, 50, 95])] if len(s) else [0.0, 0.0, 0.0]
 
 
-def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cutouts, evened) -> dict[str, Any]:
+def head_share(mesh, X) -> np.ndarray:
+    """How much of a person's head each position is, 0 to 1: 1 in the top share of the height (glTF: y is up), fading to 0
+    over the neck."""
+    y = mesh["verts"][:, 1]
+    start = 1 - headtris.HEAD_SHARE - HEAD_MARGIN - NECK_FADE
+    a = np.clip(((X[:, 1] - y.min()) / max(float(np.ptp(y)), 1e-9) - start) / NECK_FADE, 0, 1)
+    return a * a * (3 - 2 * a)
+
+
+def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cutouts, evened, on_head=None) -> dict[str, Any]:
     """The gain at every texel of the body (and of the hair's own texture), filled where no view sees, laid on the textures.
+    With on_head (a person's cut-outs evened for the head) the texels of the head take the gain of those instead.
     -> {base, hair, seen, gain}; base None when too few texels are seen."""
     cov, X, N = texels(mesh, TEXELS)
     g, W = gains(mesh, X, N, cutouts, evened, VIEWS)
@@ -278,15 +298,29 @@ def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cuto
         return dict(base=None, hair=None, seen=round(float(len(ok)) / max(len(W), 1), 4), gain=None)
     size = float(np.ptp(mesh["verts"], axis=0).max())
     g = fill(g, W, X, N, ok, size)
-    out = dict(base=put(tex, cov, g), hair=None, seen=round(float(len(ok)) / len(W), 4), gain=_gain_record(g))
+    gh = None
+    if on_head is not None:
+        gh = fill(gains(mesh, X, N, cutouts, on_head, VIEWS)[0], W, X, N, ok, size)
+        a = head_share(mesh, X)[:, None]
+        mixed = g * (1 - a) + gh * a
+    else:
+        mixed = g
+    out = dict(base=put(tex, cov, mixed), hair=None, seen=round(float(len(ok)) / len(W), 4), gain=_gain_record(mixed))
     if hair is not None:
         # the hair's own texture: its texels read the same views (the body mesh, which holds the hair triangles, decides what
         # each view sees); a hair texel no view sees is filled from the body's seen texels, so the hairline beside it agrees
         sub, htex = hair
         hcov, hX, hN = texels(sub, TEXELS)
-        hg, hW = gains(mesh, hX, hN, cutouts, evened, VIEWS)
-        both = fill(np.vstack([g, hg]), np.concatenate([np.full(len(g), 1.0), hW]), np.vstack([X, hX]), np.vstack([N, hN]), ok, size)
-        out["hair"] = put(htex, hcov, both[len(g):])
+
+        def of_hair(body, pictures):
+            hg, hW = gains(mesh, hX, hN, cutouts, pictures, VIEWS)
+            return fill(np.vstack([body, hg]), np.concatenate([np.full(len(body), 1.0), hW]), np.vstack([X, hX]), np.vstack([N, hN]), ok, size)[len(body):]
+
+        h = of_hair(g, evened)
+        if on_head is not None:
+            a = head_share(mesh, hX)[:, None]
+            h = h * (1 - a) + of_hair(gh, on_head) * a
+        out["hair"] = put(htex, hcov, h)
     return out
 
 
@@ -372,7 +406,7 @@ async def run(sc, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], bo
             lease = None
 
         sc.progress(BASE + 0.01, PROGRESS)
-        evened, info = await asyncio.to_thread(solve, cutouts, albedo, flat)
+        evened, info = await asyncio.to_thread(solve, cutouts, albedo, flat, sc.asset.category == "humanoid")
         if evened is None:
             raise _Failed("match")
         row.update(passes=info["passes"], match_flat=info.get("match_flat"), before=info.get("before"), after=info.get("after"))
@@ -382,7 +416,7 @@ async def run(sc, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], bo
                 with Image.open(hair_base) as im:
                     return hairmat.submesh(hairmat.read_layout(hair_layout)), np.asarray(im.convert("RGB")).copy()
             hair = await asyncio.to_thread(read_hair)
-        made = await asyncio.to_thread(_even_maps, mesh, tex, hair, cutouts, evened)
+        made = await asyncio.to_thread(_even_maps, mesh, tex, hair, cutouts, evened, info.get("on_head"))
         row.update(seen=made["seen"], gain=made["gain"])
         if made["base"] is None:
             raise _Failed("error")
