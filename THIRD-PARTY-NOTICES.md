@@ -6,32 +6,48 @@ Every package that ships with Video Game Asset Creator, with its licence, read f
 
 | Package | Version | Licence |
 |---|---|---|
+| absl-py | 2.5.1 | Apache-2.0 |
 | annotated-doc | 0.0.5 | MIT |
 | annotated-types | 0.8.0 | MIT |
 | anyio | 4.16.0 | MIT |
 | certifi | 2026.10.23 | MPL-2.0 |
+| cffi | 2.1.1 | MIT-0 |
 | click | 8.5.0 | BSD-3-Clause |
 | coacd | 1.0.14 | MIT |
 | colorama | 0.4.6 | BSD License |
+| contourpy | 1.4.0 | BSD-3-Clause |
+| cycler | 0.12.1 | BSD License |
 | fastapi | 0.162.0 | MIT |
+| flatbuffers | 25.12.19 | Apache 2.0 |
+| fonttools | 4.68.0 | MIT |
 | h11 | 0.16.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httptools | 0.9.0 | MIT |
 | httpx | 0.28.1 | BSD-3-Clause |
 | idna | 3.20 | BSD-3-Clause |
+| kiwisolver | 1.5.1 | BSD License |
+| matplotlib | 3.11.2 | Python Software Foundation License |
+| mediapipe | 1.2.3 | Apache 2.0 |
 | numpy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| opencv-contrib-python | 5.0.0.93 | Apache 2.0 |
 | opentelemetry-api | 1.45.2 | Apache-2.0 |
+| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | pillow | 13.0.0 | MIT-CMU |
 | psutil | 7.2.2 | BSD-3-Clause |
+| pycparser | 3.12 | BSD-3-Clause |
 | pydantic | 2.14.2 | MIT |
 | pydantic_core | 2.50.2 | MIT |
+| pyparsing | 3.3.3 | MIT |
+| python-dateutil | 4.0.0 | BSD-3-Clause |
 | python-dotenv | 1.2.4 | BSD-3-Clause |
 | PyYAML | 6.0.3 | MIT |
+| sounddevice | 0.5.6 | MIT |
 | SQLAlchemy | 2.1.8 | MIT |
 | starlette | 1.10.0 | BSD-3-Clause |
 | trimesh | 5.2.0 | MIT License |
 | typing-inspection | 0.4.4 | MIT |
 | typing_extensions | 4.16.0 | PSF-2.0 |
+| tzdata | 2026.6 | Apache-2.0 |
 | uvicorn | 0.54.0 | BSD-3-Clause |
 | watchfiles | 1.3.0 | MIT |
 | websockets | 17.4 | BSD-3-Clause |
@@ -51,10 +67,60 @@ Every package that ships with Video Game Asset Creator, with its licence, read f
 | scheduler | 0.28.0 | MIT |
 | set-cookie-parser | 2.7.3 | MIT |
 | three | 0.187.0 | MIT |
+| three-mesh-bvh | 0.9.18 | MIT (source: https://github.com/gkjohnson/three-mesh-bvh; the lock file states no licence) |
 
 ## Desktop launcher
 
 The launcher packs Electron, which ships Chromium and Node.js; Electron's own licence files (LICENSE and LICENSES.chromium.html) travel inside every build it makes. Electron is MIT. Nothing else in desktop/ is shipped.
+
+## Item finder environment (optional)
+
+The suggested worn-item finder runs in its own Python environment, set up by setup\Setup-ItemFinder.ps1 from setup/finder-requirements.txt (pinned versions). It is installed only when you set up the finder.
+
+| Package | Version | Licence |
+|---|---|---|
+| annotated-doc | 0.0.7 | MIT |
+| annotated-types | 0.8.0 | MIT |
+| anyio | 4.16.0 | MIT |
+| click | 8.5.1 | BSD-3-Clause |
+| colorama | 0.4.6 | BSD License |
+| filelock | 4.2.4 | MIT |
+| fsspec | 2026.9.0 | BSD-3-Clause |
+| h11 | 0.16.0 | MIT |
+| hf-xet | 1.8.0 | Apache-2.0 |
+| httpcore2 | 2.16.2 | BSD-3-Clause |
+| httpx2 | 2.16.2 | BSD-3-Clause |
+| huggingface_hub | 2.4.0 | Apache-2.0 |
+| idna | 3.20 | BSD-3-Clause |
+| Jinja2 | 3.1.6 | BSD License |
+| markdown-it-py | 4.3.0 | MIT License |
+| MarkupSafe | 3.0.3 | BSD-3-Clause |
+| mdurl | 0.1.2 | MIT License |
+| mpmath | 1.3.0 | BSD |
+| networkx | 3.7 | BSD-3-Clause |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| packaging | 26.4 | Apache-2.0 OR BSD-2-Clause |
+| pillow | 13.0.0 | MIT-CMU |
+| pydantic | 2.14.4 | MIT |
+| pydantic_core | 2.50.5 | MIT |
+| Pygments | 2.21.0 | BSD-2-Clause |
+| PyYAML | 6.0.4 | MIT |
+| regex | 2026.11.24 | Apache-2.0 AND CNRI-Python |
+| rich | 15.0.0 | MIT |
+| safetensors | 0.8.0 | Apache Software License |
+| setuptools | 78.1.0 | MIT License |
+| shellingham | 1.5.4 | ISC License |
+| sympy | 1.14.0 | BSD |
+| timm | 1.0.31 | Apache-2.0 |
+| tokenizers | 0.23.3 | Apache Software License |
+| torch | 2.15.0+cpu | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib |
+| torchvision | 0.29.2 | BSD |
+| tqdm | 4.70.1 | MPL-2.0 AND MIT |
+| transformers | 5.24.1 | Apache 2.0 License |
+| truststore | 0.10.5 | MIT |
+| typer | 0.29.2 | MIT |
+| typing-inspection | 0.4.5 | MIT |
+| typing_extensions | 4.16.0 | PSF-2.0 |
 
 ## Used to build or test, not shipped
 
@@ -62,11 +128,12 @@ Python (tests only)
 
 | Package | Version | Licence |
 |---|---|---|
+| execnet | 2.1.2 | MIT |
 | iniconfig | 2.3.1 | MIT |
-| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | pluggy | 1.7.0 | MIT |
 | Pygments | 2.21.0 | BSD-2-Clause |
 | pytest | 9.2.0 | MIT |
+| pytest-xdist | 3.8.0 | MIT |
 
 Frontend build tools and type definitions
 
