@@ -953,8 +953,8 @@
    "id": "starter",
    "name": "Starter set",
    "required": true,
-    "gate": "dinov3",
-    "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D), the models that even out the light in its colours and the rig. Its 3D builders use Meta's DINOv3 image encoder, which comes under Meta's DINOv3 licence that you accept yourself.",
+   "gate": "dinov3",
+   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D), the models that even out the light in its colours and the rig. Its 3D builders use Meta's DINOv3 image encoder, which comes under Meta's DINOv3 licence that you accept yourself.",
    "items": [
     "model:zturbo",
     "model:zimage_te",
