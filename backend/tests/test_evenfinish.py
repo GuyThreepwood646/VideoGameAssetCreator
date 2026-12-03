@@ -334,6 +334,11 @@ def test_15_planted_fault_raw_value_compared(monkeypatch):
     assert not (.79996 >= E.MATCH_MIN)
 
 
+def test_16_only_people_are_evened_by_default():
+    from vgac import reference
+    assert {c["id"] for c in reference.categories() if c.get("even_finish")} == {"humanoid"}
+
+
 # ---------------------------------------------------------------- 16 when the pass is asked for
 @pytest.mark.parametrize("params,key,engine,mat,want", [
     ({"even_finish": True}, False, None, False, True),

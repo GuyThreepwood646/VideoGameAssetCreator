@@ -32,7 +32,7 @@ These run on your computer. Their files are not part of your game; what they mak
 |---|---|---|---|---|---|
 | [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Paints the first concept picture quickly. | Tongyi-MAI (Alibaba) | Apache-2.0 | no | no |
 | [Z-Image base](https://huggingface.co/Tongyi-MAI/Z-Image) | Paints the concept picture at higher quality, more slowly. | Tongyi-MAI (Alibaba) | Apache-2.0 | no | no |
-| [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Paints quick draft concept pictures. | Black Forest Labs | Apache-2.0 | no | no |
+| [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Paints quick draft concept pictures and evens out the light in the colours. | Black Forest Labs | Apache-2.0 | no | no |
 | [Anima turbo](https://huggingface.co/circlestone-labs/Anima) | Paints anime line-art concept pictures. | circlestone-labs | Non-commercial model, outputs usable commercially (The model is non-commercial; what it makes may be used commercially. Do not sell or host the model itself.) | no | no |
 | [Chroma1-HD](https://huggingface.co/lodestones/Chroma1-HD) | Paints loose, painterly concept pictures. | lodestones | Apache-2.0 | no | no |
 | [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) | Edits a picture and draws the side, back and other views of your concept (the turnaround). | Qwen team (Alibaba) | Apache-2.0 | no | no |

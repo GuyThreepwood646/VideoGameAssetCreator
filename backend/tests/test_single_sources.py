@@ -17,7 +17,7 @@ from vgac.graphs import concept
 
 BACKEND = Path(__file__).resolve().parent.parent
 
-MEASURED = {"concept": 25, "turnaround": 180, "mesh": 200, "prep": 20, "rig": 90, "export": 120}  # STATUS.md
+MEASURED = {"concept": 25, "turnaround": 180, "mesh": 200, "prep": 100, "rig": 90, "export": 120}  # STATUS.md
 
 
 @pytest.fixture

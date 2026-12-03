@@ -35,7 +35,7 @@ STAGE_GUIDE: dict[str, dict[str, Any]] = {
                  "technical": "Image-to-3D (TRELLIS.2 shape and texture), remesh, decimate, unwrap, bake"},
     },
     "prep": {
-        "plain_verb": "Clean up for the game", "estimate_seconds": 20,
+        "plain_verb": "Clean up for the game", "estimate_seconds": 100,
         "help": {"meaning": "Turns the model to face forward, sets its real size, puts its anchor point at the base, removes stray bits and checks the textures.",
                  "why": "Game engines expect models at the right scale, facing the right way, with a clean surface and textures painted for that surface.",
                  "technical": "Yaw to face +Z, uniform scale on the category size axis (grid snap and corner pivot for environment), pivot, weld, optional symmetrize with re-bake, manifold cleanup, PBR and baked-light checks"},

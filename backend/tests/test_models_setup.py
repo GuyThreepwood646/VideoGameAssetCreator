@@ -259,7 +259,7 @@ def test_the_shipped_sets_cover_every_file_once_and_gates_are_consistent():
     starter = next(s for s in d["sets"] if s["id"] == "starter")
     assert starter["required"]
     total = sum(d[{"model": "models", "addon": "addons", "project_file": "project_files"}[i.split(":")[0]]][i.split(":")[1]]["size"] for i in starter["items"])
-    assert 70e9 < total < 72e9  # "about 71 GB", the four-view builder (7.5 GB) included
+    assert 77e9 < total < 78e9  # "about 77 GB", the four-view builder (7.5 GB) and the even-light models (6.4 GB) included
     required = {f"model:{k}" for k, v in d["models"].items() if v.get("required")} | {f"project_file:{k}" for k, v in d["project_files"].items() if v.get("required")}
     assert required <= set(starter["items"])
     assert re.fullmatch(r"[0-9a-f]{64}", next(iter(d["models"].values()))["sha256"])
@@ -365,4 +365,4 @@ def test_without_a_linked_comfyui_the_sizes_are_the_real_ones(world, monkeypatch
 def test_the_shipped_starter_set_is_sized_without_a_comfyui(monkeypatch):
     monkeypatch.setattr(downloader, "models_root", lambda: None)
     starter = next(s for s in models_setup.set_status(None)["sets"] if s["id"] == "starter")
-    assert 70e9 < starter["total"] < 73e9 and starter["need"] > starter["total"]
+    assert 77e9 < starter["total"] < 78e9 and starter["need"] > starter["total"]

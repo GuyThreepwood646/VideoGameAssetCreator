@@ -33,7 +33,7 @@ def stage(client, sid="prep"):
 
 def test_no_history_keeps_the_stated_default(client):
     s = stage(client)
-    assert s["estimate_seconds"] == 20 and s["estimate_basis"] == "default" and s["estimate_runs"] == 0
+    assert s["estimate_seconds"] == 100 and s["estimate_basis"] == "default" and s["estimate_runs"] == 0
 
 
 def test_the_upper_quarter_mark_of_finished_runs_replaces_the_default(client):

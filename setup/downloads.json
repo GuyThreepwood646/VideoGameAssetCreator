@@ -36,7 +36,8 @@
    "sha256": "97ed34fe0567e436200f2faee3939b88f2b5d99f8af2a4dc16532c4245c0ccb6",
    "dest": "diffusion_models/Flux2",
    "save_as": "flux-2-klein-4b-fp8.safetensors",
-   "publisher": true
+   "publisher": true,
+   "licence": "Apache-2.0"
   },
   "marigold_albedo": {
    "name": "Marigold V2 albedo LoRA (evens out the light in the pictures)",
@@ -49,7 +50,7 @@
    "publisher": true,
    "required": false,
    "licence": "Apache-2.0",
-   "note": "Marigold V2 albedo by Huawei Bayer Lab, as ComfyUI packages it (Apache-2.0). Runs on the Qwen edit model the app already has; in no set yet."
+   "note": "Marigold V2 albedo by Huawei Bayer Lab, as ComfyUI packages it (Apache-2.0). Runs on the Qwen edit model the app already has."
   },
   "marigold_albedo_vae": {
    "name": "Marigold V2 albedo VAE",
@@ -952,8 +953,8 @@
    "id": "starter",
    "name": "Starter set",
    "required": true,
-   "gate": "dinov3",
-   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D) and the rig. Its 3D builders use Meta's DINOv3 image encoder, which comes under Meta's DINOv3 licence that you accept yourself.",
+    "gate": "dinov3",
+    "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D), the models that even out the light in its colours and the rig. Its 3D builders use Meta's DINOv3 image encoder, which comes under Meta's DINOv3 licence that you accept yourself.",
    "items": [
     "model:zturbo",
     "model:zimage_te",
@@ -962,6 +963,11 @@
     "model:qwen_edit",
     "model:qwen_te",
     "model:qwen_vae",
+    "model:klein",
+    "model:flux2_vae",
+    "model:marigold_albedo",
+    "model:marigold_albedo_vae",
+    "model:marigold_albedo_conditioning",
     "addon:qwen_lightning",
     "addon:qwen_angles",
     "addon:retro_lowpoly",
@@ -985,15 +991,10 @@
    "id": "looks",
    "name": "More looks",
    "required": false,
-   "what": "More ways to draw the first picture (Z-Image base, FLUX.2 Klein, Chroma), the style add-ons, the turnaround helpers, the picture upscalers and the model that evens out the light in the pictures.",
+   "what": "More ways to draw the first picture (Z-Image base, Chroma), the style add-ons, the turnaround helpers and the picture upscalers.",
    "items": [
     "model:zbase",
-    "model:klein",
     "model:chroma",
-    "model:flux2_vae",
-    "model:marigold_albedo",
-    "model:marigold_albedo_vae",
-    "model:marigold_albedo_conditioning",
     "model:chroma_te",
     "addon:stylised_3d",
     "addon:clay_finish",
