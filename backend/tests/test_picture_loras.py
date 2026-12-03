@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 import yaml
 
+from vgac import reference
+
 LORA_KEY = "diffusion_model.layers.0.attention.to_k.lora_A.weight"
 
 
@@ -96,6 +98,7 @@ class FakeSC:
         self.ctx = SimpleNamespace(clients=clients, instance=next(iter(clients), None))
         self.version = SimpleNamespace(id="abcd1234efgh", params=dict(params or {}))
         self.asset = SimpleNamespace(category=category)
+        self.category = reference.category(category)  # as StageContext: the category's data, read by the combine words
         self.parent = None
         self.dir = tmp_path
         self.metrics: dict[str, Any] = {}
