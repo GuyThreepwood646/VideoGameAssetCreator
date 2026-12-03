@@ -7,7 +7,7 @@ import { api, holdsYourPictures, libraryUrl, previousStage, selectedVersion, STA
 import { Info } from '../components/Info'
 import { Disclosure, ResumeButton, StopButton, type FixRequest } from '../components/ui'
 import { conceptCountLabel } from '../guide'
-import { attentionItems, verdictLine } from './finish'
+import { attentionItems, readiness, verdictLine } from './finish'
 import { TieredChecks } from './TieredChecks'
 import { DRAWN, failingTier, fmtDuration, humanError, looksGood, MODEL_IMPORT_SECONDS, plainJargon, stageEstimate, stageGerund, stageHelp, stagePlain, stageVerb, tryAgainLabel } from '../help'
 import { mergeStepParams } from './stepSettings'
@@ -253,7 +253,7 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
         ? 'Reading your 3D model and taking pictures of it for steps 1 and 2.'
         : isVariantRepaint
           ? `We are repainting ${baseName ?? 'the original'} with your change${asset.variant_change ? ` ("${asset.variant_change}")` : ''}.`
-          : `${stageGerund(stage)}.`
+          : `${stageGerund(stage, asset.category)}.`
       now = `${isVariantRepaint ? 'The rest of the steps run as usual. ' : ''}${job?.status === 'queued' ? (importing ? `Waiting its turn, then ${fmtDuration(runEst)}.` : (job?.instance === 'host' ? `Waiting for another job on this computer to finish, then ${fmtDuration(est)}.` : `Waiting for the graphics card, then ${fmtDuration(est)}.`)) : `${fmtDuration(left).replace(/^about /, 'About ')} left.`} You can leave this page and come back.`
       extra = (
         <div className="guide-progress">
@@ -400,8 +400,9 @@ export function GuidePanel({ asset, stage, jobs, stages, estimates, active, sele
       break
     }
     case 'finished': {
-      happened = 'Your asset is ready.'
-      now = 'Download the files below or open them in your game engine. Everything is kept, so you can still change any step.'
+      const state = readiness(attentionItems(asset))
+      happened = state.title + '.'
+      now = `${state.next} Everything is kept, so you can still change any step.`
       const file = selected?.files.fbx ?? selected?.files.glb
       action = file ? (
         <a className="btn primary" href={libraryUrl(file)} download={file.split('/').pop()}>

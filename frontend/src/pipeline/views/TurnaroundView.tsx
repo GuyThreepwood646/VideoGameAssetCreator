@@ -128,6 +128,7 @@ type Props = {
   // The "what to change" words shared with the Describe the change box. Empty: a tick is a plain redraw.
   words?: string
   onWords?: (t: string) => void
+  category?: string
   // A request is on its way: the Redraw button waits.
   busy?: boolean
   // Why this version cannot be redrawn from (it is not finished). The ticks are not offered then.
@@ -145,7 +146,14 @@ export function redrawnLine(version: Version, views: string[]): string | null {
   return `Redrawn in this version${words}: ${viewList(done)}.${rest.length ? ` ${viewList(rest)} ${rest.length > 1 ? 'are' : 'is'} carried over unchanged.` : ''}`
 }
 
-export function TurnaroundView({ version, onRedraw, words = '', onWords, busy, locked, originalFiles }: Props) {
+// What the person's asset is called where step 2 speaks of it.
+export function assetWord(category?: string): string {
+  if (!category || category === 'humanoid') return 'character'
+  if (category === 'vehicle') return 'vehicle'
+  return ['quadruped', 'winged', 'multileg', 'serpent'].includes(category) ? 'creature' : 'asset'
+}
+
+export function TurnaroundView({ version, category, onRedraw, words = '', onWords, busy, locked, originalFiles }: Props) {
   const [cutout, setCutout] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [open, setOpen] = useState<number | null>(null)
@@ -171,7 +179,7 @@ export function TurnaroundView({ version, onRedraw, words = '', onWords, busy, l
     <div className="turnaround-view">
       {typeof version.metrics.own_views_note === 'string' && <div className="tool-note small">{version.metrics.own_views_note}</div>}
       <div className="view-intro muted small">
-        We look at your character from every side so the 3D model gets the back right.{locked ? '' : ' If a view looks wrong, tick it; you can redraw several views together.'}
+        We look at your {assetWord(category)} from every side so the 3D model gets the back right.{locked ? '' : ' If a view looks wrong, tick it; you can redraw several views together.'}
         <Info term="term.turnaround" />
       </div>
       {[...editLoraApplied(version), ...editLoraNotes(version)].map((line) => (

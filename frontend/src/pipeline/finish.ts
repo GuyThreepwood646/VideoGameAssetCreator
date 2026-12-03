@@ -122,6 +122,14 @@ export function notMeasuredNotes(asset: Asset): string[] {
   return out
 }
 
+// Whether a finished asset is ready, for every line that says so: a "likely to show in the game" item means not ready.
+export function readiness(items: AttentionItem[]): { ready: boolean; title: string; status: string; next: string } {
+  const ready = !items.some((i) => i.tier === 'likely')
+  return ready
+    ? { ready, title: 'Your asset is ready', status: 'Your asset is ready to hand to the game.', next: 'Download the files or hand them to your game engine.' }
+    : { ready, title: 'Your asset is not ready yet', status: 'Your asset is not ready yet: something is likely to show in the game.', next: 'Fix what is likely to show before you use it; the files can still be downloaded as they are.' }
+}
+
 // How many failed checks count against the asset, by tier. The project card and its filter read this: a "likely" or a
 // "look" item means the asset needs a look; advice never does.
 export function assetAttention(asset: AssetSummary | Asset): { likely: number; look: number } {

@@ -125,7 +125,7 @@ export function ImageDrop({
             {value ? 'Choose another' : 'Choose a picture'}
           </button>
           {value && (
-            <button type="button" className="link small" disabled={disabled} onClick={() => onChange(null)}>
+            <button type="button" className="link small tap" disabled={disabled} onClick={() => onChange(null)}>
               Remove
             </button>
           )}

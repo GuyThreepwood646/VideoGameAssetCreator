@@ -32,6 +32,7 @@ export function FineTune({
   describedChange = '',
   resetNonce = 0,
   submitLabel,
+  applied = null,
 }: {
   stage: StageId
   schema: AdjustParam[]
@@ -40,7 +41,10 @@ export function FineTune({
   refData: RefData | null
   suggestion: Suggestion | null
   disabled: boolean
-  onSubmit: (params: Record<string, unknown>) => void
+  // A returned promise keeps the button busy until the new version was asked for.
+  onSubmit: (params: Record<string, unknown>) => void | Promise<unknown>
+  // The version the last Apply made, said beside the button until a setting is changed again.
+  applied?: { line: string; onShow: () => void } | null
   // A Fix that opens a tool (2.5): fill these params in and bring this setting into view; nothing runs.
   focus?: ToolFocus | null
   // The changed settings as they would be sent (null when nothing changed), so Make the change can take them too.
@@ -101,13 +105,17 @@ export function FineTune({
   const [values, setValues] = useState<Record<string, unknown>>(initial)
   useEffect(() => setValues(initial), [initial])
 
-  const set = (k: string, v: unknown) =>
+  const [sending, setSending] = useState(false)
+  const [touched, setTouched] = useState(false)
+  const set = (k: string, v: unknown) => {
+    setTouched(true)
     setValues((s) => {
       const next = { ...s, [k]: v }
       // A setting that only works with another one goes off with it, so a stale "on" is never sent.
       for (const [dep, on] of Object.entries(DEPENDS_ON)) if (on.clear && on.param === k && !on.isOn(v) && dep in next && next[dep]) next[dep] = false
       return next
     })
+  }
   // Why a setting cannot be used right now (it needs another setting, or an earlier step already did its job).
   const step2Posed = stage === 'mesh' && poseReadyUpstream(asset, target)
   const blockedReason = (name: string): string | null => {
@@ -235,7 +243,11 @@ export function FineTune({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!changed.length && !submitLabel) return
-    onSubmit(changed.length ? collect() : {})
+    setTouched(false)
+    const sent = onSubmit(changed.length ? collect() : {})
+    if (!sent) return
+    setSending(true)
+    void sent.finally(() => setSending(false))
   }
   const pendingKey = changed.length ? JSON.stringify(collect()) : ''
   useEffect(() => {
@@ -519,14 +531,22 @@ export function FineTune({
         </Disclosure>
       )}
       <div className="row-gap">
-        <button type="submit" disabled={disabled || (!changed.length && !submitLabel)} title={submitLabel ? 'Builds this step with the settings shown' : withText ? 'Re-runs with these settings and the change you described' : 'Re-runs with these settings'}>
-          {submitLabel ?? (withText ? 'Apply both and re-run' : 'Apply and re-run')}
+        <button type="submit" disabled={disabled || sending || (!changed.length && !submitLabel)} title={submitLabel ? 'Builds this step with the settings shown' : withText ? 'Re-runs with these settings and the change you described' : 'Re-runs with these settings'}>
+          {sending ? 'Applying...' : submitLabel ?? (withText ? 'Apply both and re-run' : 'Apply and re-run')}
         </button>
         <button type="button" disabled={!changed.length} onClick={() => setValues(initial)}>
           Reset
         </button>
         <span className="muted small">{withText && changed.length ? 'Your described change goes with it. ' : ''}{changed.length ? `${changed.length} changed: ${changed.map((p) => `${paramPlain(p.name, p.label)}: ${changeText(p, initial[p.name])} to ${changeText(p, values[p.name])}`).join(', ')}` : submitLabel ? 'the usual settings for your look and platform' : 'no changes yet'}</span>
       </div>
+      {applied && !sending && !touched && (
+        <div className="row-gap small applied-line" role="status">
+          <span className="ok-text">{applied.line}</span>
+          <button type="button" className="link small tap" onClick={applied.onShow}>
+            Show it
+          </button>
+        </div>
+      )}
     </form>
   )
 }

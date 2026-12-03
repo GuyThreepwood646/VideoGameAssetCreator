@@ -741,9 +741,10 @@ def platforms() -> list[dict[str, Any]]:
 
 
 @app.get("/api/stages")
-def stages_(db: Session = Depends(get_session)) -> list[dict[str, Any]]:
-    # estimate_seconds: the median of the last runs on this machine when there are some, else the default in guidance.
-    return estimates.with_history(db, reference.stages())
+def stages_(category: str | None = None, db: Session = Depends(get_session)) -> list[dict[str, Any]]:
+    # estimate_seconds: from the last runs on this machine when there are some (of this category when it is given), else
+    # the default in guidance.
+    return estimates.with_history(db, reference.stages(), category)
 
 
 @app.get("/api/check-tiers")

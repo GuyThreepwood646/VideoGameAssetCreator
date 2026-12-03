@@ -80,15 +80,15 @@ FACING_STOP_REASON = (
     "The two ways of working out which way the character faces disagree by about {value} degrees: the outline of the "
     "drawn views says one thing and where the feet point says another. The character may be facing the wrong way. "
     "Look at the clean-up step (step 4) and its facing check, and turn the character with its fix if it is wrong; or press "
-    "Resume to carry on as it is.")
+    "\"Continue anyway\" to carry on as it is.")
 FACING_OFF_STOP_REASON = (
     "The model may face the wrong way: the outline of the drawn views puts its front about {value} degrees from where it "
     "was left, and the app was not sure enough to turn it. Look at the clean-up step (step 4) and its facing check, and "
-    "turn the model with its fix if it is side-on or backwards; or press Resume to carry on as it is.")
+    "turn the model with its fix if it is side-on or backwards; or press \"Continue anyway\" to carry on as it is.")
 FACING_UNSURE_STOP_REASON = (
     "The app could not tell the character's front from its back: its outline looks almost the same both ways round, and "
     "nothing else settled it. It kept the side the 3D step built as the front. Look at the clean-up step (step 4) and its "
-    "facing check; if the face is on the back, turn it round with the check's fix; or press Resume to carry on as it is.")
+    "facing check; if the face is on the back, turn it round with the check's fix; or press \"Continue anyway\" to carry on as it is.")
 
 
 def _facing_stop_reason(c: dict[str, Any]) -> str:
@@ -106,10 +106,10 @@ FACE_HELD_STOP_REASON = (
     "model's face well enough (fit {value} of 1, needs {limit}). The character may be left with a blurry or less "
     "accurate face. Painting it again will not change this. Look at the clean-up step (step 4); building the 3D model "
     "again can give a face the picture fits, or use a clearer picture of the face looking straight at the camera; or "
-    "press Resume to carry on as it is.")
+    "press \"Continue anyway\" to carry on as it is.")
 BODY_MARKS_STOP_REASON = (
     "Please check the marks on the body before the 3D steps: the app is not sure where some joints are. Look at Mark the "
-    "body in the side views step (step 2), drag any mark that is wrong, remove one whose joint you cannot see, or press These look right, then press Resume.")
+    "body in the side views step (step 2), drag any mark that is wrong, remove one whose joint you cannot see, or press These look right, then press \"Continue anyway\".")
 POSE_STOP_ASK_TAIL = (
     " Autopilot never redraws the pose on its own, because a redraw can change your character.")
 POSE_STOP_OFFER = (
@@ -184,7 +184,7 @@ def attention_reason(v: Version, stop_on: str) -> str | None:
                                        limit=f"{limit:g}" if isinstance(limit, (int, float)) else limit))
                 break
     if likely:
-        likely.append("Look at this step's checks; press Resume to carry on as it is.")
+        likely.append("Look at this step's checks; press \"Continue anyway\" to carry on as it is.")
     return " ".join([*likely, *out]) or None
 
 

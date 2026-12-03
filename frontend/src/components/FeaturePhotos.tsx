@@ -138,7 +138,7 @@ export function FeaturePhotos({ slots, onChange, startFrom, category, disabled =
                 ) : (
                   <span />
                 )}
-                <button type="button" className="link small" disabled={disabled} onClick={() => onChange(slots.filter((x) => x.key !== s.key))}>
+                <button type="button" className="link small tap" disabled={disabled} onClick={() => onChange(slots.filter((x) => x.key !== s.key))}>
                   remove
                 </button>
               </div>

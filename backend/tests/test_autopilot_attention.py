@@ -58,10 +58,10 @@ def test_the_two_conditions_are_not_block_severity():
 def test_each_condition_stops_under_block_with_a_plain_message():
     r = autopilot.attention_reason(_v(checks=[facing_fail()]), "block")
     assert r.startswith("The two ways of working out which way the character faces disagree by about 180 degrees")
-    assert "facing the wrong way" in r and "Resume" in r and "step 4" in r
+    assert "facing the wrong way" in r and "Continue anyway" in r and "step 4" in r
     r = autopilot.attention_reason(_v(checks=[held_face()]), "block")
     assert r.startswith("The face was left as it was") and "fit 0.4 of 1, needs 0.65" in r
-    assert "clearer picture" in r and "will not change this" in r and "Resume" in r
+    assert "clearer picture" in r and "will not change this" in r and "Continue anyway" in r
     both = autopilot.attention_reason(_v(checks=[facing_fail(), held_face()]), "block")
     assert "facing the wrong way" in both and "left as it was" in both
 
@@ -274,3 +274,11 @@ def test_choosing_the_pose_fix_keeps_the_picture_and_builds_step_2_from_it(clien
     assert full["selected"]["concept"] == vid
     turn = full["stages"]["turnaround"]
     assert turn and turn[0]["params"].get("pose_ready") is True and turn[0]["parent_version_id"] == vid
+
+
+def test_a_pause_on_a_finished_step_names_the_button_its_card_has():
+    reasons = [autopilot.FACING_STOP_REASON, autopilot.FACING_OFF_STOP_REASON, autopilot.FACING_UNSURE_STOP_REASON,
+               autopilot.FACE_HELD_STOP_REASON, autopilot.BODY_MARKS_STOP_REASON]
+    for r in reasons:
+        assert '"Continue anyway"' in r and "Resume" not in r
+

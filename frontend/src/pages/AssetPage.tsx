@@ -12,6 +12,7 @@ import { JobLog } from '../components/JobLog'
 import { Disclosure, ErrorText, Field, SubmitTextarea, type FixRequest, PanelClose } from '../components/ui'
 import { useEvents } from '../events'
 import { autopilotLine, autopilotSecondsLeft, fmtDuration, humanError, MODEL_IMPORT_SECONDS, plainJargon, platformPlain, stageEstimate, stageGerund, stagePlain, stagePlainFor, stageTech, suggestFallback, VARIANT_EXAMPLES } from '../help'
+import { attentionItems, readiness } from '../pipeline/finish'
 import { autopilotKeep, autopilotStage, continueKeepsPaused, isAutopilotActive, type AutopilotActions } from '../pipeline/AutopilotPanel'
 import { ItemsPanel } from '../pipeline/ItemsPanel'
 import { HairRailLine, HairRebuildNote, HairSettingPanel, useHairPanel } from '../pipeline/HairSetting'
@@ -34,8 +35,8 @@ export default function AssetPage() {
   const { aid = '', stage: stageParam } = useParams()
   const navigate = useNavigate()
   const stage: StageId = STAGES.includes(stageParam as StageId) ? (stageParam as StageId) : 'concept'
-  const { ref } = useRefData()
   const [asset, setAsset] = useState<Asset | null>(null)
+  const { ref } = useRefData(asset?.category)
   const [jobs, setJobs] = useState<Job[]>([])
   const [error, setError] = useState<unknown>(null)
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null)
@@ -726,8 +727,8 @@ function statusLine(asset: Asset, jobs: Job[], ref: RefData | null, suggestion: 
       const until = STAGES.includes(autopilot.until_stage as StageId) ? (autopilot.until_stage as StageId) : 'export'
       const left = s ? autopilotSecondsLeft(s, queued ? 0 : (apJob?.progress ?? 0), until, ref?.stages, suggestion?.estimates) : null
       const wait = waitNote(apJob)
-      if (wait && s) return { text: `Autopilot: ${stageGerund(s)}, ${wait}.`, tone: 'ok' }
-      return { text: autopilotLine(s, left, { queued }) + '.', tone: 'ok' }
+      if (wait && s) return { text: `Autopilot: ${stageGerund(s, asset.category)}, ${wait}.`, tone: 'ok' }
+      return { text: autopilotLine(s, left, { queued, category: asset.category }) + '.', tone: 'ok' }
     }
     return { text: `Autopilot ${autopilot.status === 'paused' ? 'paused' : 'stopped'}${s ? ` at "${stagePlain(s)}"` : ''}: ${plainJargon(autopilot.reason) || 'it needs you.'}`, tone: autopilot.status === 'paused' ? 'warn' : 'bad' }
   }
@@ -737,12 +738,12 @@ function statusLine(asset: Asset, jobs: Job[], ref: RefData | null, suggestion: 
     const importing = job.kind === 'mesh.upload'
     if (job.status === 'queued') {
       const wait = waitNote(job)
-      return { text: `${importing ? 'Reading your 3D model' : s ? stageGerund(s) : 'Working'}: ${wait ?? `waiting ${importing ? 'its turn' : 'for the graphics card'}`}${step ? `, ${step}` : ''}.`, tone: 'warn' }
+      return { text: `${importing ? 'Reading your 3D model' : s ? stageGerund(s, asset.category) : 'Working'}: ${wait ?? `waiting ${importing ? 'its turn' : 'for the graphics card'}`}${step ? `, ${step}` : ''}.`, tone: 'warn' }
     }
     if (importing) return { text: `Reading your 3D model, ${fmtDuration(MODEL_IMPORT_SECONDS * (1 - (job.progress ?? 0)))} left${step ? `, ${step}` : ''}.`, tone: 'ok' }
     const est = s ? stageEstimate(s, ref?.stages.find((x) => x.id === s), suggestion?.estimates) : 120
     const left = est * (1 - (job.progress ?? 0))
-    return { text: `${s ? stageGerund(s) : 'Working'}, ${fmtDuration(left)} left${step ? `, ${step}` : ''}.`, tone: 'ok' }
+    return { text: `${s ? stageGerund(s, asset.category) : 'Working'}, ${fmtDuration(left)} left${step ? `, ${step}` : ''}.`, tone: 'ok' }
   }
   const sorted = jobs.slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
   const last = sorted[0]
@@ -752,6 +753,9 @@ function statusLine(asset: Asset, jobs: Job[], ref: RefData | null, suggestion: 
     const s = stageOfJob(last, asset)
     return { text: `${s ? stagePlain(s) + ': ' : ''}${humanError(last.error)}`, tone: 'bad', raw: last.error ?? undefined }
   }
-  if (done === steps.length) return { text: `${autopilot?.status === 'done' ? 'Autopilot finished. ' : 'Finished. '}Your asset is ready to hand to the game.`, tone: 'ok' }
+  if (done === steps.length) {
+    const state = readiness(attentionItems(asset))
+    return { text: `${autopilot?.status === 'done' ? 'Autopilot finished. ' : 'Finished. '}${state.status}`, tone: state.ready ? 'ok' : 'warn' }
+  }
   return { text: `Nothing running. ${done} of ${steps.length} steps done.`, tone: 'none' }
 }

@@ -21,7 +21,19 @@ export function loadRefData(): Promise<RefData> {
   return cached
 }
 
-export function useRefData(): { ref: RefData | null; error: unknown } {
+const stagesByCategory = new Map<string, Promise<StageInfo[]>>()
+function loadStages(category: string): Promise<StageInfo[]> {
+  let got = stagesByCategory.get(category)
+  if (!got) {
+    got = api.stages(category)
+    stagesByCategory.set(category, got)
+    got.catch(() => stagesByCategory.delete(category))
+  }
+  return got
+}
+
+// With a category, `stages` carries that kind of asset's own time estimates once they have loaded.
+export function useRefData(category?: string): { ref: RefData | null; error: unknown } {
   const [ref, setRef] = useState<RefData | null>(null)
   const [error, setError] = useState<unknown>(null)
   useEffect(() => {
@@ -34,7 +46,16 @@ export function useRefData(): { ref: RefData | null; error: unknown } {
       alive = false
     }
   }, [])
-  return { ref, error }
+  const [own, setOwn] = useState<{ category: string; stages: StageInfo[] } | null>(null)
+  useEffect(() => {
+    if (!category) return
+    let alive = true
+    loadStages(category).then((stages) => alive && setOwn({ category, stages }), () => {})
+    return () => {
+      alive = false
+    }
+  }, [category])
+  return { ref: ref && own && own.category === category ? { ...ref, stages: own.stages } : ref, error }
 }
 
 export function platformLabel(ref: RefData | null, id: string): string {

@@ -121,7 +121,7 @@ export function SizeSetting({ asset, onSaved, onError }: { asset: Asset; onSaved
       Size: {line}{' '}
       <button
         type="button"
-        className="link small"
+        className="link small tap"
         aria-expanded={open}
         onClick={() => {
           setValue(asset.size ?? null)

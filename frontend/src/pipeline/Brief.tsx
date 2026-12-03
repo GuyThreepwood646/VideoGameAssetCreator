@@ -60,7 +60,7 @@ export function DescriptionEdit({
         {empty && emptyText ? <span className="muted">{emptyText}</span> : <span className="brief-text">{current}</span>}
         <button
           type="button"
-          className="link small rail-edit-btn"
+          className="link small rail-edit-btn tap"
           aria-label={isName ? 'Rename this asset' : empty ? 'Add a description' : 'Edit the description'}
           onClick={() => {
             setText(current)
