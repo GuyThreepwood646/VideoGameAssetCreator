@@ -32,7 +32,7 @@ export function HoverCard({ open, value, dirty, busy, saved, onOpen, onChange, o
     <section className="card" aria-label="How it hovers">
       <h3>How it hovers</h3>
       <p className="muted small">
-        A loop for something that floats. X is side to side, Y is up and down, Z is forward and back (the directions Unity uses). Run Make it move again after you save to see the change.
+        A loop for something that floats. X is side to side, Y is forward and back, Z is up and down. Speed sets how fast it all plays. Run Make it move again after you save to see the change.
       </p>
       <HoverControls value={value} onChange={onChange} />
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>

@@ -165,12 +165,13 @@ Behaviour notes (2026-11-04 audit)
   and each wheel in `moving_parts` has its `radius` (metres) and `place` (`front left`).
   Points placed on a vehicle's wheels add to the wheels the search finds; `moving_parts.json` lists points that cut nothing
   (`not_cut`: point and why) and places where a wheel was expected and not found (`missing`).
-- Hover: asset create and update take `hover` ({bob_x, bob_y, bob_z, tilt, circle}): `bob_x` side to side, `bob_y` up and
-  down, `bob_z` forward and back (Unity's axes, Y up) and `tilt`, each 0 to 1, and `circle` true or false (`bob_x` and
-  `bob_z` take turns, so the object goes round; needs both above 0). All sliders 0 or null is off. Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,
-  levitate, drone) starts at bob_y 0.3, and a boat at bob_y 0.3 plus tilt 0.3, for a category with no skeleton (prop_rigid,
+- Hover: asset create and update take `hover` ({bob_x, bob_y, bob_z, tilt, circle, speed}): `bob_x` side to side, `bob_y`
+  forward and back, `bob_z` up and down (Z is always up) and `tilt`, each 0 to 1, `circle` true or false (`bob_x` and
+  `bob_y` take turns, so the object goes round; needs both above 0), and `speed` 0 to 1 (0 half speed, 0.5 the default
+  2 second loop, 1 double speed; speed alone does not turn hover on). All sliders 0 or null is off. Any motion on turns `make_it_move` on. Without it, a description that names something that floats (hover, float,
+  levitate, drone) starts at bob_z 0.3, and a boat at bob_z 0.3 plus tilt 0.3, for a category with no skeleton (prop_rigid,
   prop_articulated, vehicle, environment); a vehicle goes by `movement` (`hover` bobs, `water` bobs and tilts, `rotors` without wings or ground gear bobs). Asset JSON shows `hover`. The rig step reads the version's `hover` first, else
-  the asset's; the clip is one whole-object loop named `hover` (2 seconds: each motion repeats twice in it; in a circle, `bob_x` and `bob_z` once).
+  the asset's; the clip is one whole-object loop named `hover` (2 seconds at speed 0.5, 4 at 0, about 1 at 1: each motion repeats twice in it; in a circle, `bob_x` and `bob_y` once).
 - Stage run parents: the kept version of the previous stage, walking back only over stages the category lists in `skips` (material skips turnaround) and the rig step ("rig", Make it move) when the asset's `make_it_move` is false (asset create takes `make_it_move` bool; else on when a typed part is a moving one, else the category default; PUT /api/assets/{id} takes it too; a variant copies its base asset's; asset JSON shows it, true for assets made before it existed). Missing a stage the category needs gives 409 naming that stage.
 - Stage params are validated against the Adjust schema (400 with a plain message). The forms a step records are accepted back: `lods` as a list of numbers (kept as comma-separated text) and, in `moves`, `turn_left` and `turn_right`; mask_png must be base64 PNG data; unity_project_path must be an existing Unity project folder.
 - The API refuses foreign Origin headers on state-changing requests, unknown Host headers, and foreign-origin websocket connections. The SQLite database is never served from /api/library.
@@ -395,9 +396,9 @@ create and update calls take the same list. The asset's parts are shown as `part
 where a row is still in the old label form.
 
 - `GET /api/versions/{vid}/parts`: `{version_id, category, parts [{name, kind, location (x, y, z in metres, rig GLB rest
-  pose, y up) or null}], placed [...], applies_to_rig, hover ({bob_x, bob_y, bob_z, tilt, circle} or null)}`. `hover` is the version's own, else the asset's. Any version; `applies_to_rig` is true on a rig version.
+  pose, y up) or null}], placed [...], applies_to_rig, hover ({bob_x, bob_y, bob_z, tilt, circle, speed} or null)}`. `hover` is the version's own, else the asset's. Any version; `applies_to_rig` is true on a rig version.
 - `PUT /api/versions/{vid}/parts` with `{parts: [{name, kind?, location?}], hover?}`: replaces this version's placed parts. `hover` holds
-  the Hover settings (`bob_x`, `bob_y`, `bob_z`, `tilt`, each 0 to 1, 0 is off; `circle` true or false) stored with the parts in
+  the Hover settings (`bob_x`, `bob_y`, `bob_z`, `tilt`, each 0 to 1, 0 is off; `circle` true or false; `speed` 0 to 1) stored with the parts in
   `parts.json`; left out, the version keeps its current values. Rig versions only (409 when not done, 400 otherwise). Each name must be a declared part of the asset with the same kind;
   a location is three numbers within 5 metres of the model's centre. The rig step reads `parts.json` when it runs the
   spring bones: a sway part with a location gets a chain at its region even where the search found none, and

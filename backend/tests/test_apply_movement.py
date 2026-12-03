@@ -21,7 +21,7 @@ def test_wheels_answer_adds_the_wheels_part():
 
 
 def test_does_not_move_takes_moving_parts_and_hover_off():
-    a = car(movement=["hover"], hover={"bob_y": 0.5})
+    a = car(movement=["hover"], hover={"bob_z": 0.5})
     declared_parts.apply_movement(a, ["none"], keep_parts=False, keep_hover=False)
     assert a.movement == ["none"] and a.make_it_move is False and a.hover is None
     assert not any(p["kind"] in declared_parts.MOVING_KINDS for p in a.parts)
@@ -45,6 +45,6 @@ def test_the_same_answer_or_another_category_changes_nothing():
 
 
 def test_kept_parts_and_hover_stay_when_asked():
-    a = car(parts=[{"name": "door", "kind": "hinge"}], hover={"bob_y": 0.9})
+    a = car(parts=[{"name": "door", "kind": "hinge"}], hover={"bob_z": 0.9})
     declared_parts.apply_movement(a, ["hover"], keep_parts=True, keep_hover=True)
-    assert a.parts == [{"name": "door", "kind": "hinge"}] and a.hover == {"bob_y": 0.9}
+    assert a.parts == [{"name": "door", "kind": "hinge"}] and a.hover == {"bob_z": 0.9}

@@ -86,23 +86,26 @@ class PartError(ValueError):
 
 
 # Hover: a whole-object loop on an object with no skeleton, made in code (blender/moving_parts.py). Four
-# motions, one slider each (0 = off, 1 = a lot); they mix freely, and all four at 0 makes no clip. Axes are Unity's
-# (y up):
+# motions, one slider each (0 = off, 1 = a lot); they mix freely, and all four at 0 makes no clip. Z is always up:
 #   bob_x  side to side
-#   bob_y  up and down
-#   bob_z  forward and back
+#   bob_y  forward and back
+#   bob_z  up and down
 #   tilt   rocking in place (roll and pitch), like a boat at anchor, and leaning the way it travels on the level
-# and one tick, circle: bob_x and bob_z take turns, so the object goes round (it needs both above 0).
+# one tick, circle: bob_x and bob_y take turns, so the object goes round (it needs both above 0); and speed, 0 (half
+# speed, a 4 second loop) to 1 (double speed, a 1 second loop), 0.5 the 2 second loop. Speed alone does not turn hover on.
 HOVER_MOTIONS = ("bob_x", "bob_y", "bob_z", "tilt")
 HOVER_CIRCLE = "circle"
-HOVER_NAMES = {"bob_x": "Bob X", "bob_y": "Bob Y", "bob_z": "Bob Z", "tilt": "Tilt"}
+HOVER_SPEED = "speed"
+HOVER_SPEED_START = 0.5
+HOVER_NAMES = {"bob_x": "Bob X", "bob_y": "Bob Y", "bob_z": "Bob Z", "tilt": "Tilt", HOVER_SPEED: "Speed"}
 HOVER_RANGE = (0.0, 1.0)
-HOVER_OFF: dict[str, float | bool] = {**{m: 0.0 for m in HOVER_MOTIONS}, HOVER_CIRCLE: False}
+HOVER_OFF: dict[str, float | bool] = {**{m: 0.0 for m in HOVER_MOTIONS}, HOVER_CIRCLE: False,
+                                      HOVER_SPEED: HOVER_SPEED_START}
 # A floating word starts a gentle up-and-down bob; a boat word adds tilt (the values the person sets win).
 HOVER_WORDS = ("hover", "hovers", "hovering", "hovercraft", "float", "floats", "floating", "levitate", "levitates",
                "levitating", "boat", "boats", "drone", "drones")
 HOVER_BOAT_WORDS = ("boat", "boats")
-HOVER_START = {"float": {"bob_y": 0.3}, "boat": {"bob_y": 0.3, "tilt": 0.3}}
+HOVER_START = {"float": {"bob_z": 0.3}, "boat": {"bob_z": 0.3, "tilt": 0.3}}
 HOVER_CATEGORIES = ("prop_rigid", "prop_articulated", "vehicle", "environment")
 FILE_HOVER = "hover"  # the key in parts.json that holds the hover settings
 
@@ -475,25 +478,30 @@ def hover_on(values: dict[str, float | bool] | None) -> bool:
 
 
 def hover_values(v: dict[str, Any] | None) -> dict[str, float | bool]:
-    """Stored hover settings with every key present: a missing slider is 0, a missing circle is off."""
+    """Stored hover settings with every key present: a missing slider is 0, a missing circle is off, a missing speed is
+    the middle."""
     v = v or {}
-    return {**{m: float(v.get(m, 0.0)) for m in HOVER_MOTIONS}, HOVER_CIRCLE: bool(v.get(HOVER_CIRCLE, False))}
+    return {**{m: float(v.get(m, 0.0)) for m in HOVER_MOTIONS}, HOVER_CIRCLE: bool(v.get(HOVER_CIRCLE, False)),
+            HOVER_SPEED: float(v.get(HOVER_SPEED, HOVER_SPEED_START))}
 
 
 def clean_hover(v: Any) -> dict[str, float | bool] | None:
-    """The four slider values, each 0 to 1, and the circle tick. None when not given. Missing values count as off."""
+    """The four slider values, each 0 to 1, the circle tick and the speed (0 to 1). None when not given. Missing
+    sliders count as off, a missing speed as the middle."""
     if v is None:
         return None
     if not isinstance(v, dict):
-        raise PartError("Hover is Bob X, Bob Y, Bob Z and Tilt, each a number from 0 to 1, and circle, true or false.")
+        raise PartError("Hover is Bob X, Bob Y, Bob Z, Tilt and Speed, each a number from 0 to 1, and circle, true or "
+                        "false.")
     unknown = set(v) - set(HOVER_OFF)
     if unknown:
-        raise PartError(f"Unknown hover setting '{sorted(unknown)[0]}'. Use bob_x, bob_y, bob_z, tilt or circle.")
+        raise PartError(f"Unknown hover setting '{sorted(unknown)[0]}'. Use bob_x, bob_y, bob_z, tilt, circle or speed.")
     circle = v.get(HOVER_CIRCLE, False)
     if not isinstance(circle, bool):
         raise PartError("Move in a circle is true or false.")
     sliders = {m: _number(v.get(m, 0.0), *HOVER_RANGE, f"The {HOVER_NAMES[m]} slider") for m in HOVER_MOTIONS}
-    return {**sliders, HOVER_CIRCLE: circle}
+    speed = _number(v.get(HOVER_SPEED, HOVER_SPEED_START), *HOVER_RANGE, "The Speed slider")
+    return {**sliders, HOVER_CIRCLE: circle, HOVER_SPEED: speed}
 
 
 def default_angle(name: str) -> float:

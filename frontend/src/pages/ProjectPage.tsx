@@ -1027,7 +1027,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
       )}
       {hoverCategory(category) && !asksMovement && (
         <div className="col" style={{ gap: 6 }}>
-          <label className="check-item" title="A loop for something that floats: bob side to side, up and down, forward and back, and tilt, mixed as you like">
+          <label className="check-item" title="A loop for something that floats: bob side to side, forward and back, up and down, and tilt, mixed as you like, at the speed you choose">
             <input type="checkbox" checked={hoverShown} onChange={(e) => setHoverTick(e.target.checked)} />
             <span>
               Hover <span className="muted small">(a loop for something that floats; turning it on also turns Make it move on)</span>

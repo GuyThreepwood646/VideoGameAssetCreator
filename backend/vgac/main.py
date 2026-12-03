@@ -207,12 +207,13 @@ class DeclaredPartIn(BaseModel):
 
 
 class HoverIn(BaseModel):
-    """The Hover settings (declared_parts.HOVER_OFF): each slider 0 (off) to 1 (a lot), and the circle tick."""
+    """The Hover settings (declared_parts.HOVER_OFF): each slider 0 (off) to 1 (a lot), the circle tick and the speed."""
     bob_x: float = Field(default=0.0, ge=0.0, le=1.0)  # side to side
-    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down
-    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
+    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
+    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down (z is always up)
     tilt: float = Field(default=0.0, ge=0.0, le=1.0)
-    circle: bool = False  # bob_x and bob_z take turns, so the object goes round
+    circle: bool = False  # bob_x and bob_y take turns, so the object goes round
+    speed: float = Field(default=0.5, ge=0.0, le=1.0)  # 0 half speed, 0.5 the 2 second loop, 1 double speed
 
 
 def _movement(value: list[str] | None, category: str) -> list[str] | None:
@@ -252,7 +253,7 @@ class AssetIn(BaseModel):
     face_matters: bool | None = None
     # "Make it move" on or off (db.Asset.make_it_move); None = the category's default (off for a solid object or building).
     make_it_move: bool | None = None
-    # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, and circle; None = the description
+    # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, circle and speed; None = the description
     # decides (declared_parts.default_hover).
     hover: HoverIn | None = None
     # "How does it move?" for a vehicle (declared_parts.MOVEMENTS); None or empty = the description decides.

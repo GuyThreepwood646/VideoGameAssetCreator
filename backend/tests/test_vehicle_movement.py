@@ -13,8 +13,8 @@ from vgac import reference
 from vgac.stages import concept
 
 WHEELS = [{"name": "wheels", "kind": "spin"}]
-BOB = {"bob_y": 0.3}
-ROCK = {"bob_y": 0.3, "tilt": 0.3}
+BOB = {"bob_z": 0.3}
+ROCK = {"bob_z": 0.3, "tilt": 0.3}
 # answer: (a phrase of the step 1 sentence, the terms kept out, the starting parts, the starting hover)
 EXPECTED = {
     "wheels": ("wheels are clearly visible", "", WHEELS, None),
@@ -154,7 +154,8 @@ def _make(client, pid, **more):
 
 
 def _hover(asset):
-    return {k: v for k, v in (asset["hover"] or {}).items() if v}
+    """The motions that are on (speed, which is always set, left out)."""
+    return {k: v for k, v in (asset["hover"] or {}).items() if v and k != "speed"}
 
 
 def test_the_answer_is_stored_and_changing_it_moves_the_parts_and_the_hover(api):
@@ -175,7 +176,7 @@ def test_the_answer_is_stored_and_changing_it_moves_the_parts_and_the_hover(api)
 
 def test_a_tuned_hover_and_typed_parts_survive_a_new_answer(api):
     client, pid = api
-    tuned = {"bob_x": 0.0, "bob_y": 0.8, "bob_z": 0.0, "tilt": 0.0, "circle": False}
+    tuned = {"bob_x": 0.0, "bob_z": 0.8, "bob_y": 0.0, "tilt": 0.0, "circle": False, "speed": 0.5}
     a = _make(client, pid, movement=["hover"], hover=tuned, parts=[{"name": "hatch", "kind": "hinge"}]).json()
     b = client.put(f"/api/assets/{a['id']}", json={"movement": ["hover", "wheels"]}).json()
     assert b["hover"] == tuned

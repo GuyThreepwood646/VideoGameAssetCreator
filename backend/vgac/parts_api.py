@@ -41,12 +41,13 @@ class PlacedIn(BaseModel):
 
 
 class HoverValues(BaseModel):
-    """The Hover settings on a version (declared_parts.HOVER_OFF): each slider 0 to 1, and the circle tick."""
+    """The Hover settings on a version (declared_parts.HOVER_OFF): each slider 0 to 1, the circle tick and the speed."""
     bob_x: float = Field(default=0.0, ge=0.0, le=1.0)  # side to side
-    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down
-    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
+    bob_y: float = Field(default=0.0, ge=0.0, le=1.0)  # forward and back
+    bob_z: float = Field(default=0.0, ge=0.0, le=1.0)  # up and down (z is always up)
     tilt: float = Field(default=0.0, ge=0.0, le=1.0)
-    circle: bool = False  # bob_x and bob_z take turns, so the object goes round
+    circle: bool = False  # bob_x and bob_y take turns, so the object goes round
+    speed: float = Field(default=0.5, ge=0.0, le=1.0)  # 0 half speed, 0.5 the 2 second loop, 1 double speed
 
 
 class PartsIn(BaseModel):

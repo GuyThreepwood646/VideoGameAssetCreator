@@ -929,10 +929,10 @@ def test_shape_routes_refuse_bad_parameters_before_any_work(client):
 def test_put_asset_with_hover_answers_200(client):
     p = client.post("/api/projects", json={"name": "Hover"}).json()
     a = client.post(f"/api/projects/{p['id']}/assets", json={"name": "lamp", "category": "prop_articulated", "style_preset": "painted", "prompt": "a lamp"}).json()
-    r = client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0.5, "bob_y": 0.5, "bob_z": 0, "tilt": 0, "circle": False}})
+    r = client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0.5, "bob_z": 0.5, "bob_y": 0, "tilt": 0, "circle": False}})
     assert r.status_code == 200, r.text
     assert r.json()["make_it_move"] is True
-    assert client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0, "bob_y": 0, "bob_z": 0, "tilt": 0, "circle": False}}).status_code == 200
+    assert client.put(f"/api/assets/{a['id']}", json={"hover": {"bob_x": 0, "bob_z": 0, "bob_y": 0, "tilt": 0, "circle": False}}).status_code == 200
 
 
 def test_library_file_answers_304_only_while_unchanged(client, settings):

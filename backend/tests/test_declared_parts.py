@@ -142,15 +142,15 @@ def test_a_version_shows_the_assets_hover_until_it_saves_its_own(api):
     url = f"/api/versions/{ids['rig']}/parts"
     assert client.get(url).json()["hover"] is None
     with session_factory()() as db:
-        db.get(Asset, ids["asset"]).hover = {"bob_y": 0.3}  # as a floating description stores it
+        db.get(Asset, ids["asset"]).hover = {"bob_z": 0.3}  # as a floating description stores it
         db.commit()
-    full = {"bob_x": 0.0, "bob_y": 0.3, "bob_z": 0.0, "tilt": 0.0, "circle": False}
+    full = {"bob_x": 0.0, "bob_z": 0.3, "bob_y": 0.0, "tilt": 0.0, "circle": False, "speed": 0.5}
     assert client.get(url).json()["hover"] == full
-    off = dict(full, bob_y=0.0)
+    off = dict(full, bob_z=0.0)
     r = client.put(url, json={"parts": [], "hover": off})
     assert r.status_code == 200, r.text
     assert client.get(url).json()["hover"] == off  # saved as off, so the asset's setting does not come back
-    on = dict(off, bob_x=0.5, bob_z=0.5, circle=True)
+    on = dict(off, bob_x=0.5, bob_y=0.5, circle=True)
     assert client.put(url, json={"parts": [], "hover": on}).json()["hover"] == on
 
 
