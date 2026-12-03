@@ -139,6 +139,8 @@
    "save_as": "dino_v3_L_naf_fp32.safetensors",
    "publisher": true,
    "licence": "DINOv3 License (Meta); NAF code Apache-2.0",
+   "optin": "dinov3",
+   "licence_page": "https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
    "note": "Loaded by the four-view graph (backend/vgac/graphs/pixal3d.py). See the DINOv3 note in models.yaml. Size and SHA-256 are Hugging Face's, read 2026-11-29, and match the installed file."
   },
   "moge2": {
@@ -188,6 +190,8 @@
    "licence": "DINOv3 License (Meta), see the note in models.yaml",
    "extra": true,
    "required": true,
+   "optin": "dinov3",
+   "licence_page": "https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
    "note": "The TRELLIS.2 graph loads dino_v3_vit_l.safetensors (backend/vgac/graphs/trellis.py). It is listed in models.yaml (companions), so the app's own check looks for it."
   },
   "gemma3_12b": {
@@ -947,7 +951,8 @@
    "id": "starter",
    "name": "Starter set",
    "required": true,
-   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D) and the rig.",
+   "gate": "dinov3",
+   "what": "One character from start to finish: the picture, the side views, the cut-out, the 3D model (with the four-view builder used for people, Pixal3D) and the rig. Its 3D builders use Meta's DINOv3 image encoder, which comes under Meta's DINOv3 licence that you accept yourself.",
    "items": [
     "model:zturbo",
     "model:zimage_te",
@@ -1043,6 +1048,13 @@
    "notice": [
     "Gemma 3 is under Google's Gemma Terms of Use and Prohibited Use Policy: https://ai.google.dev/gemma/terms",
     "The app never accepts terms for you. Read them, and accept only if you agree."
+   ]
+  },
+  "dinov3": {
+   "phrase": "I accept the DINOv3 terms myself",
+   "notice": [
+    "The DINOv3 image encoder is under Meta's DINOv3 License: https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
+    "The TRELLIS.2 and Pixal3D 3D builders need it. The app never accepts terms for you. Read them, and accept only if you agree."
    ]
   }
  }
