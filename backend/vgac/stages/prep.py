@@ -747,8 +747,12 @@ async def make_glow(sc: StageContext, glb: Path, current: dict[str, Path], kept:
         if gl is not None:
             gains, lights, how = gl
         else:   # the finder, when installed; else the colour rule. Lit windows are named on buildings only
-            gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
-                                                  ctx=sc.ctx, **({} if seen is None else {"lights": False}))
+            t1 = time.monotonic()
+            try:
+                gains, lights, how = glow.finder_gains(sc.settings, kept, sc.dir / "glow", windows=building,
+                                                      ctx=sc.ctx, **({} if seen is None else {"lights": False}))
+            finally:   # its own part of glow_map: the finder on every fitted view can be most of it
+                steptime.add(sc, "glow_finder", time.monotonic() - t1)
         more: dict[str, Any] = {}
         if seen is not None and asked is not None:
             gains, more["lit"], asked["night"] = glow.seen_lit(kept, seen, gains, sc.dir / "glow")
@@ -985,7 +989,8 @@ async def remove_light(sc: StageContext, glb: Path, maps: dict[str, Path], hf: d
             hair_found = bool(hair_tris.any())
         except Exception:  # noqa: BLE001  (the black guard still holds the hair)
             hair_tris = None
-    r = await asyncio.to_thread(lightfix.run, glb, maps["base_color"], sc.dir / "light", hair_tris, hair_found)
+    with steptime.part(sc, "light_removal"):
+        r = await asyncio.to_thread(lightfix.run, glb, maps["base_color"], sc.dir / "light", hair_tris, hair_found)
     sc.set_metrics(**r["metrics"])
     if r["files"].get("base_color"):
         await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=r["files"]["base_color"])

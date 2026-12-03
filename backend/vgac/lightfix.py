@@ -186,24 +186,21 @@ def measure(surf: Surface, base: np.ndarray) -> dict[str, Any]:
 
 def _lowpass(surf: Surface, v: np.ndarray, cell: float, passes: int = 3, r: int = 2) -> np.ndarray:
     """v (one value per texel) smoothed along the surface: averaged in cells of `cell` metres, box-blurred `passes` times
-    with radius r cells, read back trilinearly (srcproject.surface_correction for one channel and even weights)."""
+    with radius r cells, read back trilinearly (srcproject.surface_correction for one channel and even weights). The
+    cells are srcproject._Cells, so a large model's grid is held only round its surface."""
+    from . import srcproject  # noqa: PLC0415  (as in Surface)
+
     key = ("grid", cell)
     if key not in surf.cache:
-        pos = surf.atlas.pos
-        lo = pos.min(0) - 3 * cell
-        f = (pos - lo) / cell
-        idx = np.floor(f).astype(np.int64)
-        dims = tuple(int(d) for d in idx.max(0) + 4)
-        flat = np.ravel_multi_index(tuple(idx.T), dims)
-        sn = np.bincount(flat, minlength=int(np.prod(dims))).astype(np.float64).reshape(dims)
-        for _ in range(passes):
-            sn = face._box3(sn, r)
-        surf.cache[key] = (flat, dims, sn, f - 0.5)
-    flat, dims, sn, fc = surf.cache[key]
-    sv = np.bincount(flat, weights=v, minlength=int(np.prod(dims))).reshape(dims)
+        surf.cache[key] = srcproject._Cells(surf.atlas, cell)
+    cells = surf.cache[key]
+    if not cells.fits(passes, r, v):
+        cells = srcproject._Cells(surf.atlas, cell, dense=True)
+    sn = cells.texels_near(passes, r)
+    sv = cells.total(v)
     for _ in range(passes):
-        sv = face._box3(sv, r)
-    return face._trilinear(sv / np.maximum(sn, 1e-9), fc)
+        sv = cells.box(sv, r)
+    return cells.read((sv / np.maximum(sn, 1e-9))[..., None], slice(None))[:, 0]
 
 
 def bands(lab: np.ndarray) -> np.ndarray:

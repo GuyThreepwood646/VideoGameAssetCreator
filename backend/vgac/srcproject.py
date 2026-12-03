@@ -50,7 +50,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 from PIL import Image
 
-from . import cheekfill, face, imaging, picture_view, redo
+from . import brickgrid, cheekfill, face, imaging, picture_view, redo
 
 SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
 PIC_N = 1024            # side the pictures are worked at when they come as they are
@@ -1151,34 +1151,56 @@ def surface_reach(category: str | None) -> tuple[float, float]:
     return SURFACE_REACH_RIGID if category == "prop_rigid" else SURFACE_REACH
 
 
-class _Cells:
-    """The grid cells of `cell` metres every texel of the atlas lies in, the gutter's too."""
+BRICKS_FROM = 4_000_000  # cells: a grid larger than this is held in bricks round the surface (brickgrid)
+BRICKS_SHARE = 0.5       # ... when the bricks hold at most this share of its cells
 
-    def __init__(self, atlas: Atlas, cell: float):
+
+class _Cells:
+    """The grid cells of `cell` metres every texel of the atlas lies in, the gutter's too. A large grid is held only in
+    the bricks round the texels (brickgrid.Bricks), with the same numbers wherever it is read; `dense` forces the
+    whole grid."""
+
+    def __init__(self, atlas: Atlas, cell: float, dense: bool = False):
         self.pos, self.cell = atlas.pos, cell
         self.lo = self.pos.min(0) - 3 * cell
         idx = np.floor((self.pos - self.lo) / cell).astype(int)
         self.dims = tuple(int(d) for d in idx.max(0) + 4)
-        self.size = int(np.prod(self.dims))
-        self.flat = np.ravel_multi_index(tuple(idx.T), self.dims)
+        full = int(np.prod(self.dims))
+        self.bricks = brickgrid.Bricks(idx, self.dims) if full > BRICKS_FROM and not dense else None
+        if self.bricks is not None and self.bricks.size > BRICKS_SHARE * full:  # most of the grid is near a texel anyway
+            self.bricks = None
+        self.size = full if self.bricks is None else self.bricks.size
+        self.flat = np.ravel_multi_index(tuple(idx.T), self.dims) if self.bricks is None else self.bricks.key(idx)
         self.near: dict[tuple[int, int], np.ndarray] = {}
+
+    def fits(self, passes: int, r: int, *values: np.ndarray) -> bool:
+        """Whether the bricks give the dense grid's numbers for these blurs of these values: every value finite (a
+        running sum through infinity or NaN is not that of the cells beside it) and no farther than brickgrid.REACH."""
+        return self.bricks is None or (passes * r <= brickgrid.REACH and all(np.isfinite(v).all() for v in values))
 
     def total(self, wt: np.ndarray | None = None) -> np.ndarray:
         """The sum of wt over the texels of each cell, or their number."""
+        if self.bricks is not None:
+            return self.bricks.total(self.flat, wt)
         return np.bincount(self.flat, weights=wt, minlength=self.size).reshape(self.dims)
+
+    def box(self, a: np.ndarray, r: int) -> np.ndarray:
+        """face._box3 of a grid made by total."""
+        return face._box3(a, r) if self.bricks is None else self.bricks.box3(a, r)
 
     def texels_near(self, passes: int, r: int) -> np.ndarray:
         """The number of texels in each cell, smoothed."""
         if (passes, r) not in self.near:
             n = self.total().astype(np.float64)
             for _ in range(passes):
-                n = face._box3(n, r)
+                n = self.box(n, r)
             self.near[passes, r] = n
         return self.near[passes, r]
 
     def read(self, grid: np.ndarray, at: Any) -> np.ndarray:
         """Every channel of grid at the texels `at`."""
-        return _trilinear_all(grid, (self.pos[at] - self.lo) / self.cell - 0.5)
+        f = (self.pos[at] - self.lo) / self.cell - 0.5
+        return _trilinear_all(grid, f) if self.bricks is None else self.bricks.read(grid, f)
 
 
 def _surface_grid(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
@@ -1188,12 +1210,14 @@ def _surface_grid(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: floa
     cells = made[cell] if made is not None and cell in made else _Cells(atlas, cell)
     if made is not None:
         made[cell] = cells
+    if not cells.fits(passes, r, delta, alpha):
+        cells = _Cells(atlas, cell, dense=True)
     near = cells.texels_near(passes, r)  # before the sums are made: smoothing it needs room of its own
     sd = np.stack([cells.total(delta[:, c] * alpha) for c in range(3)], -1)
     sa = cells.total(alpha)
     for _ in range(passes):
-        sd = np.stack([face._box3(sd[..., c], r) for c in range(3)], -1)
-        sa = face._box3(sa, r)
+        sd = np.stack([cells.box(sd[..., c], r) for c in range(3)], -1)
+        sa = cells.box(sa, r)
     g = sd / np.maximum(sa, 1e-9)[..., None]
     frac = sa / np.maximum(near, 1e-9)
     return cells, np.concatenate([g, frac[..., None]], -1)
@@ -1241,12 +1265,19 @@ FILL_CELLS = (0.032, 0.016, 0.008, 0.004)  # metres: the scales shaded_fill carr
 
 
 def _smooth_sums(cells: _Cells, vals: np.ndarray | None, wt: np.ndarray, passes: int) -> np.ndarray:
-    """The weighted sums of vals (N,3), when given, and the weights (the last channel) in each cell, smoothed."""
+    """The weighted sums of vals (N,3), when given, and the weights (the last channel) in each cell, smoothed. Callers
+    read the result with the same cells: a whole grid is used when the bricks would not give its numbers."""
     grids = [] if vals is None else [cells.total(vals[:, c] * wt) for c in range(3)]
     grids.append(cells.total(wt))
     for _ in range(passes):
-        grids = [face._box3(x, 1) for x in grids]
+        grids = [cells.box(x, 1) for x in grids]
     return np.stack(grids, -1)
+
+
+def _cells_for(atlas: Atlas, cell: float, passes: int, r: int, *values: np.ndarray) -> _Cells:
+    """_Cells for blurring these values, held whole when the bricks would not give the whole grid's numbers."""
+    cells = _Cells(atlas, cell)
+    return cells if cells.fits(passes, r, *values) else _Cells(atlas, cell, dense=True)
 
 
 def _mean_at(cells: _Cells, sums: np.ndarray, at: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -1260,7 +1291,7 @@ def _smooth_mean(atlas: Atlas, vals: np.ndarray, wt: np.ndarray, cell: float, pa
     """The weighted mean of vals (N,3) round each texel over a few cells of `cell` metres along the surface, as a
     normalised average: sums and weights are smoothed and interpolated apart and divided last, so empty cells do not
     pull the mean toward black. Returns (mean (N,3), weight round the texel (N), 0 where nothing is painted near)."""
-    cells = _Cells(atlas, cell)
+    cells = _cells_for(atlas, cell, passes, 1, vals, wt)
     return _mean_at(cells, _smooth_sums(cells, vals, wt, passes), slice(None))
 
 
@@ -1281,7 +1312,7 @@ def shaded_fill(atlas: Atlas, colour: np.ndarray, painted: np.ndarray,
 
     def scale(cell: float, passes: int) -> tuple[np.ndarray, np.ndarray, float]:
         """The mean and the weight at the texels asked for, and the middle weight of the painted ones."""
-        cells = _Cells(atlas, cell)
+        cells = _cells_for(atlas, cell, passes, 1, vals, wt)
         sums = _smooth_sums(cells, vals, wt, passes)
         full = float(np.percentile(cells.read(sums[..., 3:], inside)[:, 0], 50)) if inside.size else 1.0
         return *_mean_at(cells, sums, at), full
@@ -1311,8 +1342,9 @@ def hole_fill(atlas: Atlas, paint: np.ndarray, alpha: np.ndarray) -> tuple[np.nd
     if sel.sum() < 100:
         return None
     at = np.flatnonzero(alpha != 1.0)
-    cells = _Cells(atlas, HOLE_CELL)
-    m, w = _mean_at(cells, _smooth_sums(cells, np.where(sel[:, None], paint, 0.0), sel.astype(np.float64), 1), at)
+    vals = np.where(sel[:, None], paint, 0.0)
+    cells = _cells_for(atlas, HOLE_CELL, 1, 1, vals)
+    m, w = _mean_at(cells, _smooth_sums(cells, vals, sel.astype(np.float64), 1), at)
     wall = cells.read(_smooth_sums(cells, None, (~atlas.is_gut).astype(np.float64), 1), at)[:, 0]
     frac = w / np.maximum(wall, 1e-9)
     k, col = np.zeros(len(alpha)), np.zeros((len(alpha), 3))
