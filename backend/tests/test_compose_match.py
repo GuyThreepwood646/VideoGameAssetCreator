@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
-from vgac import compose, guidance
+from vgac import compose, guidance, reference
 from vgac.stages import concept
 
 BG = (225, 225, 228)
@@ -25,7 +25,8 @@ def person(hair=(25, 20, 20), top=(190, 150, 80), legs=(50, 90, 160), cutout: bo
 
 def test_compose_prompt_keeps_clothes_and_hair_and_the_run_drops_the_palette_and_hair_rule():
     roles = [{"role": "face"}, {"role": "body"}]
-    text = compose.compose_prompt(roles, compose.plan_inputs(roles), "A woman. Realistic look.")
+    text = compose.compose_prompt(roles, compose.plan_inputs(roles), "A woman. Realistic look.",
+                                  reference.category("humanoid"))
     assert "Keep the hair" in text and "clothes exactly as the pictures show" in text
     assert "not in the look of the pictures" not in text
     # build_prompt leaves the palette and the hair rule out when asked to

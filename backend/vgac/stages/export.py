@@ -1,5 +1,5 @@
 """Stage 6, export (host): engine texture packs, Blender pack (LODs, collider, FBX with clips, a clean GLB plus a Godot
-GLB and per-LOD GLBs), Unity sandbox import with clips and snapshot strip, optional sprite sheets, manifest.json,
+GLB and per-LOD GLBs), Unity sandbox import (with snapshot pictures for clips or a hair material), optional sprite sheets, manifest.json,
 quality gate.
 
 Input mesh: the rig stage's animated GLB when present, else its (rigged or pass-through) GLB, else the prep GLB.
@@ -50,7 +50,7 @@ from .. import colliders, declared_parts, drive, guidance, hairmat, items, libra
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, _iso, utcnow
-from ..imaging import contact_sheet, image_size
+from ..imaging import image_size
 from ..sprites import pack_sprites
 from ..tools import in_thread
 from .base import StageContext, manifest_provenance, slug
@@ -1122,7 +1122,8 @@ async def _unity(sc: StageContext, params: dict[str, Any], name: str) -> dict[st
         report = json.loads(rp.read_text(encoding="utf-8"))
         sc.register("unity_report", rp)
         sc.set_metrics(unity_report=unity_metrics(report))
-    if report and report.get("ok"):
+    # The pictures take a second Unity launch, and only clips or a hair material give them anything to show.
+    if report and report.get("ok") and (report.get("clipCount") or report.get("hairMaterial")):
         await _unity_snapshot(sc, params, name)
     return report
 
@@ -1149,9 +1150,6 @@ async def _unity_snapshot(sc: StageContext, params: dict[str, Any], name: str) -
         rep = json.loads(rp.read_text(encoding="utf-8"))
         files = [Path(f) for f in rep.get("files") or [] if Path(f).is_file()]
         if files:
-            # Four frames per clip, then the loop probe at 1.5 times the clip's length.
-            strip = await in_thread(contact_sheet, files, sc.dir / "unity_strip.png", cell=256, columns=5, labels=[f.stem for f in files])
-            sc.register("unity_strip", strip)
             sc.set_metrics(unity_snapshot_frames=len(files), unity_loop_probes=list(rep.get("loopProbes") or []))
 
 
@@ -1863,7 +1861,7 @@ def write_provenance(sc: StageContext, name: str) -> Path:
 
 DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
                 "hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_metallic_smoothness", "hair_orm", "readme",
-                "height", "tile_preview", "sprite_atlas", "unity_strip", "zip")
+                "height", "tile_preview", "sprite_atlas", "zip")
 
 
 async def _deliver(sc: StageContext, name: str, params: dict[str, Any]) -> None:

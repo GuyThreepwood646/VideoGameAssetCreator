@@ -53,7 +53,7 @@ export function ConceptView({ version }: { version: Version }) {
           ) : null}
           {version.params.source !== 'upload' && version.params.source !== 'from_model' && settingsOf(version).seed !== undefined && settingsOf(version).seed !== null ? (
             <>
-              , picture number {String(settingsOf(version).seed)} <small className="muted">(seed)</small>
+              , Picture {String(settingsOf(version).seed)}
               <Info term="term.seed" />
             </>
           ) : null}

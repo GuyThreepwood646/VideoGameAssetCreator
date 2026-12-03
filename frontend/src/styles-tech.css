@@ -191,3 +191,27 @@ button.picture-tap:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Between a phone and a desktop window (the sidebar still shows) the step guide stacks its sentence above its buttons.
+   Side by side, the sidebar squeezed "You described ..." into one word a line beside the Make it button. */
+@media (min-width: 701px) and (max-width: 1100px) {
+  .guide {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .guide-body {
+    flex: none;
+    max-width: none;
+  }
+  .guide-action {
+    flex: none;
+  }
+  .guide-action-col {
+    align-items: flex-start;
+  }
+}
+
+/* The asset's three header buttons wrap as a block to the right, so a second line does not sit alone on the left. */
+.asset-head > .row-gap {
+  justify-content: flex-end;
+}

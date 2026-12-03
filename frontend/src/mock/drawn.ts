@@ -37,7 +37,7 @@ export const MSG = {
   stopChange: 'Step 1 changed your picture as you asked. Compare the two before the 3D steps.',
   redrawFailed: 'The new drawing did not finish, so your earlier one is still here.',
   asItIs: 'Step 1 is now your picture as it is. Look at it, then continue.',
-  broken: 'The drawing made from your picture did not finish. Press Draw it again, or Use my picture as it is.',
+  broken: 'The drawing made from your picture did not finish. Press Draw it again, or Keep my picture unchanged.',
 }
 // The job's progress line while it draws (backend compose._complete).
 export const DRAWING_MESSAGE = { part: 'drawing the whole thing from your picture', whole: 'changing your picture as you asked' }

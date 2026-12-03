@@ -685,7 +685,7 @@ export const TERM_HELP: Record<string, HelpEntry> = {
     'Say what is added rather than what is missing. Everything you do not mention stays as your picture shows it. The chips under the box add a ready sentence that you can change.',
     'build.details (at most 400 letters)',
   ),
-  own_picture: H('Use my own picture', 'Start this step from a picture you already have instead of drawing one.', 'Your picture is cut out and checked like a drawn one; then every later step builds on it.', 'POST /api/assets/{id}/stages/concept/upload'),
+  own_picture: H('Add my own picture', 'Start this step from a picture you already have instead of drawing one.', 'Your picture is cut out and checked like a drawn one; then every later step builds on it.', 'POST /api/assets/{id}/stages/concept/upload'),
   your_picture: H('Your picture', 'A version made from a picture you added, not drawn by the app.', 'It goes through the same cutout and checks as a painted picture.', 'params.source = upload'),
   ready_for_3d: H('Ready for 3D', 'Checks that the picture suits the 3D step: one subject, all of it in the picture, big enough, and for people arms away from the body.', 'They only warn; you can keep a picture that fails one. "Redraw it ready for 3D" asks the image edit model to redraw it in the standard pose.', 'readiness checks (one_subject, in_frame, big_enough, arms_away)'),
   one_subject: H('One subject', 'Whether the picture shows one thing on its own.', 'Two characters or loose pieces in one picture become one strange 3D model.', 'connected areas of the cutout'),
@@ -2048,7 +2048,7 @@ export const DELETE_BUSY_TEXT = {
 }
 
 // --- A whole asset from part of a picture, or a whole picture changed as asked (backend partial.py, compose.py) ---------
-// The question on the New asset form, on "Use my own picture" and in Change the answers (components/PictureBuild.tsx).
+// The question on the New asset form, on "Add my own picture" and in Change the answers (components/PictureBuild.tsx).
 export const PICTURE_BUILD = {
   heading: 'What does your picture show?',
   whole: 'The whole thing',
@@ -2101,6 +2101,16 @@ export const NUDGE: Record<'face' | 'chest' | 'thighs' | 'knees', string> = {
 }
 
 // The stop card, the error card and the step 1 panel of a picture drawn from the person's picture.
+// The two ways a step 1 picture is kept or started from a picture the person has. They read as different choices:
+// "Add" brings in a new picture to start from, "Keep" keeps the picture already there as it is. The help text shows on
+// hover in the places that offer them (components/OwnPictures and the drawing panel).
+export const PICTURE_CHOICE = {
+  addOwn: 'Add my own picture',
+  addOwnHelp: 'Start this step from a picture you already have instead of drawing one. It is cut out and checked like a drawn one.',
+  keepAsIs: 'Keep my picture unchanged',
+  keepAsIsHelp: 'Step 1 stays your picture exactly as you gave it, with nothing drawn over it. The later steps build on it.',
+} as const
+
 export const DRAWN = {
   yours: 'Your picture',
   drawn: 'Drawn from it',
@@ -2110,7 +2120,7 @@ export const DRAWN = {
   again: DRAW_IT_AGAIN,
   answers: 'Change the answers',
   edit: 'Edit this drawing',
-  asItIs: 'Use my picture as it is',
+  asItIs: 'Keep my picture unchanged',
   dismiss: 'Dismiss',
   redrawFailed: 'The new drawing did not finish, so your earlier one is still here.',
   panel: 'What it was drawn from',
@@ -2124,7 +2134,7 @@ export const DRAWN = {
   sentWhole: 'The app wrote these lines from your answers.',
   offerLine: 'Does your picture show only part of it?',
   // Step 1's card after a drawing failed: the ways on are under What it was drawn from.
-  failedNow: 'Draw it again, or change the answers or use your picture as it is under What it was drawn from.',
+  failedNow: 'Draw it again, or change the answers or keep my picture unchanged under What it was drawn from.',
 } as const
 
 // Asked before a picture drawn from the person's picture takes over step 1 while later steps are finished.

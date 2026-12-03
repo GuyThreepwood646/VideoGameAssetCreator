@@ -30,7 +30,7 @@ import { conceptCountDefault, conceptCountLabel, preferredConceptModel, remember
 import { fmtDuration, FIX_TOOLS, humanError, modelLabel, paramPlain, PLAIN_VIEW_REDRAW, redrawViewsSeconds, redrawViewsWarning, stageEstimate, stagePlaceholder, stagePlain, stageTech, stageVerb, tryAgainLabel } from '../help'
 import { useRefData, type RefData } from '../refdata'
 import { MarkArea } from './MarkArea'
-import { autopilotKeep, isFinished, type AutopilotActions } from './AutopilotPanel'
+import { autopilotKeep, drawnCard, isAutopilotActive, isFinished, type AutopilotActions } from './AutopilotPanel'
 import { attentionItems } from './finish'
 import { lostByRebuild, pictureKind, redoNote, redoStart, startOverBlocked, startOverState } from './startOver'
 import { savedInUse } from './stepSettings'
@@ -274,7 +274,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
       followRun(await api.runStage(asset.id, stage, { ...(stage === 'concept' ? { count } : {}), again_of: v.id, params: fresh }))
     })
   }
-  // A drawing from the person's picture: Draw it again, Change the answers and Use my picture as it is all go through the
+  // A drawing from the person's picture: Draw it again, Change the answers and Keep my picture unchanged all go through the
   // page's one function (it asks first when later steps are finished); the page then follows the new version.
   const [answersFor, setAnswersFor] = useState<{ id: string; part: boolean; nonce: number } | null>(null)
   const followDrawing = (sent: Promise<boolean> | void) =>
@@ -554,6 +554,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
             onSend={sendAnswers}
             onEdit={editDrawing}
             onAsItIs={asItIs}
+            topCard={isAutopilotActive(autopilot) && !!drawnCard(asset, autopilot)}
           />
         )}
         <CandidateStrip versions={versions} stage={stage} jobs={jobs} activeId={active?.id ?? null} selectedId={selected?.id ?? null} onPick={setActiveId} />

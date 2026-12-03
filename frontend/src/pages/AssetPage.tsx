@@ -332,7 +332,7 @@ export default function AssetPage() {
       setApBusy(false)
     }
   }
-  // A new step 1 picture from the person's picture (Draw it again, Change the answers, Use my picture as it is): one
+  // A new step 1 picture from the person's picture (Draw it again, Change the answers, Keep my picture unchanged): one
   // function, which asks first when later steps are finished and would be set aside once the new picture is ready.
   const stageName = (s: StageId) => stagePlain(s, ref?.stages.find((x) => x.id === s) ?? null)
   const askRedraw = async (confirmLabel?: string): Promise<boolean> => {

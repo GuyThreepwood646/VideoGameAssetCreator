@@ -16,6 +16,10 @@ For a human character the first face picture is also kept as the asset's own fac
 the step 4 face pass), so the sharper face is used where it matters most. With "A picture I have" and only face
 pictures, nothing is redrawn: the person's picture is step 1 as it came and the face goes to the close-up only.
 
+The words of the instruction depend on what is combined (`is_person`: the category's yaml gives it a head of hair). A
+person's keep the hair and the clothes; anything else is asked for as one whole thing of its category's noun, with no
+word of a person.
+
 The edit model reads at most three pictures (COMPOSE_MAX). With more, the first two (in role order: character, face,
 body, outfit, other) go in on their own and the rest are laid side by side on one sheet as the third picture; the
 prompt says so and the version records it (metrics.compose).
@@ -37,7 +41,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import guidance, library, partial, people, pipeline, redo, uploads
+from . import guidance, library, partial, people, pipeline, redo, reference, uploads
 from .config import get_settings
 from .db import Asset, Version, job_to_dict, version_to_dict
 from .graphs.qwen_edit import COMPOSE_MAX, compose_graph, meaning_graph
@@ -46,7 +50,7 @@ from .own_images import FACE_CLOSEUP_CATEGORIES, FORM, decode_or_400, image_fiel
 # The roles a feature photo can have; "character" is only the main picture of "A picture I have".
 FEATURE_ROLES = ("face", "body", "outfit", "other")
 ROLES = ("character", *FEATURE_ROLES)
-# What the painter takes from each kind of picture.
+# What the painter takes from each kind of picture of a person.
 ROLE_WORDS = {
     "character": "the whole character, except what the other pictures replace",
     "face": "the face, the head and the hair",
@@ -54,6 +58,16 @@ ROLE_WORDS = {
     "outfit": "the clothes, armour and gear",
     "other": "the details it shows",
 }
+# The same for anything that is not a person; {noun} is the category's own noun. A creature has a head to take a face
+# from, a thing has a front.
+OTHER_ROLE_WORDS = {
+    "character": "the whole {noun}, except what the other pictures replace",
+    "face": "the front",
+    "body": ROLE_WORDS["body"],
+    "outfit": "the outer parts, fittings and gear",
+    "other": ROLE_WORDS["other"],
+}
+CREATURE_FACE = "the face and the head"
 PICTURES_MAX = 6
 CLOSEUP_MIN = 128  # the smallest side own_images.upload_face_closeup takes
 SHEET_CELL = 512
@@ -94,25 +108,54 @@ def plan_inputs(roles: list[dict[str, Any]]) -> list[list[int]]:
     return [[order[0]], [order[1]], order[2:]]
 
 
-def _what(r: dict[str, Any]) -> str:
-    words = ROLE_WORDS.get(r["role"], ROLE_WORDS["other"])
+def is_person(category: dict[str, Any]) -> bool:
+    """Whether what is combined is a person: the category's yaml gives it a head of hair. A creature has fur or none
+    named, and a thing has no hair key."""
+    return category.get("hair") == "head"
+
+
+def category_noun(category: dict[str, Any]) -> str:
+    return reference.CATEGORY_NOUNS.get(category.get("id")) or str(category.get("label") or category.get("id")).lower()
+
+
+def role_words(category: dict[str, Any]) -> dict[str, str]:
+    """ROLE_WORDS as they read for this category."""
+    if is_person(category):
+        return ROLE_WORDS
+    words = {k: v.format(noun=category_noun(category)) for k, v in OTHER_ROLE_WORDS.items()}
+    if category.get("hair"):
+        words["face"] = CREATURE_FACE
+    return words
+
+
+def _what(r: dict[str, Any], by_role: dict[str, str]) -> str:
+    words = by_role.get(r["role"], by_role["other"])
     note = (r.get("note") or "").strip().rstrip(".")
     return f"{words} ({note})" if note else words
 
 
-def compose_prompt(roles: list[dict[str, Any]], plan: list[list[int]], look_prompt: str) -> str:
+def compose_prompt(roles: list[dict[str, Any]], plan: list[list[int]], look_prompt: str,
+                   category: dict[str, Any]) -> str:
     """The instruction: what to take from which picture, then the asset's own prompt with the look (build_prompt)."""
-    lines = ["Draw one new full-body picture of a single character that combines these pictures."]
+    person, by_role = is_person(category), role_words(category)
+    noun = category_noun(category)
+    if person:
+        opening = "Draw one new full-body picture of a single character that combines these pictures."
+        same = ("It is the same one person or creature throughout. Keep the hair (its colour, length and style) and "
+                "the clothes exactly as the pictures show them, with the same colours.")
+    else:
+        opening = f"Draw one new picture of one whole {noun} that combines these pictures."
+        same = (f"It is the same one {noun} throughout. Keep its shape, colours, surfaces and markings exactly as the "
+                "pictures show them.")
+    lines = [opening]
     for n, group in enumerate(plan, start=1):
         if len(group) == 1:
-            lines.append(f"Take {_what(roles[group[0]])} from Picture {n}.")
+            lines.append(f"Take {_what(roles[group[0]], by_role)} from Picture {n}.")
         else:
-            parts = "; ".join(f"picture {k} on it, from the left: {_what(roles[i])}" for k, i in enumerate(group, start=1))
+            parts = "; ".join(f"picture {k} on it, from the left: {_what(roles[i], by_role)}" for k, i in enumerate(group, start=1))
             lines.append(f"Picture {n} is a sheet of {len(group)} pictures side by side. Take from it: {parts}.")
-    lines.append("It is the same one person or creature throughout. Keep the hair (its colour, length and style) and "
-                 "the clothes exactly as the pictures show them, with the same colours. Do not copy the pictures' "
-                 "backgrounds, poses, lighting or camera angles; the next sentences only set how it is drawn and "
-                 "posed.")
+    lines.append(f"{same} Do not copy the pictures' backgrounds, poses, lighting or camera angles; the next sentences "
+                 "only set how it is drawn and posed.")
     lines.append(look_prompt.strip())
     lines.append("Plain light grey background with nothing else in the picture.")
     return " ".join(x for x in lines if x)
@@ -158,7 +201,7 @@ async def run(sc, params: dict[str, Any]) -> None:
     # The look sets how it is drawn, not what the person wears or how the hair is done: no palette sentence and no hair
     # rule here (the palette repainted the outfit and the hair rule tied the hair back in the one stored composed run).
     look = concept.build_prompt(sc, {**p, "prompt_override": words or None, "palette_block": False, "hair_block": False})
-    prompt = compose_prompt(roles, plan, look)
+    prompt = compose_prompt(roles, plan, look, sc.category)
     sc.set_params(seed=seed, width=width, height=height, prompt=prompt, model="qwen_edit", source="compose")
     sc.use_model("qwen_edit")
     sc.use_model("qwen_lightning_lora")
