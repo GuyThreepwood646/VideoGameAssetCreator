@@ -8,7 +8,7 @@ import { FaceMattersTick } from '../components/FaceMattersTick'
 import { PictureBuild } from '../components/PictureBuild'
 import { PictureTap, PictureViewer } from '../components/PictureViewer'
 import { DRAWN, PICTURE_BUILD } from '../help'
-import { answerLines, answersBody, buildReady, isDrawn, lastAnswers, markOf, startingForm, yourPicture, type BuildForm } from '../pictureBuild'
+import { answerLines, answersBody, buildReady, drawnAnew, isDrawn, lastAnswers, markOf, startingForm, yourPicture, type BuildForm } from '../pictureBuild'
 import { revealForm } from './drawnRequest'
 import { MOVEMENT_CATEGORY } from './movement'
 import { MovementChoices } from './MovementQuestion'
@@ -110,7 +110,7 @@ function ChangeAnswers({ asset, cat, version, busy, part, onSend, onClose }: { a
         <div className="field">
           <span className="field-label">{PICTURE_BUILD.movesOn}</span>
           <MovementChoices value={movement ?? []} onChange={setMovement} disabled={busy} />
-          {form.shows === 'part' && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
+          {drawnAnew(form) && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
         </div>
       )}
       {asset.category === 'humanoid' && (

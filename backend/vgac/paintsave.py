@@ -29,7 +29,7 @@ import numpy as np
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from . import atomicfile, glow, imaging, library
+from . import atomicfile, glow, imaging, library, tint
 from .db import Version
 from .tools import in_thread
 
@@ -49,7 +49,8 @@ PAINT_GLOW_INPUT = "paint_glow_input.png"
 PAINT_GLOW_MASK_INPUT = "paint_glow_mask_input.png"
 # Metrics of one run that a painted version does not carry over from its parent.
 # body_glb_hash names the body before the paint: a rig reuse must not match it, so it is not carried.
-_RUN_METRICS = ("checks", "checks_passed", "checks_failed", "gate_ok", "elapsed_seconds", "refit_of", "body_glb_hash")
+# A tint is already in the copied colours; from here 0 means the colours as they now are (vgac/tint.py).
+_RUN_METRICS = ("checks", "checks_passed", "checks_failed", "gate_ok", "elapsed_seconds", "refit_of", "body_glb_hash", "tint")
 
 REFUSAL = ("This step has your painted changes. Adjust and Refine would rebuild the clean-up from the 3D model and lose the "
            "paint. Paint again on this version to change the colours, or go back to the version before the paint.")
@@ -256,13 +257,13 @@ def carry_glow(parent_em: np.ndarray | None, parent_base: np.ndarray, new_base: 
     return em8 if em8.any() else None
 
 
-def _copy_parent_files(sc: Any, parent: Version) -> None:
+def _copy_parent_files(sc: Any, parent: Version, keep_tint: bool = False) -> None:
     """Copy the parent version's files into this version at the same relative paths, so the parent can be removed
     later without breaking this one (the same rule as the rig re-fits)."""
     parent_dir = library.version_dir(sc.asset, parent, sc.settings, create=False).resolve()
     for key in list(parent.files):
         src = library.version_file(parent, key, sc.settings)
-        if src is None:
+        if src is None or key.endswith(tint.KEPT):  # the colour under a tint is stale once these colours change
             continue
         src = Path(src).resolve()
         try:
@@ -274,6 +275,10 @@ def _copy_parent_files(sc: Any, parent: Version) -> None:
         if src != dest.resolve():
             shutil.copy2(src, dest)
         sc.register(key, dest)
+    for held in () if keep_tint else ("params", "resolved"):
+        values = getattr(sc.version, held, None)
+        if values and tint.PARAM in values:
+            setattr(sc.version, held, {k: v for k, v in values.items() if k != tint.PARAM})
 
 
 def _picture_labels(glb: Path, size: int) -> np.ndarray:

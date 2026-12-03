@@ -221,6 +221,9 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "even_finish": {"simple": True, "help": {"meaning": "When the model is painted, shadows and uneven light are taken down in its colours (a design that is dark on purpose comes out lighter). It goes further than Remove painted-on shadows: it looks at the whole finished model, all the way round. Glow, surface detail and shape do not change. Automatic leaves the light in when Remove painted-on shadows is set to Keep them. Changing this cleans the model up again.",
                                              "why": "Light painted into the colours stays there in every scene and every pose. Even colours let your game's own lights do the shading.",
                                              "technical": "even_finish: eight renders of the base colour, read by Marigold V2 (on Qwen-Image-Edit 2511) and FLUX.2 Klein as guides only; a smooth gain on the texture's own pixels; the colour before is base_color_lit"}},
+    "tint": {"simple": True, "help": {"meaning": "Makes the whole finished model's colours lighter (above 0) or darker (below 0). The pictures are not changed. Changing only this takes seconds and needs no graphics card.",
+                                      "why": "A model can come out a little too dark or too light for your game's lighting; this evens it up without building it again.",
+                                      "technical": "tint: one gain on the finished colour maps, last in the step, from the colours as painted"}},
     "face_detail": {"simple": True, "help": {"meaning": "Paint the face from the picture onto the model, so the eyes, brows and mouth are sharp and look like the picture.",
                                              "why": "The 3D builder makes up the face from one picture and blurs it; this puts the painted face back.",
                                              "technical": "Front render, painted head sharpened by Qwen-Image-Edit, fitted to the render, projected through the UVs; more texels for the face when it has too few"}},
@@ -1953,6 +1956,8 @@ PARTIAL_KIND_CHANGED = "The kind of asset changed since this was asked for. Draw
 STOP_PART = ("Step 1 drew the whole thing from your picture. Everything your picture does not show was made up, so compare "
              "the two before the 3D steps.")
 STOP_CHANGE = "Step 1 changed your picture as you asked. Compare the two before the 3D steps."
+STOP_DRAWING = ("Step 1 drew a finished, coloured picture from your drawing. Everything your drawing does not show was made "
+                "up, so compare the two before the 3D steps.")
 REDRAW_FAILED = "The new drawing did not finish, so your earlier one is still here."
 AS_IT_IS_REASON = "Step 1 is now your picture as it is. Look at it, then continue."
 DRAWN_BROKEN = "The drawing made from your picture did not finish. Press Draw it again, or Use my picture as it is."

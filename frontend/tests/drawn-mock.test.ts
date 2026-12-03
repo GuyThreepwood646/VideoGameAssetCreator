@@ -117,3 +117,21 @@ test('a stopped redraw is set aside by a Resume that names no step; a stopped fi
   assert.deepEqual(asideStoppedRedraw(asset([first])), [])
   assert.equal(first.stopped, true)
 })
+
+test('a drawing is checked and marked as the backend does, once its look is listed', () => {
+  const c = categories.find((x) => x.id === 'vehicle')!.complete!
+  const saved = [...c.drawing]
+  try {
+    const meta = { category: 'vehicle', style_preset: 'painted', prompt: 'a sketch of a red bus' }
+    c.drawing = ['painted']
+    assert.deepEqual(cleanBuild(meta, { shows: 'whole', drawing: true }), { shows: 'whole', drawing: true, what: 'a red bus', details: '' })
+    assert.deepEqual(cleanBuild(meta, { shows: 'part', drawing: true }), { shows: 'part', drawing: true, what: 'a red bus', details: '' })
+    refused(() => cleanBuild({ ...meta, style_preset: 'cel' }, { shows: 'whole', drawing: true }), 400, MSG.notDrawing('Clean cartoon'))
+    const d = v('d1', 'concept')
+    d.metrics = { drawn: markFor(d, 'vehicle', '', { build: { shows: 'whole', drawing: true, what: 'a red bus', details: '' } }) }
+    assert.equal((d.metrics.drawn as { drawing: boolean }).drawing, true)
+    assert.equal(stopReason(d), MSG.stopDrawing)
+  } finally {
+    c.drawing = saved
+  }
+})

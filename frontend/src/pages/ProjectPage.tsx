@@ -18,7 +18,7 @@ import { CATEGORY_HELP, exampleName, examplePrompts, fmtDuration, joinAnd, plain
 import { hairNotes } from '../hairNotes'
 import { editLoras, loraDefaults } from '../editLoras'
 import { NounLine, PictureBuild } from '../components/PictureBuild'
-import { addonChoices, addonsToSend, asked, buildBody, buildReady, EMPTY_FORM, footerLine, loneFaceDrawn, notInLookLine, noun, nounLineShown, nounSent, nudgeLine, photosToSend, photosWhileAsked, pictureHintEnd, poseFirstSent, formQuestion, routeOf, secondQuestion, type BuildForm } from '../pictureBuild'
+import { addonChoices, addonsToSend, asked, buildBody, buildReady, drawnAnew, EMPTY_FORM, footerLine, loneFaceDrawn, notInLookLine, noun, nounLineShown, nounSent, nudgeLine, photosToSend, photosWhileAsked, pictureHintEnd, poseFirstSent, formQuestion, routeOf, secondQuestion, type BuildForm } from '../pictureBuild'
 import { EditLoras } from '../pipeline/EditLoras'
 import { useMyAddons } from '../pipeline/AddMyAddon'
 import { HairFormRow, hairFormState, hairLibraryOffer, useHairLibraryCheck } from '../pipeline/HairSetting'
@@ -740,9 +740,10 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const hairState = hairFormState(hairRule, useHairLibraryCheck(platform, hairRow && hairRule.ok), platform)
   // The question shows only for a picture the person has, in a category and look that offer it.
   const shape = formQuestion(startFrom, cat, style)
-  const form: BuildForm | null = shape ? { ...buildForm, shows: shape.part ? buildForm.shows : 'whole', what: nounSent(prompt, nounEdited, buildForm.what) } : null
+  const form: BuildForm | null = shape ? { ...buildForm, shows: shape.part ? buildForm.shows : 'whole', drawing: shape.drawing && !!buildForm.drawing, what: nounSent(prompt, nounEdited, buildForm.what) } : null
   const formAsked = !!form && asked(form)
-  const partShown = form?.shows === 'part'
+  // A part or a drawing: a new picture is drawn, so the noun line shows and the face tick moves beside the question.
+  const partShown = !!form && drawnAnew(form)
   const ready = !!category && (fromModel ? !!modelFile && category !== 'material' : fromPicture ? !!picture && (!form || buildReady(category, form)) : !!prompt.trim())
   const chosenFeatures = usedFeatures(featureSlots, startFrom, category)
   // Feature photos cannot be used when step 1 is drawn from one picture: never sent then (photosToSend).

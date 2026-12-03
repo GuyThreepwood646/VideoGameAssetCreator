@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { libraryUrl, selectedVersion, type AddonChoice, type AdjustParam, type Asset, type Category, type StageId, type Suggestion, type TurnMethod, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
 import { Disclosure, Field } from '../components/ui'
-import { aboutSize, evenFinishNow, fmtDuration, plainJargon, gridReadout, isSimpleParam, knobShown, measuredSize, modelLabel, MOTION_BY_CATEGORY, MOVES_BY_MOTION, optionLabel, paramPlain, platformPlain, sizeHint, sizeQuestion, totalEstimate } from '../help'
+import { aboutSize, evenFinishNow, fmtDuration, plainJargon, gridReadout, isSimpleParam, knobShown, measuredSize, modelLabel, MOTION_BY_CATEGORY, MOVES_BY_MOTION, optionLabel, paramPlain, platformPlain, sizeHint, sizeQuestion, TINT_WORDS, totalEstimate } from '../help'
 import { type RefData } from '../refdata'
 import { useRecipe } from '../recipe'
 import { editLoras, EDIT_KNOB_LABELS, editLoraNotes, isEditKnob, loraDefaults, type EditChoice, type EditKnob } from '../editLoras'
@@ -535,7 +535,7 @@ export function FineTune({
 export const ADVANCED_GROUPS: Array<{ name: string; knobs: string[] }> = [
   { name: 'Picture and views', knobs: ['model', 'seed', 'width', 'height', 'steps', 'readiness_block', 'prompt_override', 'views', 'turn_method', 'lora_strength', 'auto_reroll', 'pose_ready', 'neutral_mouth', 'view_addons', 'pose_addons', 'addons'] },
   { name: 'Shape', knobs: ['engine', 'builder', 'camera_angle', 'input_view', 'target_faces', 'upsample', 'head_build', 'head_crop', 'hand_edit', 'remesh', 'size_m', 'face_yaw', 'grid_footprint', 'grid_height', 'grid_m', 'symmetric', 'pivot', 'smooth_angle', 'head_triangles', 'hand_triangles'] },
-  { name: 'Surface and textures', knobs: ['texture_size', 'tex_steps', 'padding', 'shading', 'even_finish', 'delight', 'pbr_fix', 'rebake', 'source_project'] },
+  { name: 'Surface and textures', knobs: ['texture_size', 'tex_steps', 'padding', 'shading', 'even_finish', 'tint', 'delight', 'pbr_fix', 'rebake', 'source_project'] },
   { name: 'Face', knobs: ['face_detail', 'face_strength', 'face_density', 'face_closeup', 'face_closeup_guided', 'face_addons', 'quarter_pictures', 'face_sides'] },
   { name: 'Hair', knobs: ['hair_detail', 'hair_strength', 'hair_material'] },
   { name: 'Skeleton and moves', knobs: ['template', 'group_per_vertex', 'bottom_center_origin', 'bend_test', 'motion', 'moves', 'clips_source', 'move_size', 'move_speed', 'hitboxes', 'hitbox_fit', 'hitbox_regions', 'part_legs', 'springs', 'head_sway', 'arm_pose', 'hand_pose', 'finger_curl', 'neutral_pose'] },
@@ -637,6 +637,10 @@ function clamp(n: number, p: AdjustParam): number {
   return n
 }
 
+const UNCHANGED_WHEN_EMPTY: Partial<Record<string, { reading: (n: number) => string; low: string; high: string; line: string }>> = {
+  tint: { reading: TINT_WORDS.reading, low: TINT_WORDS.darker, high: TINT_WORDS.lighter, line: TINT_WORDS.line },
+}
+
 export function AdjustField({
   param: p,
   value,
@@ -664,7 +668,7 @@ export function AdjustField({
 }) {
   const label = labelText ?? paramPlain(p.name, p.label)
   const term = termOverride ?? `param.${p.name}`
-  const hint = hintText ?? p.hint ?? p.help?.meaning ?? p.description
+  const hint = hintText ?? UNCHANGED_WHEN_EMPTY[p.name]?.line ?? p.hint ?? p.help?.meaning ?? p.description
   // The internal setting name is not shown here; it stays in the developer details (the Details disclosure).
   const hintNode = (
     <>
@@ -676,31 +680,50 @@ export function AdjustField({
     case 'number':
     case 'integer': {
       const empty = value === null || value === undefined || value === ''
+      // A setting whose empty value means no change shows its middle, not Automatic.
+      const unchanged = UNCHANGED_WHEN_EMPTY[p.name]
       const num = empty ? NaN : typeof value === 'number' ? value : Number(value)
       const step = p.step ?? (p.type === 'integer' ? 1 : 0.01)
       const hasRange = p.min !== undefined && p.max !== undefined && p.max - p.min <= 100000
+      const range = (
+        <input
+          type="range"
+          min={p.min}
+          max={p.max}
+          step={step}
+          value={Number.isFinite(num) ? num : unchanged ? 0 : (p.default as number) ?? p.min ?? 0}
+          aria-valuetext={unchanged?.reading(num)}
+          disabled={disabled}
+          onChange={(e) => onChange(p.type === 'integer' ? Math.round(Number(e.target.value)) : Number(e.target.value))}
+        />
+      )
       return (
         <Field
+          // the two-way slider reads between its ends, so its name stays plain text with the info icon after it
           label={
-            <span className="row-between">
-              {label}
-              <span className="mono">{Number.isFinite(num) ? `${num}${unit ? ' ' + unit : ''}` : 'auto'}</span>
-            </span>
+            unchanged ? (
+              label
+            ) : (
+              <span className="row-between">
+                {label}
+                <span className="mono">{Number.isFinite(num) ? `${num}${unit ? ' ' + unit : ''}` : 'auto'}</span>
+              </span>
+            )
           }
           term={term}
           hint={hintNode}
         >
           <div className="slider-row">
-            {hasRange && (
-              <input
-                type="range"
-                min={p.min}
-                max={p.max}
-                step={step}
-                value={Number.isFinite(num) ? num : (p.default as number) ?? p.min ?? 0}
-                disabled={disabled}
-                onChange={(e) => onChange(p.type === 'integer' ? Math.round(Number(e.target.value)) : Number(e.target.value))}
-              />
+            {hasRange && !unchanged && range}
+            {hasRange && unchanged && (
+              <span className="slider-with-ends">
+                {range}
+                <span className="slider-ends muted small">
+                  <span>{unchanged.low}</span>
+                  <strong className="slider-value">{unchanged.reading(num)}</strong>
+                  <span>{unchanged.high}</span>
+                </span>
+              </span>
             )}
             <input
               type="number"
@@ -708,7 +731,7 @@ export function AdjustField({
               min={p.min}
               max={p.max}
               step={step}
-              placeholder="auto"
+              placeholder={unchanged ? '0' : 'auto'}
               value={Number.isFinite(num) ? num : ''}
               disabled={disabled}
               onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}

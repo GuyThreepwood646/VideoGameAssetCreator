@@ -335,7 +335,8 @@ def _complete_keys():
 def test_shipped_lists_are_empty_and_chips_say_what_is_added():
     looks = {s["id"] for s in reference.styles()}
     found = dict(_complete_keys())
-    assert set(found) == {"humanoid", "vehicle"}
+    assert set(found) == {"humanoid", "vehicle", "quadruped", "winged", "multileg", "serpent", "prop_articulated", "foliage",
+                          "prop_rigid", "environment"}
     for cid, comp in found.items():
         for answer in partial.ANSWERS:
             assert comp.get(answer, []) == [], f"{cid} {answer} ships a look"
@@ -345,18 +346,21 @@ def test_shipped_lists_are_empty_and_chips_say_what_is_added():
             assert set(chip) == {"label", "text"} and chip["text"].endswith(".")
             assert not NEGATIVE.search(chip["text"]), chip["text"]
             assert "hover" not in chip["text"].lower()
-        assert set(comp) <= {"part", "change", "drawing", "size", "guide", "chips"}
+        assert set(comp) <= {"part", "change", "drawing", "size", "guide", "chips", "drawing_guide", "view_lead", "demos",
+                             "look_demos"}
+        assert not comp.get("demos") and not comp.get("look_demos")  # each demo ships only after its own trial
     assert found["humanoid"]["size"] == [1024, 1216] and found["humanoid"]["guide"] == "skeleton"
     assert found["vehicle"]["size"] == [1024, 1024] and "guide" not in found["vehicle"]
     assert "change" not in found["vehicle"]  # lost its trial: never offered
 
 
 def test_nothing_is_offered_as_shipped():
-    for cid in ("humanoid", "vehicle", "prop_rigid"):
+    for cid in ("humanoid", "vehicle", "prop_rigid", "environment", "foliage"):
         for look in (s["id"] for s in reference.styles()):
             for answer in partial.ANSWERS:
                 assert not partial.offered(cid, look, answer)
-    assert partial.public(reference.category("prop_rigid")) is None
+    assert partial.public(reference.category("material")) is None
+    assert partial.public(reference.category("prop_rigid"))["part"] == []
     assert partial.public(reference.category("vehicle"))["part"] == []
 
 

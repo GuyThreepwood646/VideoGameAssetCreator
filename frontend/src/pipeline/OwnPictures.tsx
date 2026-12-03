@@ -6,7 +6,7 @@ import { ImageDrop, type PickedImage } from '../components/ImageDrop'
 import { FaceMattersTick } from '../components/FaceMattersTick'
 import { PictureBuild } from '../components/PictureBuild'
 import { PICTURE_BUILD, PICTURE_CHOICE, PICTURE_POSITION_GUIDE } from '../help'
-import { asked, buildBody, buildReady, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
+import { asked, buildBody, buildReady, drawnAnew, formOf, nounOf, pictureHintEnd, questionShape, type BuildForm } from '../pictureBuild'
 import { MOVEMENT_CATEGORY } from './movement'
 import { MovementChoices } from './MovementQuestion'
 import { SIZE_ADVICE, sizeNote } from '../pictureSize'
@@ -84,7 +84,7 @@ export function OwnPictures({
   if (stage === 'concept')
     return (
       <>
-        <ConceptUpload asset={asset} busy={busy} act={act} onCreated={onCreated} onComplete={onComplete} />
+        <ConceptUpload asset={asset} hasPicture={active?.status === 'done'} busy={busy} act={act} onCreated={onCreated} onComplete={onComplete} />
         {asset.category === 'humanoid' && <BodyMaterial asset={asset} busy={busy} act={act} />}
       </>
     )
@@ -276,7 +276,7 @@ function OwnFaceCloseup({ asset, active, busy, act, onCreated }: { asset: Asset;
   )
 }
 
-function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Asset; busy: boolean; act: Act; onCreated: (id: string) => void; onComplete?: (body: CompleteBody) => Promise<boolean> | void }) {
+function ConceptUpload({ asset, hasPicture, busy, act, onCreated, onComplete }: { asset: Asset; hasPicture: boolean; busy: boolean; act: Act; onCreated: (id: string) => void; onComplete?: (body: CompleteBody) => Promise<boolean> | void }) {
   const [open, setOpen] = useState(false)
   const [picture, setPicture] = useState<PickedImage | null>(null)
   const [note, setNote] = useState('')
@@ -317,7 +317,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
     <div className="own-pictures">
       <div className="row-gap">
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} title={material ? 'Make this material from a photo you have' : PICTURE_CHOICE.addOwnHelp}>
-          {material ? 'Use my own photo' : PICTURE_CHOICE.addOwn}
+          {material ? 'Use my own photo' : hasPicture ? PICTURE_CHOICE.addInstead : PICTURE_CHOICE.addOwn}
         </button>
         <Info term="term.own_picture" />
       </div>
@@ -339,7 +339,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
             <div className="field">
               <span className="field-label">{PICTURE_BUILD.movesOn}</span>
               <MovementChoices value={movement ?? []} onChange={setMovement} disabled={busy} />
-              {form.shows === 'part' && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
+              {drawnAnew(form) && <span className="field-hint">{PICTURE_BUILD.movesOnPartHint}</span>}
             </div>
           )}
           {!asset.prompt.trim() && !drawing && (
@@ -354,7 +354,7 @@ function ConceptUpload({ asset, busy, act, onCreated, onComplete }: { asset: Ass
           <div className="row-gap">
             {drawing ? (
               <button type="button" className="primary" disabled={busy || !picture || !buildReady(asset.category, form)} onClick={draw}>
-                {form.shows === 'part' ? PICTURE_BUILD.drawWhole : PICTURE_BUILD.changePicture}
+                {form.drawing ? PICTURE_BUILD.drawFinished : form.shows === 'part' ? PICTURE_BUILD.drawWhole : PICTURE_BUILD.changePicture}
               </button>
             ) : (
               <button type="button" className="primary" disabled={busy || !picture} onClick={send}>

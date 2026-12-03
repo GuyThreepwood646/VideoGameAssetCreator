@@ -219,7 +219,7 @@ export function PromptSent({ version }: { version: Version }) {
   const instruction = String(version.params?.instruction ?? '').trim()
   const hover = hoverEdit(version)
   // A drawing from the person's picture: what the lines are (the person's picture is the first one the painter is given).
-  const drawnLine = isDrawn(version) ? (markOf(version)?.shows === 'part' ? DRAWN.sentPart : DRAWN.sentWhole) : null
+  const drawnLine = isDrawn(version) ? (markOf(version)?.shows === 'part' || markOf(version)?.drawing ? DRAWN.sentPart : DRAWN.sentWhole) : null
   if (version.params?.source === 'from_model') return null
   if (version.params?.source === 'upload') {
     return note ? (

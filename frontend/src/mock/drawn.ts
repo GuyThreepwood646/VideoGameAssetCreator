@@ -35,12 +35,13 @@ export const MSG = {
   noFineTune: 'Use Draw it again, Change the answers or Edit this drawing, under What it was drawn from.',
   stopPart: 'Step 1 drew the whole thing from your picture. Everything your picture does not show was made up, so compare the two before the 3D steps.',
   stopChange: 'Step 1 changed your picture as you asked. Compare the two before the 3D steps.',
+  stopDrawing: 'Step 1 drew a finished, coloured picture from your drawing. Everything your drawing does not show was made up, so compare the two before the 3D steps.',
   redrawFailed: 'The new drawing did not finish, so your earlier one is still here.',
   asItIs: 'Step 1 is now your picture as it is. Look at it, then continue.',
   broken: 'The drawing made from your picture did not finish. Press Draw it again, or Keep my picture unchanged.',
 }
 // The job's progress line while it draws (backend compose._complete).
-export const DRAWING_MESSAGE = { part: 'drawing the whole thing from your picture', whole: 'changing your picture as you asked' }
+export const DRAWING_MESSAGE = { part: 'drawing the whole thing from your picture', whole: 'changing your picture as you asked', drawing: 'drawing a finished picture from your drawing' }
 export const SET_ASIDE_ERROR = 'stopped and set aside'
 const BUILD_KEYS = ['shows', 'drawing', 'what', 'details']
 
@@ -57,21 +58,22 @@ export function cleanBuild(meta: { category: string; style_preset: string; promp
   if (shows !== 'part' && shows !== 'whole') throw new HttpError(400, MSG.unknown)
   const cat = categories.find((c) => c.id === meta.category)
   const label = lookLabel(meta.style_preset)
-  if (r.drawing) throw new HttpError(400, MSG.notDrawing(label))
+  const drawing = !!r.drawing
+  if (drawing && !offered(cat, meta.style_preset, 'drawing')) throw new HttpError(400, MSG.notDrawing(label))
   const details = squash(r.details)
   if (details.length > 400) throw new HttpError(400, MSG.detailsLong)
-  if (shows === 'whole') {
+  if (shows === 'whole' && !drawing) {
     if (!details) return null
     if (!offered(cat, meta.style_preset, 'change')) throw new HttpError(400, MSG.notChange(label))
     return { shows: 'whole', drawing: false, what: '', details }
   }
-  if (!offered(cat, meta.style_preset, 'part')) throw new HttpError(400, MSG.notPart(label))
+  if (shows === 'part' && !offered(cat, meta.style_preset, 'part')) throw new HttpError(400, MSG.notPart(label))
   let what = ''
   if (meta.category !== 'humanoid') {
     what = (squash(r.what) || nounOf(meta.prompt)).slice(0, 120).trim()
     if (!what) throw new HttpError(400, MSG.noNoun)
   }
-  return { shows: 'part', drawing: false, what, details }
+  return { shows, drawing, what, details }
 }
 
 export type MarkAnswers = NonNullable<DrawnMark['answers']>
@@ -105,7 +107,7 @@ export function originalPath(asset: Asset, v: Version | undefined): string {
 // The mark written on the version before its job is queued. A picture used as it is gets no `shows`: it is not drawn.
 export function markFor(v: Version, category: string, replaces: string, answers: MarkAnswers, applied = false): DrawnMark {
   const b = answers.build
-  return { for: v.id, replaces, applied, answers, ...(b ? { shows: b.shows, drawing: false, category, guide: category === 'humanoid' && b.shows === 'part' } : {}) }
+  return { for: v.id, replaces, applied, answers, ...(b ? { shows: b.shows, drawing: !!b.drawing, category, guide: category === 'humanoid' && b.shows === 'part' && !b.drawing } : {}) }
 }
 
 // pipeline.set_aside of every step after step 1: finished results are rejected, stopped ones set aside, waiting and
@@ -185,5 +187,7 @@ export function asideStoppedRedraw(asset: Asset): Version[] {
 
 // The sentence of the one stop after a drawing (partial.stop_reason).
 export function stopReason(v: Version): string {
-  return markOf(v)?.shows === 'part' ? MSG.stopPart : MSG.stopChange
+  const m = markOf(v)
+  if (m?.drawing) return MSG.stopDrawing
+  return m?.shows === 'part' ? MSG.stopPart : MSG.stopChange
 }

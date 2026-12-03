@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react'
 import type { Category } from '../api'
 import { DRAWN, PICTURE_BUILD } from '../help'
-import { addChip, DETAILS_MAX, foldSummary, nounOf, questionShape, WHAT_MAX, type BuildForm } from '../pictureBuild'
+import { addChip, DETAILS_MAX, drawnAnew, foldSummary, nounOf, questionShape, WHAT_MAX, type BuildForm } from '../pictureBuild'
 import { Disclosure } from './ui'
 import { Info } from './Info'
 
@@ -34,18 +34,22 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
   if (!shape || !cat) return null
   const set = (patch: Partial<BuildForm>) => onChange({ ...value, ...patch })
   const part = value.shows === 'part'
-  // The details are offered for a part (it is drawn anyway) and for the whole thing where this look changes pictures.
-  const detailsShown = part ? shape.part : shape.change
+  const drawing = !!value.drawing && shape.drawing
+  const anew = drawnAnew({ ...value, drawing })
+  // The details are offered for a part or a drawing (it is drawn anyway) and for the whole thing where this look
+  // changes pictures.
+  const detailsShown = drawing || (part ? shape.part : shape.change)
   const chips = cat.complete?.chips ?? []
   return (
     <div className="field picture-build" role="group" aria-label={PICTURE_BUILD.heading}>
-      {shape.part && (
+      {(shape.part || shape.drawing) && (
         <>
           <span className="field-label">
             {number}
             {PICTURE_BUILD.heading}
             <Info term="term.picture_shows" />
           </span>
+          {shape.part && (
           <div className="picture-build-tiles" role="radiogroup" aria-label={PICTURE_BUILD.heading}>
             <button type="button" role="radio" className="category-tile picture-build-tile" aria-checked={!part} aria-pressed={!part} disabled={disabled} onClick={() => set({ shows: 'whole' })}>
               <strong>{PICTURE_BUILD.whole}</strong>
@@ -56,6 +60,16 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
               <span className="muted small">{PICTURE_BUILD.partHint}</span>
             </button>
           </div>
+          )}
+          {shape.drawing && (
+            <label className="check-item picture-build-drawing">
+              <input type="checkbox" checked={drawing} disabled={disabled} onChange={(e) => set({ drawing: e.target.checked })} />
+              <span>
+                {PICTURE_BUILD.drawing}
+                 <span className="muted small">{PICTURE_BUILD.drawingHint}</span>
+              </span>
+            </label>
+          )}
         </>
       )}
       {nudge && (
@@ -64,14 +78,14 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
         </span>
       )}
       {beside}
-      {part && what === 'inline' && cat.id !== 'humanoid' && (
+      {anew && what === 'inline' && cat.id !== 'humanoid' && (
         <label className="field">
           <span className="field-label">{PICTURE_BUILD.whatLabel}</span>
           <input value={value.what} maxLength={WHAT_MAX} disabled={disabled} required placeholder={PICTURE_BUILD.whatPlaceholder} aria-label={PICTURE_BUILD.whatLabel} onChange={(e) => set({ what: e.target.value })} />
           <span className="field-hint">{value.what.trim() ? PICTURE_BUILD.whatHint : PICTURE_BUILD.whatNeeded}</span>
         </label>
       )}
-      {part && what === 'outside' && whatField}
+      {anew && what === 'outside' && whatField}
       {detailsShown && (
         <Disclosure
           className="picture-build-fold"
@@ -81,7 +95,7 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
             </>
           }
         >
-          {part && cat.id === 'humanoid' && <span className="muted small">{PICTURE_BUILD.adult}</span>}
+          {part && !drawing && cat.id === 'humanoid' && <span className="muted small">{PICTURE_BUILD.adult}</span>}
           <label className="field">
             <span className="field-label">
               {PICTURE_BUILD.details}
@@ -100,7 +114,7 @@ export function PictureBuild({ cat, look, value, onChange, disabled = false, wha
           )}
         </Disclosure>
       )}
-      {part ? <span className="muted small">{PICTURE_BUILD.partBelow}</span> : value.details.trim() ? <span className="muted small">{PICTURE_BUILD.changeBelow}</span> : null}
+      {drawing ? <span className="muted small">{PICTURE_BUILD.drawingBelow}</span> : part ? <span className="muted small">{PICTURE_BUILD.partBelow}</span> : value.details.trim() ? <span className="muted small">{PICTURE_BUILD.changeBelow}</span> : null}
     </div>
   )
 }

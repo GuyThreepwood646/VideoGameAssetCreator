@@ -134,6 +134,9 @@ def hair_check(res: dict[str, Any]) -> dict[str, Any]:
 
 
 MAX_REROLLS = 1
+# A drawn view of a non-humanoid that fails only the colour check, this far from the front view, is not drawn again: a
+# second drawing at such a distance seldom passes. The first drawing is kept and flagged.
+COLOUR_NO_REDRAW_ABOVE = 0.45
 # side_agree (vgac/side_agree.py): the left and right views checked against the front and back once all three exist.
 SIDE_CHECKED = ("left", "right")
 # UNTESTED ON A CARD: True: the side views are checked by side_agree after all views exist. False, or `side_agree: false` in a
@@ -265,6 +268,15 @@ def same_side_check(view: str, as_drawn: float, mirror: float) -> dict[str, Any]
                 "the wrong way or with one side painted twice.")
     return {"id": "same_side", "ok": ok, "value": round(as_drawn, 4), "limit": round(mirror + SAME_SIDE_MARGIN, 4), "severity": "warn",
             "help": text}
+
+
+def colour_redraw_skipped(category: str | None, info: dict[str, Any]) -> bool:
+    """Whether a failing view's first drawing is kept without a redraw: a known category other than humanoid, the colour
+    check the only failed one, and its distance above COLOUR_NO_REDRAW_ABOVE."""
+    if not category or category == "humanoid":
+        return False
+    failed = [c["name"] for c in info.get("checks", []) if not c.get("passed")]
+    return failed == ["hist_dist"] and info.get("hist_dist", 0.0) > COLOUR_NO_REDRAW_ABOVE
 
 
 def _view_name(view: str) -> str:
@@ -1174,6 +1186,10 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
                 results[other]["mirror_iou"] = round(mirror, 4)
             if view in supplied or info["passed"] or not auto_reroll or attempts >= MAX_REROLLS:
                 info["flagged"] = not info["passed"]
+                break
+            if not attempts and colour_redraw_skipped(_category(sc), info):
+                info["flagged"] = True
+                info["redraw_skipped"] = "colour"   # the version says why this failing view was drawn only once
                 break
             attempts += 1
             seed = random_seed()

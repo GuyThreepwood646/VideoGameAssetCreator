@@ -31,3 +31,15 @@ budgets:
   mobile_low: {triangles: 6000, texture: 1024}
   pc_mid: {triangles: 24000, texture: 2048}
   high: {triangles: 70000, texture: 4096}
+# A step 1 picture drawn from the person's one picture (vgac/partial.py), as in humanoid.yaml. Empty lists offer nothing.
+# Chips never name a person or a wearer: a picture of anything but a character shows none.
+complete:
+  part: []
+  change: []
+  drawing: []
+  size: [1216, 1024]  # wide, so both spread wings stay inside the picture
+  chips:
+    - {label: Two legs, text: "It has two wings and two legs."}
+    - {label: Four legs, text: "It has two wings and four legs."}
+    - {label: Feathered, text: "Its wings are feathered."}
+    - {label: Horns, text: "It has two curved horns."}

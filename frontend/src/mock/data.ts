@@ -378,6 +378,7 @@ export const stages: StageInfo[] = [
       { name: 'pbr_fix', label: 'PBR range check (realistic colour range)', type: 'boolean', default: null, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       // Recipes: auto follows the look (flat faces for low-poly). No option_labels, so help.ts OPTION_LABELS shows.
       { name: 'shading', label: 'Shading', type: 'select', options: ['auto', 'smooth', 'flat'], default: 'auto', categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
+      { name: 'tint', label: 'Lighter or darker colours', type: 'integer', default: null, min: -50, max: 50, step: 10, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       { name: 'rebake', label: 'Rebake (paint the surface again)', type: 'boolean', default: false, categories: ['humanoid', 'quadruped', 'winged', 'multileg', 'serpent', 'vehicle', 'prop_rigid', 'prop_articulated', 'environment', 'foliage'] },
       // This one carries the backend's option_labels (2.2); the others fall back to help.ts OPTION_LABELS.
       // Scenery always gets the corner anchor, so the pivot knob is not offered for it.

@@ -71,3 +71,8 @@ complete:
     - {label: Blue paint, text: "The body paint is deep blue."}
     - {label: Flat bed, text: "Behind the cab is a long flat bed with low wooden side boards."}
     - {label: Worn, text: "The paint is worn and scratched."}
+  # Demo pictures (data/), given to the painter for their meaning only with a part or a drawing (partial.demos): by an
+  # answered way of moving or a word asked, {key: {picture, shows, words}}; and by look, {look: {picture, shows}}. Each
+  # is added only after its own trial.
+  demos: {}
+  look_demos: {}

@@ -226,6 +226,25 @@ def meaning_graph(image_name: str, shown_name: str, prompt: str, seed: int, pref
     return g
 
 
+def understood_graph(image_names: list[str], shown_names: list[str], prompt: str, seed: int, prefix: str,
+                     width: int = 1024, height: int = 1024, loras: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """compose_graph with demo pictures after the drawn-from ones: every picture goes to the text encoders, which get no
+    vae, and only `image_names` are encoded as reference latents, in order. So a demo is understood but its pixels never
+    reach the sampler (meaning_graph's rule, for more than one picture to draw from)."""
+    names = [*image_names, *shown_names]
+    g = compose_graph(names, prompt, seed, prefix, width=width, height=height, loras=loras)
+    for enc in ("pos", "neg"):
+        del g[enc]["inputs"]["vae"]
+        last = [enc, 0]
+        for i in range(1, len(image_names) + 1):
+            scale = "sc" if i == 1 else f"sc{i}"
+            g.setdefault(f"e{i}", {"class_type": "VAEEncode", "inputs": {"pixels": [scale, 0], "vae": ["vae", 0]}})
+            g[f"rl{i}_{enc}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": last, "latent": [f"e{i}", 0]}}
+            last = [f"rl{i}_{enc}", 0]
+        g[f"{enc}r"]["inputs"]["conditioning"] = last
+    return g
+
+
 def reference_prompt(instruction: str) -> str:
     """The edit prompt when a reference picture rides along as Picture 2."""
     return (f"Edit Picture 1. {instruction.strip()} Use Picture 2 only as a reference for what is asked; keep the "

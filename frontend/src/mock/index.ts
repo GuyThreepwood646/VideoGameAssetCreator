@@ -980,7 +980,7 @@ function drawFrom(a: Asset, picture: string, answers: MarkAnswers, replaces: str
   })
   v.files.compose_1 = picture.startsWith('data:') ? putUpload(v, 'compose_1', picture) : picture
   v.metrics = { drawn: markFor(v, a.category, replaces, answers, applied) }
-  const said = DRAWING_MESSAGE[build.shows]
+  const said = build.drawing ? DRAWING_MESSAGE.drawing : DRAWING_MESSAGE[build.shows]
   const job = startJob(a, v, 'concept.compose', [said, said, 'cutting out subject', 'scoring readiness'])
   return { job: clone(job), version: clone(v) }
 }

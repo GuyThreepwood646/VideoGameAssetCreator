@@ -35,7 +35,8 @@ WELD_DECIMALS = 6
 SMOOTH_DOT = 0.999
 # Metrics of one run, or of the old geometry, that the new version must not carry over.
 _NOT_CARRIED = ("painted", "painted_of", "geometry_of", "polished", "shaped", "shape_of", "shape_log", "elapsed_seconds",
-                "checks", "checks_passed", "checks_failed", "gate_ok", "refit_of", "mesh_measures")
+                "checks", "checks_passed", "checks_failed", "gate_ok", "refit_of", "mesh_measures",
+                "tint")
 _NOT_CARRIED_PREFIX = ("paint_", "polish_")
 _DROPPED_FILES = ("shape_rig",)  # weights of the old geometry
 _FLOAT = 5126
