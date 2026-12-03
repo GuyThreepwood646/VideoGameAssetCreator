@@ -176,7 +176,7 @@ export type PlacedPart = {
   distance?: number
 }
 // hover: the Hover settings this version runs with (its own, else the asset's), null when none is set.
-export type HoverValues = { bob_x: number; bob_y: number; bob_z: number; tilt: number; circle: boolean }
+export type HoverValues = { bob_x: number; bob_y: number; bob_z: number; tilt: number; circle: boolean; speed?: number }
 export type VersionParts = { version_id: string; category: string; parts: PlacedPart[]; placed: PlacedPart[]; applies_to_rig: boolean; hover?: HoverValues | null }
 // The suggested worn item on a rig version (WP-69 follow-up, item_suggest.py): what the rig page reads. `state` is null
 // when nothing is to be shown; `installed` false means the finder is not set up (the page says nothing then).
@@ -299,7 +299,7 @@ export type Asset = {
   face_matters?: boolean
   // "Make it move" (the rig step): false skips it, so the clean-up leads straight to Hand off. Absent counts as on.
   make_it_move?: boolean
-  // Hover: sliders bob_x, bob_y, bob_z and tilt, each 0 to 1, and circle; null or absent, or every slider 0, is off. Any on turns Make it move on.
+  // Hover: sliders bob_x, bob_y, bob_z (up) and tilt, each 0 to 1, circle, and speed 0 to 1 (0.5 when absent); null or absent, or every slider 0, is off. Any on turns Make it move on.
   hover?: HoverValues | null
   // "How does it move?" (vehicles): the answer, else what the description says; movement_set says which.
   movement?: string[]

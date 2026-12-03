@@ -191,7 +191,7 @@ class Asset(Base):
 
     @property
     def hover(self) -> dict[str, float | bool] | None:
-        """The Hover settings from setup (declared_parts.HOVER_OFF: bob_x, bob_y, bob_z, tilt, circle), None when off."""
+        """The Hover settings from setup (declared_parts.HOVER_OFF), None when off."""
         return _loads(self.hover_json, None) if self.hover_json else None
 
     @hover.setter

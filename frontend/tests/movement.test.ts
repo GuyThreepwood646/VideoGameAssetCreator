@@ -27,10 +27,10 @@ test('several can be ticked, and Does not move stands alone', () => {
 })
 
 test('hover and rotors alone bob, water bobs and tilts, and nothing else hovers', () => {
-  assert.deepEqual(movementHover(['hover']), { ...HOVER_OFF, bob_y: 0.3 })
-  assert.deepEqual(movementHover(['hover', 'water']), { ...HOVER_OFF, bob_y: 0.3, tilt: 0.3 })
+  assert.deepEqual(movementHover(['hover']), { ...HOVER_OFF, bob_z: 0.3 })
+  assert.deepEqual(movementHover(['hover', 'water']), { ...HOVER_OFF, bob_z: 0.3, tilt: 0.3 })
   for (const id of ids.filter((x) => !['hover', 'water', 'rotors'].includes(x))) assert.equal(movementHover([id]), null, id)
-  assert.deepEqual(movementHover(['rotors']), { ...HOVER_OFF, bob_y: 0.3 })
+  assert.deepEqual(movementHover(['rotors']), { ...HOVER_OFF, bob_z: 0.3 })
   assert.equal(movementHover(['wings', 'rotors']), null)
 })
 

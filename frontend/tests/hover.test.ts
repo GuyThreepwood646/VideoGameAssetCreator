@@ -5,23 +5,23 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { canCircle, HOVER_LABEL, HOVER_MOTIONS, HOVER_OFF, HOVER_START, hoverCategory, hoverDefault, hoverOn, hoverWords } from '../src/pipeline/hover'
+import { canCircle, HOVER_LABEL, HOVER_MOTIONS, HOVER_OFF, HOVER_START, hoverCategory, hoverDefault, hoverOn, hoverWords, sameHover, speedWords } from '../src/pipeline/hover'
 import { HoverCard } from '../src/pipeline/HoverSetting'
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8')
 
-test('the sliders are Bob X, Bob Y, Bob Z and Tilt, and the circle is a tick', () => {
+test('the sliders are Bob X, Bob Y, Bob Z (up) and Tilt, and the circle is a tick', () => {
   assert.deepEqual([...HOVER_MOTIONS], ['bob_x', 'bob_y', 'bob_z', 'tilt'])
   assert.deepEqual(HOVER_MOTIONS.map((m) => HOVER_LABEL[m].name), ['Bob X', 'Bob Y', 'Bob Z', 'Tilt'])
-  assert.deepEqual(HOVER_MOTIONS.slice(0, 3).map((m) => HOVER_LABEL[m].does), ['Side to side', 'Up and down', 'Forward and back'])
-  assert.deepEqual(HOVER_OFF, { bob_x: 0, bob_y: 0, bob_z: 0, tilt: 0, circle: false })
+  assert.deepEqual(HOVER_OFF, { bob_x: 0, bob_y: 0, bob_z: 0, tilt: 0, circle: false, speed: 0.5 })
+  assert.deepEqual(HOVER_MOTIONS.map((m) => HOVER_LABEL[m].does), ['Side to side', 'Forward and back', 'Up and down', HOVER_LABEL.tilt.does])
 })
 
 test('a floating name or description starts a gentle bob up and down, and a boat adds tilt', () => {
-  assert.deepEqual(hoverDefault('Hover craft', 'a futuristic craft'), { ...HOVER_OFF, bob_y: 0.3 })
-  assert.deepEqual(hoverDefault('orb', 'a floating magic orb'), { ...HOVER_OFF, bob_y: 0.3 })
-  assert.deepEqual(hoverDefault('drone', ''), { ...HOVER_OFF, bob_y: 0.3 })
-  assert.deepEqual(hoverDefault('rowing boat', ''), { ...HOVER_OFF, bob_y: 0.3, tilt: 0.3 })
+  assert.deepEqual(hoverDefault('Hover craft', 'a futuristic craft'), { ...HOVER_OFF, bob_z: 0.3 })
+  assert.deepEqual(hoverDefault('orb', 'a floating magic orb'), { ...HOVER_OFF, bob_z: 0.3 })
+  assert.deepEqual(hoverDefault('drone', ''), { ...HOVER_OFF, bob_z: 0.3 })
+  assert.deepEqual(hoverDefault('rowing boat', ''), { ...HOVER_OFF, bob_z: 0.3, tilt: 0.3 })
 })
 
 test('other words start with no hover, and a word inside another word does not count', () => {
@@ -33,14 +33,22 @@ test('other words start with no hover, and a word inside another word does not c
 test('every slider at zero is no hover, even with the circle ticked', () => {
   assert.equal(hoverOn(HOVER_OFF), false)
   assert.equal(hoverOn({ ...HOVER_OFF, circle: true }), false)
-  assert.equal(hoverOn({ ...HOVER_OFF, bob_z: 0.1 }), true)
+  assert.equal(hoverOn({ ...HOVER_OFF, bob_y: 0.1 }), true)
   assert.equal(hoverOn(null), false)
 })
 
-test('a circle needs both Bob X and Bob Z', () => {
+test('speed has its own words, does not turn hover on, and counts as a change', () => {
+  assert.equal(hoverOn({ ...HOVER_OFF, speed: 1 }), false)
+  assert.deepEqual([0, 0.3, 0.5, 0.7, 1].map(speedWords), ['Very slow', 'Slow', 'Normal', 'Fast', 'Very fast'])
+  assert.equal(sameHover(HOVER_START, { ...HOVER_START, speed: 0.8 }), false)
+  const { speed: _, ...older } = HOVER_START // values saved before the slider existed run at the middle
+  assert.equal(sameHover(HOVER_START, older as typeof HOVER_START), true)
+})
+
+test('a circle needs both Bob X and Bob Y', () => {
   assert.equal(canCircle({ ...HOVER_OFF, bob_x: 0.5 }), false)
-  assert.equal(canCircle({ ...HOVER_OFF, bob_z: 0.5 }), false)
-  assert.equal(canCircle({ ...HOVER_OFF, bob_x: 0.5, bob_z: 0.2 }), true)
+  assert.equal(canCircle({ ...HOVER_OFF, bob_y: 0.5 }), false)
+  assert.equal(canCircle({ ...HOVER_OFF, bob_x: 0.5, bob_y: 0.2 }), true)
 })
 
 test('hover applies to objects with no skeleton only', () => {
@@ -87,13 +95,13 @@ test('closed, the card is the one button Make it hover, and pressing it asks to 
   assert.equal(opened, 1)
 })
 
-test('open, the card shows the four sliders, the circle tick and a way to turn hover off', () => {
+test('open, the card shows the four sliders, the circle tick, Speed and a way to turn hover off', () => {
   const open = html({ open: true, value: HOVER_START })
-  assert.equal(open.match(/type="range"/g)?.length, 4)
-  for (const label of ['Bob X', 'Bob Y', 'Bob Z', 'Tilt', 'Move in a circle', 'Save how it hovers', 'Turn hover off']) assert.ok(open.includes(label), label)
+  assert.equal(open.match(/type="range"/g)?.length, 5) // four motions and Speed
+  for (const label of ['Bob X', 'Bob Y', 'Bob Z', 'Tilt', 'Move in a circle', 'Speed', 'Save how it hovers', 'Turn hover off']) assert.ok(open.includes(label), label)
   assert.doesNotMatch(open, />Make it hover</)
   assert.match(open, /type="checkbox" disabled=""/)
-  assert.doesNotMatch(html({ open: true, value: { ...HOVER_START, bob_x: 0.5, bob_z: 0.5 } }), /type="checkbox" disabled/)
+  assert.doesNotMatch(html({ open: true, value: { ...HOVER_START, bob_x: 0.5, bob_y: 0.5 } }), /type="checkbox" disabled/)
   let off = 0
   press({ open: true, value: HOVER_START, onTurnOff: () => off++ }, 'Turn hover off')
   assert.equal(off, 1)
