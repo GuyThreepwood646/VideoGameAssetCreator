@@ -13,7 +13,7 @@ from ..comfy import ComfyClient
 from ..graphs.judge import RUBRIC, RUBRIC_MESH, judge_graph, parse_verdict
 from .base import StageContext
 
-IMAGE_KEYS = ("sheet", "image", "preview", "front", "cutout", "base_color", "tile_preview", "rest", "unity_strip", "anim_strip", "bones")
+IMAGE_KEYS = ("sheet", "image", "preview", "front", "cutout", "base_color", "tile_preview", "rest", "anim_strip", "bones")
 
 
 def pick_image(sc: StageContext) -> Path | None:

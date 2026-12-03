@@ -138,6 +138,9 @@
 // default pose and the FBX's own socket rotations back on the instance, and building a Humanoid's controller puts its
 // bones back in the default pose, so the bind pose and the sockets are set again as the last thing before the save.
 //
+// Version 33: Snapshot takes the hair close-ups only where LOD0's second slot has a material of its own. A mesh with more
+// than one sub-mesh and no hair material carries the body material in every slot, so there is no hair to show.
+//
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
 using System;
@@ -153,7 +156,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "32";
+    public const string Version = "33";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -3205,7 +3208,7 @@ public static class VgacImport
             cam.targetTexture = rt;
             var animator = go.GetComponent<Animator>();
             // Version 16: the imported Animator culls by renderer visibility, so an evaluation before the camera has
-            // drawn the model left the bones where they were (the strip's first frame showed the bind pose, not the
+            // drawn the model left the bones where they were (the first frame showed the bind pose, not the
             // move). The snapshot copy always animates.
             if (animator != null) animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             var clips = animator != null && animator.runtimeAnimatorController != null ? animator.runtimeAnimatorController.animationClips.Distinct().ToArray() : new AnimationClip[0];
@@ -3422,7 +3425,8 @@ public static class VgacImport
     // from the same direction and under the same two lights; without it the framing is exactly as before.
     static void HairShots(GameObject go, string name, Camera cam, string outDir, List<string> log, List<string> notes, bool libraryHair = false)
     {
-        var r0 = go.GetComponentsInChildren<Renderer>(true).FirstOrDefault(r => r.name.EndsWith("_LOD0") && r.sharedMaterials.Length > 1);
+        var r0 = go.GetComponentsInChildren<Renderer>(true).FirstOrDefault(r => r.name.EndsWith("_LOD0") && r.sharedMaterials.Length > 1
+            && r.sharedMaterials[1] != r.sharedMaterials[0]);  // without a hair material every slot holds the body's
         if (r0 == null) return;
         var hairMat = r0.sharedMaterials[1];
         var assetDir = "Assets/VGAC/" + name;

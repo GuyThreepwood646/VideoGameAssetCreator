@@ -72,4 +72,4 @@ def test_the_blend_tree_uses_those_speeds_and_the_version_is_raised():
     assert "var speeds = CycleSpeeds(walkMeasured, runMeasured, speedScale);" in source
     assert "cycle.Add((walk, speeds[0]))" in source and "cycle.Add((run, speeds[1]))" in source
     assert not re.search(r"Measured \?\? [\d.]+f\) \* speedScale", source)
-    assert 'Version = "32"' in source
+    assert 'Version = "33"' in source

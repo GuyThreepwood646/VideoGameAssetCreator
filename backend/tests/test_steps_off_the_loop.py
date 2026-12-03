@@ -229,28 +229,6 @@ def test_export_finishes_the_hair_off_the_loop(packing, monkeypatch):
     assert seen == [(["n.glb", "n_godot.glb"], Path(prep.files["hair_flow"]), sc.dir), ["n.glb"]]
 
 
-def test_export_builds_the_clip_sheet_off_the_loop(tmp_path, monkeypatch):
-    snaps = tmp_path / "unity_snapshots"
-    snaps.mkdir()
-    files = []
-    for i in range(3):
-        _map(snaps / f"walk_{i}.png", i)
-        files.append(str(snaps / f"walk_{i}.png"))
-    metrics: dict = {}
-
-    async def unity(*args, **kwargs):
-        (snaps / "snapshot_report.json").write_text(json.dumps({"files": files, "loopProbes": [1]}), encoding="utf-8")
-
-    sc = SimpleNamespace(dir=tmp_path, progress=lambda *a: None, unity=unity, register=lambda k, p: metrics.__setitem__(k, p),
-                         set_metrics=lambda **v: metrics.update(v), version=SimpleNamespace(metrics={}))
-    watch = Watch(monkeypatch, (export, "contact_sheet"))
-    _limited(export._unity_snapshot(sc, {}, "n"))
-    assert watch.calls == ["contact_sheet"] and watch.on_loop == []
-    want = imaging.contact_sheet(files, tmp_path / "want.png", cell=256, columns=5, labels=[Path(f).stem for f in files])
-    assert metrics["unity_strip"].read_bytes() == want.read_bytes()
-    assert metrics["unity_snapshot_frames"] == 3 and metrics["unity_loop_probes"] == [1]
-
-
 # --- rig ----------------------------------------------------------------------------------------------------------------
 
 
