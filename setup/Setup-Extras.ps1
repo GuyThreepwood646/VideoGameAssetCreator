@@ -19,8 +19,8 @@
   -Only          with -Models: only these ids (for example -Only clay_finish,birefnet); ids are in the first column of downloads.json
   -ProjectRoot   defaults to the folder above this script (for tests against a throwaway copy).
 
-  Licence questions: Anima and Gemma 3 each need a sentence typed by you. This script never accepts
-  terms for you, and -Yes does not answer them.
+  Licence questions: some files (listed with a gate in setup\downloads.json) need a sentence typed by you, exactly.
+  This script never accepts terms for you, and -Yes does not answer them.
 
   Models are never bundled. Sources are in setup\downloads.json (edit a link there, no code change). Your own
   additions go in setup\downloads.local.json (same shape).
@@ -71,10 +71,11 @@ function Ask-YesNo([string]$Question) {
 function Ask-Phrase([string[]]$Notice, [string]$Phrase) {
     # Licence step: the person must type the sentence themselves. -Yes never answers it.
     foreach ($l in $Notice) { Write-Host "    $l" }
+    if ([string]::IsNullOrWhiteSpace($Phrase)) { Write-Host '    Left alone: no licence sentence is listed for this file in setup\downloads.json.'; return $false }
     if ($Yes) { Write-Host '    Left alone: -Yes does not answer licence questions. Run again without -Yes to read and answer it.'; return $false }
     Write-Host "    To go ahead, type exactly:  $Phrase"
     try { $a = Read-Host '    Your answer (anything else skips this item)' } catch { return $false }
-    return ("$a".Trim() -ieq $Phrase)
+    return ("$a".Trim() -ceq $Phrase)
 }
 
 # --- download with resume and size/checksum checks -----------------------------------------------------------------------
@@ -205,13 +206,12 @@ $dlLocal = $null
 $dlLocalPath = Join-Path $PSScriptRoot 'downloads.local.json'
 if (Test-Path -LiteralPath $dlLocalPath) { try { $dlLocal = Get-Content -LiteralPath $dlLocalPath -Raw | ConvertFrom-Json } catch { Write-Host "Could not read $dlLocalPath : $($_.Exception.Message)" } }
 
-$OptIn = @{
-    anima = @{ Phrase = 'I have read this'
-        Notice = @('Anima: the model itself is non-commercial. What it makes may be used commercially. Do not sell or host the model file itself.',
-                   'Page: https://huggingface.co/circlestone-labs/Anima') }
-    gemma = @{ Phrase = 'I accept the Gemma terms myself'
-        Notice = @("Gemma 3 is under Google's Gemma Terms of Use and Prohibited Use Policy: https://ai.google.dev/gemma/terms",
-                   'This helper never accepts terms for you. Read them, and accept only if you agree.') }
+# The licence gates and their sentences: the same list the app reads (a gate in downloads.local.json replaces the same one).
+$OptIn = @{}
+foreach ($src in @($dl, $dlLocal)) {
+    $g = Get-Prop $src 'gates'
+    if (-not $g) { continue }
+    foreach ($p in $g.PSObject.Properties) { $OptIn[$p.Name] = @{ Phrase = [string](Get-Prop $p.Value 'phrase'); Notice = @(Get-Prop $p.Value 'notice') } }
 }
 $requiredModels = @('zturbo', 'zimage_te', 'flux_ae', 'qwen_edit', 'birefnet', 'trellis2', 'skintoken', 'trellis2_dino', 'pixal3d_mv', 'pixal3d_dino', 'moge2')
 # Add-ons in a required set of downloads.json (the starter set) are required too: the Retro 64 look loads retro_lowpoly.
@@ -340,7 +340,8 @@ if ($Models) {
             if ($it.Publisher -eq $false) { Write-Host '    Warning: this file is a community upload or repack, not published by the model''s own authors. Check the page.' }
             if ($it.Note) { Write-Host "    Note: $($it.Note)" }
             if ($it.Optin) {
-                if (-not (Ask-Phrase $OptIn[$it.Optin].Notice $OptIn[$it.Optin].Phrase)) { Write-Host '    [left] not confirmed, not downloaded.'; continue }
+                $gate = $OptIn["$($it.Optin)"]
+                if (-not (Ask-Phrase $gate.Notice $gate.Phrase)) { Write-Host '    [left] not confirmed, not downloaded.'; continue }
             } else {
                 if (-not $allRest) {
                     if ($Yes) { $allRest = $true } else {
