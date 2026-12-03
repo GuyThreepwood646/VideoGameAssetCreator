@@ -45,6 +45,10 @@ MB = 1024**2
 PIXAL3D_SET = "starter"  # the set that holds the four-view builder's files
 PIXAL3D_ITEMS = ["model:pixal3d_mv", "model:pixal3d_dino", "model:moge2"]
 PIXAL3D_LICENCE = "MIT (Pixal3D and MoGe-2). The image encoder is under Meta's DINOv3 License; its NAF code is Apache-2.0."
+# Where the licence sentence is typed: this box has none, the Starter set under Models has.
+PIXAL3D_SENTENCE = ("Its picture encoder comes under Meta's DINOv3 licence, which you accept by typing a sentence. Under Models "
+                    "in this box, press Get or check the models, then Download this set on the Starter set: the sentence box is "
+                    "there, and only what is missing is fetched.")
 FINDER_LOCK = "setup/finder-lock.json"
 FINDER_PYTHON = (3, 13)  # the wheels in the lock are built for this one
 MAKING_MARK = ".vgac-making"  # in local/finder while the app builds the environment: a half-made one is not "installed"
@@ -81,7 +85,10 @@ def pixal3d_row() -> dict[str, Any]:
     elif not installed:
         by_id = models_setup.all_specs_by_id(root)
         roots = models_setup.read_roots(root)
-        size = sum(by_id[i].size for i in PIXAL3D_ITEMS if i in by_id and models_setup.item_state(by_id[i], root, roots)["state"] == "missing")
+        missing = [i for i in PIXAL3D_ITEMS if i in by_id and models_setup.item_state(by_id[i], root, roots)["state"] == "missing"]
+        size = sum(by_id[i].size for i in missing)
+        if any(models_setup.gate_of(i) for i in missing) and not (job and job["state"] == "working"):
+            blocked = PIXAL3D_SENTENCE
     what = ("Installed: people are built from all four side pictures." if installed else
             "Not installed, so people are built from one picture (TRELLIS.2) instead of from all four side pictures. "
             "It is part of the Starter set; this gets only its files.")
@@ -391,6 +398,8 @@ def post_start(item_id: str) -> dict[str, Any]:
         else:
             raise HTTPException(404, "There is no such download.")
     except DownloadError as e:
+        if item_id == "pixal3d" and e.code == "licence":
+            raise HTTPException(400, PIXAL3D_SENTENCE) from None
         raise HTTPException(400, f"{e.message} {e.fix}".strip()) from None
     return {"items": rows()}
 

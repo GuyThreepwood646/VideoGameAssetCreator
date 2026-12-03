@@ -258,6 +258,20 @@ def test_adding_the_four_view_builder_fetches_only_its_files_of_the_starter_set(
     assert got == [("starter", ["model:pixal3d_mv", "model:pixal3d_dino", "model:moge2"])]
 
 
+def test_the_four_view_builder_points_to_the_sentence_box_while_its_gated_file_is_missing(world, monkeypatch):
+    (world / "setup" / "downloads.json").write_text(json.dumps(REAL), encoding="utf-8")
+    (world / "models").mkdir()
+    monkeypatch.setattr(downloader, "models_root", lambda: world / "models")
+    monkeypatch.setattr(extras.models_setup, "read_roots", lambda root: {"typed": {}, "bases": [root]})
+    net = Net()
+    monkeypatch.setattr(downloader, "default_open", net)
+    c = app()
+    assert rows(c)["pixal3d"]["blocked"] == extras.PIXAL3D_SENTENCE and "Starter set" in extras.PIXAL3D_SENTENCE
+    r = c.post("/api/extras/pixal3d/start")
+    assert r.status_code == 400 and r.json()["detail"] == extras.PIXAL3D_SENTENCE
+    assert net.log == [] and not downloader.JOBS
+
+
 # --- the item finder -------------------------------------------------------------------------------------------------
 
 

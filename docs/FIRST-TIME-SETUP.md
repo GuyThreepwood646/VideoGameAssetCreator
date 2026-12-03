@@ -223,8 +223,8 @@ Run them in PowerShell from the project folder.
     powershell -ExecutionPolicy Bypass -File setup\Check-Setup.ps1 -Install
     powershell -ExecutionPolicy Bypass -File setup\Setup-Extras.ps1 -Install -ComfyRoot D:\ComfyUI
 
-Get the two DINOv3 encoders and Hunyuan3D-2mv in the app's model panel, not with the script: the script does not yet
-show their licences.
+For the DINOv3 encoders, Hunyuan3D-2mv, Anima and Gemma the script shows the licence and downloads only when you type
+its sentence exactly.
 
 The Mesh2Motion animal clips are under **Extra downloads** in the app; `Setup-Extras.ps1 -Packs -Install` fetches them too.
 

@@ -461,7 +461,7 @@ Model sets and content packs
 - POST /api/packs/{kit_id}/clean: removes the kit's leftover files; refused while it is working (409) [packs.py].
 - POST /api/packs/{kit_id}/zip/{source_id}: the zip the person downloaded by hand; it is streamed to disk and checked [packs.py].
 - GET /api/extras -> `{items}`: the extra downloads of the setup box (`pixal3d`, `animation_ual1`, `animation_ual2`, `item_finder`, `creature_clips`), each with name, size, licence, page, installed, how (download|zip), blocked, state, text, fraction and error [extras.py].
-- POST /api/extras/{id}/start and /stop: start or stop getting one (400 with a plain sentence when it cannot start; `pixal3d` takes no licence sentence, so it is a 400 while its DINOv3 file is missing) [extras.py].
+- POST /api/extras/{id}/start and /stop: start or stop getting one (400 with a plain sentence when it cannot start; `pixal3d` takes no licence sentence: while its DINOv3 file is missing its row is `blocked` and a start is a 400, both with a sentence pointing to the Starter set under Models) [extras.py].
 - POST /api/extras/{id}/zip: the animation pack zip as the body; only the pinned files are taken out, then the upload is removed [extras.py].
 
 Setup, this PC's tools and hardware

@@ -2,7 +2,7 @@
 BiRefNet cutouts and consistency checks (instance B).
 
 Checks per view against the front view: silhouette height ratio, bounding-box aspect, colour histogram distance,
-and left-right mirror IoU. A failing view is re-rolled with a new seed up to 2 times when auto_reroll is on, then
+and left-right mirror IoU. A failing view is re-rolled with a new seed once when auto_reroll is on, then
 flagged. refine re-runs one view; adjust re-runs the whole set with new params.
 """
 
