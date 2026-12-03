@@ -30,7 +30,7 @@ SHA = re.compile(r"[0-9a-f]{64}")
 
 def test_the_starter_set_holds_the_four_view_builder_with_pins_sizes_and_licences():
     s = next(s for s in REAL["sets"] if s["id"] == extras.PIXAL3D_SET)
-    assert s["required"] is True and not s.get("gate") and set(extras.PIXAL3D_ITEMS) <= set(s["items"])
+    assert s["required"] is True and s.get("gate") == "dinov3" and set(extras.PIXAL3D_ITEMS) <= set(s["items"])
     assert not any(x["id"] == "pixal3d" for x in REAL["sets"]) and extras.PIXAL3D_LICENCE
     entries = [REAL["models"][i.removeprefix("model:")] for i in extras.PIXAL3D_ITEMS]
     assert {e["save_as"] for e in entries} == set(pixal3d.FILES.values())
