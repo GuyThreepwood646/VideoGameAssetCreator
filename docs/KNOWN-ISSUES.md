@@ -9,6 +9,7 @@ These are rough edges we already know about. Each line says what happens and wha
 ## Building (step 3)
 
 - **Very busy pictures can run out of graphics memory in step 3.** A picture with many thin loose pieces, such as a pile of papers, can still fail after the retry. Use a simpler picture.
+- **A building can come out with see-through holes in a wall or the roof.** It happens on some builds and not others, and the step 3 checks do not always catch it. Look at the model from every side; if you see holes, build step 3 again with another seed.
 
 ## Touch up
 
