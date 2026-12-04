@@ -683,7 +683,7 @@ export function addBackendFinish(asset: Asset, version: Version) {
     { id: 'surface', text: 'Looks right in Unity: colour, bumps, shadows, metal and shine are connected.', state: 'ok', term: 'metal_shine' },
     { id: 'movement', text: 'Ready to move: in the Unity Animator, set the Speed value and the character stands still, walks and runs; the Attack, Get hit and Die triggers each play that move once.', state: 'ok', term: 'animator_controller' },
     { id: 'collision', text: 'Bumps into things: a standing capsule for moving and 11 hit boxes that follow the animation.', state: 'ok', term: 'hitboxes' },
-    { id: 'shared_animations', text: 'Shared animations: 46 human moves work on this character.', state: 'ok', term: 'avatar' },
+    { id: 'shared_animations', text: 'Unity reads the skeleton as a person: its 17 own moves and the 42 shared moves in the clip file all play on it. Moves from the other animation pack can be added one at a time under Moves.', state: 'ok', term: 'avatar' },
     { id: 'files', text: 'Files: FBX (Unity, Godot), GLB (web) and a ready Unity prefab.', state: 'ok', term: 'formats' },
   ]
   version.metrics.unity_howto = [

@@ -172,3 +172,23 @@ def test_unity_args_pass_hitboxes_and_clip_info(tmp_path):
     assert args["-vgacClipInfo"] == tmp_path / "anim_clips.json"
     assert export._unity_args(sc, {"movement_shape": "bogus"}, "wolf")[0]["-vgacMovementShape"] == "auto"
     assert args["-vgacSpeedScale"] == f"{1.2 / 1.8:.3f}"
+
+
+
+def test_avatar_check_counts_own_moves_and_the_shared_file():
+    c = _by_id(export.unity_checks(dict(KNIGHT, clipCount=44), humanoid=True, rigged=True, moves_made=17, shared=42))
+    check = c["unity_humanoid_avatar"]
+    assert check["passed"] and check["value"] == 59 and check["vars"] == {"mapping": "explicit", "own": 17, "shared": 42}
+
+
+def test_avatar_check_falls_back_to_unity_clip_count_without_a_move_list():
+    c = _by_id(export.unity_checks(dict(KNIGHT, clipCount=44), humanoid=True, rigged=True))
+    assert c["unity_humanoid_avatar"]["value"] == 44
+
+
+def test_made_moves_counts_only_the_moves_that_were_made():
+    rig_v = SimpleNamespace(metrics={"moves": [{"name": "idle", "made": True}, {"name": "walk", "made": True},
+                                               {"name": "yes", "made": False}, {"name": "turn_left"}]})
+    assert export.made_moves(rig_v) == 3
+    assert export.made_moves(SimpleNamespace(metrics={})) is None
+    assert export.made_moves(None) is None
