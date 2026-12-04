@@ -54,6 +54,11 @@ LIMITS: dict[str, dict[str, float | None]] = {
 REBUILD_ROUTES: frozenset[str] = frozenset({"buildings"})
 REBUILD_MAX = 2
 
+# Buildings: the largest share of what is seen from outside that may be the model's inside, showing through holes
+# (blender/seeinto.py). Whole builds read 0.0003 and under, builds with holes in walls or roof 0.0007 and more.
+SEE_INTO_MAX = 0.0005
+SEE_INTO_ROUTES: frozenset[str] = frozenset({"buildings"})
+
 # Level share is judged only on models that have walls to bend: below this share the model is round or rough on purpose (a
 # rock, a tree, a ball), and the measure says nothing about it. A bent building sits between this and the route's limit.
 LEVEL_FLOOR = 0.25
@@ -112,6 +117,8 @@ def summary(category: str | None, report: dict[str, Any] | None) -> dict[str, An
            "folded_edge_share": (report.get("folded") or {}).get("120"), "route": route}
     if route:
         out["problems"] = problems(route, report)
+    if report.get("see_into") is not None:
+        out["see_into"] = report["see_into"]
     return out
 
 
@@ -127,6 +134,19 @@ def check(category: str | None, geometry: dict[str, Any] | None, rebuild: bool |
     return quality.check("model_whole", not probs, round(float(folded), 4), LIMITS[route]["folded"],
                          vars={"route": route, "route_words": ROUTE_WORDS[route], "problem_list": "; ".join(probs),
                                "rebuild": rebuild, "rebuilds": int(rebuilds or 0)})
+
+
+def see_through_wanted(category: str | None) -> bool:
+    return route_of(category) in SEE_INTO_ROUTES
+
+
+def see_through_check(category: str | None, geometry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The see_through check (warn), or None when there is nothing to judge: not a building, or not measured. It never
+    makes the 3D step build again."""
+    value = (geometry or {}).get("see_into")
+    if value is None or not see_through_wanted(category):
+        return None
+    return quality.check("see_through", float(value) <= SEE_INTO_MAX, round(float(value), 4), SEE_INTO_MAX)
 
 
 def passes(category: str | None, report: dict[str, Any] | None) -> bool | None:

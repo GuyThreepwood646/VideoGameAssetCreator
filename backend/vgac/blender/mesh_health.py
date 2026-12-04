@@ -1,11 +1,12 @@
 """Blender headless: measure how whole a built 3D model is, and draw it grey with the texture off.
 
-Run:  blender -b --python mesh_health.py -- <in.glb> <out_dir> [size=384]
+Run:  blender -b --python mesh_health.py -- <in.glb> <out_dir> [size=384] [--see-into]
 Joins the seam duplicates glTF makes at texture seams (vertices closer than 1e-5 of the model's largest side), then
 measures the surface: the share of faces that are level (see LEVEL_TOLERANCE), open edges (one face), bad joins (three or more faces on an edge), the share of edges folded back
 on themselves, the share of sliver triangles, the number of separate pieces and the largest piece's share of the
 surface area. Writes <out_dir>/health.json and grey_<yaw>.png for yaw 0, 90, 180, 270 (Workbench, one grey colour, studio
 light, so a texture cannot hide damage). Distances are measured on the model scaled to a largest side of 1.
+With --see-into it also records how much of the inside shows through holes (see_into, blender/seeinto.py).
 """
 import json
 import math
@@ -17,6 +18,7 @@ import bpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common  # noqa: E402
+import seeinto  # noqa: E402
 from mathutils import Vector
 
 # Shares of edges whose two faces turn away from each other by more than each angle; the app uses the 120 degree one.
@@ -28,7 +30,7 @@ LEVEL_TOLERANCE = 5  # degrees: a face is "level" when its normal is within this
 
 argv = _common.after_double_dash()
 src, out_dir = os.path.abspath(argv[0]), os.path.abspath(argv[1])
-size = int(argv[2]) if len(argv) > 2 else 384
+size = int(argv[2]) if len(argv) > 2 and argv[2].isdigit() else 384
 os.makedirs(out_dir, exist_ok=True)
 
 _common.open_glb(src)
@@ -113,6 +115,10 @@ report = {
     "pieces": len(piece_areas),
     "largest_piece_area": round(piece_areas[0] / area_total, 5) if piece_areas and area_total else 0.0,
 }
+if "--see-into" in argv:
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    bm.verts.index_update()
+    report["see_into"] = round(seeinto.share([v.co.copy() for v in bm.verts], [[v.index for v in f.verts] for f in bm.faces]), 5)
 bm.free()
 
 # Grey render on the original objects, texture off.

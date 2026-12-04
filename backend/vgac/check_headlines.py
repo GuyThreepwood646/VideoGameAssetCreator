@@ -34,6 +34,7 @@ HEADLINES: dict[str, str] = {
     "manifold": "The surface has broken edges that can show as holes",
     "watertight": "The surface has open edges that may show small holes",
     "model_whole": "The 3D model looks torn or damaged",
+    "see_through": "There may be see-through holes in the walls or roof",
     "silhouette_iou": "The 3D model's outline does not match the drawing",
     "seam_error": "The texture shows a seam where it repeats",
     "openings_clear": "The collision shape blocks a doorway or gap",

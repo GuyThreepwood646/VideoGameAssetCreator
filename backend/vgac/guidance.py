@@ -628,6 +628,13 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                           if _var(c, "route") == "buildings" and _var(c, "rebuild") is False else None),
         "fix_label": "Build the 3D model again with Remesh on",
     },
+    # Step 3, buildings (vgac/meshgeom.py see_through_check): the inside seen through small holes. Warn only.
+    "see_through": {
+        "severity": "warn",
+        "ok": "No holes that show the inside of the model were found.",
+        "fail": ("There seem to be small see-through holes in the walls or roof: {value:pct} of what is seen from outside is the "
+                 "inside of the model. Turn the model and look from every side."),
+    },
     # A note, never a fault (quality.NOTE_CHECKS): a vehicle that should only float still stands on wheels (stages/mesh.py
     # measure_wheels). Written only at 2 wheels or more; wheels that stand on pads are not seen, so a pass proves nothing.
     "wheels_left": {

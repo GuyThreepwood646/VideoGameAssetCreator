@@ -896,7 +896,8 @@ async def measure_geometry(sc: StageContext, glb: Path) -> None:
     try:
         sc.progress(0.9, "checking the model is whole")
         out = sc.dir / GREY_DIR
-        await sc.blender("mesh_health.py", [glb, out, 384], log_name="mesh_health.log", timeout=sc.settings.blender_timeout_seconds)
+        extra = ["--see-into"] if meshgeom.see_through_wanted(sc.asset.category) else []
+        await sc.blender("mesh_health.py", [glb, out, 384, *extra], log_name="mesh_health.log", timeout=sc.settings.blender_timeout_seconds)
         report = json.loads((out / "health.json").read_text())
         sc.set_metrics(geometry=meshgeom.summary(sc.asset.category, report))
         paths = [out / f"grey_{y}.png" for y in report.get("yaws", GREY_LABELS)]
@@ -1103,6 +1104,9 @@ async def judge(sc: StageContext) -> None:
     gc = meshgeom.check(sc.asset.category, sc.version.metrics.get("geometry"), redo.used(sc.version).get("remesh"), extra_builds)
     if gc:
         checks.append(gc)
+    st = meshgeom.see_through_check(sc.asset.category, sc.version.metrics.get("geometry"))
+    if st:
+        checks.append(st)
     wc = wheels_check(sc.version.metrics)
     if wc:
         checks.append(wc)
