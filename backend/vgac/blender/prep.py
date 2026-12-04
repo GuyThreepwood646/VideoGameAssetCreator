@@ -184,7 +184,7 @@ def measure_outline(pre_obj, fin_obj):
     return block
 
 
-fill_report = {"fill_faces": 0, "fill_mended": 0, "fill_unmended": 0}
+fill_report = {"fill_faces": 0, "fill_mended": 0, "fill_unmended": 0, "normals_turned_back": 0}
 
 
 def fill_holes_mended(sides):
@@ -249,6 +249,53 @@ def fill_holes_mended(sides):
     fill_report["fill_mended"] += mended
     fill_report["fill_unmended"] += len(todo)
     bmesh.update_edit_mesh(me)
+
+
+def _shells(bm):
+    """The faces of each connected piece (faces joined across edges)."""
+    seen, out = set(), []
+    for first in bm.faces:
+        if first in seen:
+            continue
+        seen.add(first)
+        stack, shell = [first], []
+        while stack:
+            f = stack.pop()
+            shell.append(f)
+            for e in f.edges:
+                for g in e.link_faces:
+                    if g not in seen:
+                        seen.add(g)
+                        stack.append(g)
+        out.append(shell)
+    return out
+
+
+def _signed_volume(faces):
+    total, o = 0.0, faces[0].verts[0].co
+    for f in faces:
+        pts = [v.co - o for v in f.verts]
+        total += sum(pts[0].dot(pts[i].cross(pts[i + 1])) for i in range(1, len(pts) - 1))
+    return total / 6.0
+
+
+def normals_outward():
+    """normals_make_consistent(inside=False) in edit mode, then every closed piece that faced outward before it and faces
+    inward after it is turned back. Blender decides which way is out from the surface point farthest from the middle,
+    which on a thin double-walled piece can belong to the inner wall, and then the whole piece comes out inside out."""
+    me = mesh.data
+    bm = bmesh.from_edit_mesh(me)
+    bm.faces.index_update()
+    was_out = [[f.index for f in shell] for shell in _shells(bm)
+               if all(len(e.link_faces) > 1 for f in shell for e in f.edges) and _signed_volume(shell) > 0]
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    bm = bmesh.from_edit_mesh(me)
+    bm.faces.ensure_lookup_table()
+    turned = [shell for shell in ([bm.faces[i] for i in ids] for ids in was_out) if _signed_volume(shell) < 0]
+    if turned:
+        bmesh.ops.reverse_faces(bm, faces=[f for shell in turned for f in shell])
+        bmesh.update_edit_mesh(me)
+    fill_report["normals_turned_back"] += len(turned)
 
 
 def drop_object(obj):
@@ -330,7 +377,7 @@ if symmetric:
     bpy.ops.mesh.select_all(action="SELECT")
     fill_holes_mended(8)
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.mesh.normals_make_consistent(inside=False)
+    normals_outward()
     bpy.ops.object.mode_set(mode="OBJECT")
     lo, hi = bounds()  # the size report reads the mirrored model, not the one before it
 
@@ -399,7 +446,7 @@ bpy.ops.mesh.select_all(action="SELECT")
 fill_holes_mended(12)
 bpy.ops.mesh.delete_loose()
 bpy.ops.mesh.select_all(action="SELECT")
-bpy.ops.mesh.normals_make_consistent(inside=False)
+normals_outward()
 bpy.ops.object.mode_set(mode="OBJECT")
 
 reasons = [r for r, on in (("symmetrize", symmetric), ("decimate", decimated), ("asked", rebake_mode == "always")) if on]
