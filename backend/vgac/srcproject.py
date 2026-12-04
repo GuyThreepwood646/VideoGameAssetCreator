@@ -136,6 +136,9 @@ FACE_ZONE_FEATHER = 0.02  # of that picture: how far past the face region's edge
 GLASSES_JUMP_M = 0.004    # a step in depth of this much inside the face is the rim of a solid piece in front of it (glasses)
 FILL_FEATHER = 0.05       # of the face's width: how softly the skin fill ends round the eyes-nose-mouth box
 SKIN_TOL = 14.0           # Lab distance (lightness half) from the painted face's middle colour that still counts as skin
+HOLD_EYE_R = 0.4          # eye gaps: round each of the model's own eyes the picture paint is never held back (hair_hold)
+HOLD_HALF_W = 0.75        # face widths either side of the nose within which the model's hair can hold the paint back
+HOLD_MIN_L = 30.0         # Lab lightness under which a painted colour is never taken for skin (hair_held)
 HEAD_VIEW = "head"        # the first picture fitted on the head alone, by its eyes and mouth (item 6)
 HEAD_NECK = (1.35, 0.85)  # the head view fades in up the neck between these shares of (nose tip to top of head) below the
                           # nose tip (the chin is at about 0.65): the hand-over to the body's own fit lies on the neck, over
@@ -1360,7 +1363,10 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
     zone_texels), what no picture painted inside the face takes a plain skin tone from the painted skin beside it
     (skin_tone) instead of the model's own colour, so none of the model's own features is left beside a painted one
     (docs/AFTER-TEST-CHANGES.md D2 item 7); the model's hair and glasses there (zt["keep"]) keep their colour.
-    out_info gets "fill": each texel's share of skin."""
+    Inside the face region, the model's hair strands across the upper face (zt["hold"], see hair_hold) keep the model's
+    colour where the pictures paint them as skin (hair_held): a picture that shows the forehead where the model has a
+    fringe would otherwise give the fringe skin colour.
+    out_info gets "fill": each texel's share of skin, and "held": the texels whose paint was held back."""
     T = atlas.T
     if atlas.is_gut.any():  # a border texel the views do not reach takes its island neighbour's painted colour
         need = atlas.is_gut & (alpha < 0.5) & (alpha[atlas.src] >= 0.5)
@@ -1369,6 +1375,9 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
         alpha[need] = alpha[atlas.src[need]]
     kept = base.reshape(-1, 3)[atlas.idx]
     out = kept
+    held = hair_held(paint, zt)
+    if held is not None:  # the model's own hair strands that the pictures paint as skin keep the model's colour
+        alpha = np.where(held, 0.0, alpha)
     sel = alpha > 0.5
     if sel.sum() > 100:
         grid = _surface_grid(atlas, np.where(sel[:, None], paint - kept, 0.0), np.where(sel, alpha, 0.0))
@@ -1383,6 +1392,10 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
             out = out * (1 - hk[:, None]) + hc * hk[:, None]
             if out_info is not None:
                 out_info["hole_fill"] = hk
+    if held is not None:  # nor does the shift toward the painted skin beside them reach them
+        out = np.where(held[:, None], kept, out)
+        if out_info is not None:
+            out_info["held"] = held
     if zt is not None:
         fw = zt.get("fill", zt["face"]) * ~zt["keep"]
         if (fw * (1 - alpha) > 0.5).any():
@@ -1447,7 +1460,12 @@ def face_zone(mesh: dict[str, np.ndarray], tex: np.ndarray, head_yaw: float = 0.
         return out
     r = max(2, int(round(FACE_ZONE_FEATHER * size)))
     out["weight"] = np.clip(face.blur(info["region"].astype(np.float64), r) * 2.0, 0.0, 1.0)
-    out["keep"] = never_skin(view, info, cam)
+    seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
+    out["keep"] = never_skin(view, info, cam, seg)
+    hold = hair_hold(view, info, seg)
+    if hold is not None:
+        out["hold"] = hold
+        out["hold_lab"] = {"hair": [float(v) for v in seg["hair_lab"]], "skin": [float(v) for v in info["skin"]]}
     pos = face.interpolate(mesh["verts"], mesh["faces"], view["raster"])
     nx, ny = info["nose"]
     nose_y = float(pos[ny, nx, 1])
@@ -1495,13 +1513,16 @@ def nose_by_landmarks(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: fa
     return again
 
 
-def never_skin(view: dict[str, Any], info: dict[str, Any], cam: face.Camera) -> np.ndarray:
+def never_skin(view: dict[str, Any], info: dict[str, Any], cam: face.Camera,
+               seg: dict[str, Any] | None = None) -> np.ndarray:
     """Where the face region must keep the model's own colour rather than take a skin fill: the model's hair (the face
     pass's face.hair_and_skin: hair-coloured surface joined to the hair above the face, so a fringe, sideburns and a
     beard that joins them) and glasses (a solid piece in front of the face: the depth steps of GLASSES_JUMP_M or more,
     and what a ring of them encloses). A moustache or beard not joined to the hair, and a lens joined to the face with
-    no step around it, are not found; the steps also keep the model's colour at other overhangs inside the face."""
-    seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
+    no step around it, are not found; the steps also keep the model's colour at other overhangs inside the face. seg: the
+    face.hair_and_skin result when the caller has it."""
+    if seg is None:
+        seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
     px_m = cam.scale / cam.size
     steps = depth_discontinuities(view["raster"]["z"], px_m, jump_px=GLASSES_JUMP_M / px_m)
     ring = face.dilate_mask(steps, 2)
@@ -1509,6 +1530,52 @@ def never_skin(view: dict[str, Any], info: dict[str, Any], cam: face.Camera) -> 
     # and a fill there drew the frames in skin (the stored W2-outfit1 run, whose lenses are joined to the face)
     glasses = (face.fill_holes(ring) | face.dilate_mask(steps, 4)) & face.dilate_mask(info["region"], 4)
     return face.dilate_mask(seg["old_hair"], 2) | glasses
+
+
+def hair_hold(view: dict[str, Any], info: dict[str, Any], seg: dict[str, Any]) -> np.ndarray | None:
+    """Where the model's own hair may hold the picture paint back (finish, hair_held): its hair (seg["old_hair"], not
+    widened) above the nose tip and within HOLD_HALF_W face widths of it, the strands that lie across the forehead,
+    brows and temples. Never within HOLD_EYE_R eye gaps of the model's own eyes (MediaPipe on the head picture): a
+    model's dark eyes can join its hair, and the pictures' eyes must land there. Below the nose (jaw, collar) nothing is
+    held. None when the hair or the eyes are not found."""
+    from . import facemarks
+
+    hair = seg.get("old_hair")
+    if not seg.get("found") or hair is None or not hair.any():
+        return None
+    m = facemarks.points(view["image"])
+    if m is None or not m.get("eyes") or len(m["eyes"]) < 2:
+        return None
+    eyes = np.asarray(m["eyes"], dtype=np.float64)[:2]
+    gap = float(np.linalg.norm(eyes[1] - eyes[0]))
+    if gap < 1.0:
+        return None
+    S = hair.shape[0]
+    Y, X = np.mgrid[0:S, 0:S]
+    near_eye = np.zeros(hair.shape, dtype=bool)
+    for ex, ey in eyes:
+        near_eye |= np.hypot(X - ex, Y - ey) < HOLD_EYE_R * gap
+    nx, ny = info["nose"]
+    band = (Y < ny) & (np.abs(X - nx) < HOLD_HALF_W * float(info["width_px"]))
+    return hair & band & ~near_eye
+
+
+def hair_held(paint: np.ndarray, zt: dict[str, Any] | None) -> np.ndarray | None:
+    """The texels of zt["hold"] (hair_hold, carried by zone_texels) whose painted colour is skin: nearer the model's skin
+    tone than its hair colour (Lab, lightness counted half, as face.hair_and_skin) and lighter than HOLD_MIN_L. A
+    picture's hair colour painted there is kept, so the strands still take the pictures' detail. None when nothing is
+    held."""
+    hold = zt.get("hold") if zt is not None else None
+    if hold is None or not hold.any() or zt.get("hold_lab") is None:
+        return None
+    at = np.flatnonzero(hold)
+    lab = face.to_lab(np.clip(paint[at], 0.0, 1.0)[None])[0]
+    k = np.array([0.5, 1.0, 1.0])
+    skin = np.linalg.norm((lab - np.asarray(zt["hold_lab"]["skin"])) * k, axis=1)
+    hair = np.linalg.norm((lab - np.asarray(zt["hold_lab"]["hair"])) * k, axis=1)
+    held = np.zeros(hold.shape, dtype=bool)
+    held[at[(skin < hair) & (lab[:, 0] > HOLD_MIN_L)]] = True
+    return held if held.any() else None
 
 
 def head_points(img: np.ndarray) -> np.ndarray | None:
@@ -1975,6 +2042,9 @@ def zone_texels(atlas: Atlas, zone: dict[str, Any] | None) -> dict[str, np.ndarr
     w = _sample(zone["weight"][..., None], sp[:, 0], sp[:, 1])[:, 0] * vis
     keep = zone["keep"][yi, xi] & vis if zone.get("keep") is not None else np.zeros(w.shape, dtype=bool)
     out = {"face": np.clip(w, 0.0, 1.0), "keep": keep}
+    if zone.get("hold") is not None:  # the hair strands that may hold the picture paint back (finish)
+        out["hold"] = zone["hold"][yi, xi] & vis
+        out["hold_lab"] = zone["hold_lab"]
     if zone.get("fill") is not None:
         out["fill"] = np.clip(_sample(zone["fill"][..., None], sp[:, 0], sp[:, 1])[:, 0] * vis, 0.0, 1.0)
     if zone.get("oval") is not None:  # the cheek fill's maps (cheekfill)
@@ -2269,7 +2339,7 @@ def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary
     finally:
         del atlas.cells  # not held once compose ends, nor when it raises
     return {"projs": projs, "paint": paint_, "alpha": alpha_, "dom": dom, "base_color": new, "zone": atlas.zone,
-            "fill": extra.get("fill"), "under_fill": extra.get("under_fill"), "hole_fill": extra.get("hole_fill"), "neck_handover": handover, "head_tone": tone_rec, "join_blend": join_rec}
+            "fill": extra.get("fill"), "held": extra.get("held"), "under_fill": extra.get("under_fill"), "hole_fill": extra.get("hole_fill"), "neck_handover": handover, "head_tone": tone_rec, "join_blend": join_rec}
 
 
 # --- measures ---------------------------------------------------------------------------------------------------
@@ -2286,7 +2356,7 @@ def zone_record(zone: dict[str, Any] | None) -> dict[str, Any] | None:
     """What of the face region is kept to paint again on another layout (repaint): the head picture's camera and maps."""
     if not zone or not zone.get("found"):
         return None
-    return {k: zone.get(k) for k in ("found", "cam", "weight", "z", "keep", "fill", "oval", "cheeks", "colours", "chin", "neck")}
+    return {k: zone.get(k) for k in ("found", "cam", "weight", "z", "keep", "hold", "hold_lab", "fill", "oval", "cheeks", "colours", "chin", "neck")}
 
 
 def zone_metrics(zone: dict[str, Any] | None, c: dict[str, Any]) -> dict[str, Any]:
@@ -2302,6 +2372,8 @@ def zone_metrics(zone: dict[str, Any] | None, c: dict[str, Any]) -> dict[str, An
         m["kept_hair_or_glasses"] = round(float((zt["keep"] & face_).sum() / max(face_.sum(), 1)), 4)
         if c.get("fill") is not None:
             m["skin_filled"] = round(float(((c["fill"] > 0.5) & face_).sum() / max(face_.sum(), 1)), 4)
+        if c.get("held") is not None:
+            m["hair_held"] = round(float((c["held"] & face_).sum() / max(face_.sum(), 1)), 4)
     return m
 
 

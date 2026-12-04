@@ -772,3 +772,73 @@ def test_a_darkening_tone_match_fades_in_shadow_and_a_lightening_one_does_not() 
     assert (np.diff(down, axis=0) > 0).all()  # and the order of light and dark is kept
     up = srcproject.apply_head_tone(ramp, srcproject.HeadTone(np.full(3, 0.06), skin))
     assert np.abs(up - np.clip(ramp + 0.06, 0, 1)).max() < 1e-9
+
+
+HAIR = np.array([0.08, 0.06, 0.05])
+
+
+def fringe_head() -> tuple[dict, dict, face.Camera, dict[str, np.ndarray]]:
+    """A head picture with dark hair on top, a strand down the middle of the forehead, dark eyes joined to the hair by a
+    strand each, and a side lock that reaches below the nose. Returns the view, face info, camera and the parts."""
+    S = 256
+    Y, X = np.mgrid[0:S, 0:S] + 0.5
+    head = np.hypot(X - S / 2, (Y - S / 2) / 1.3) < 100
+    z = np.where(head, 0.0, np.inf)
+    parts = {
+        "top": head & (Y <= 70),
+        "strand": head & (np.abs(X - 128) < 8) & (Y > 70) & (Y < 104),
+        "eyes": (np.hypot(X - 95, Y - 120) < 10) | (np.hypot(X - 161, Y - 120) < 10),
+        "eye_strands": head & ((np.abs(X - 95) < 3) | (np.abs(X - 161) < 3)) & (Y > 70) & (Y < 115),
+        "lock": head & (X > 40) & (X < 56) & (Y > 70) & (Y < 220),
+    }
+    img = np.where(head[..., None], SKIN, 0.25)
+    for name in ("top", "strand", "eyes", "eye_strands", "lock"):
+        img = np.where(parts[name][..., None], HAIR, img)
+    view, info, cam = head_view(z, img, head & (Y > 70))
+    return view, info, cam, parts
+
+
+def test_hair_hold_spares_the_eyes_and_everything_below_the_nose(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, info, cam, parts = fringe_head()
+    S = view["image"].shape[0]
+    Y = np.mgrid[0:S, 0:S][0] + 0.5
+    monkeypatch.setattr(facemarks, "points", lambda img: {"eyes": [(95.0, 120.0), (161.0, 120.0)], "mouth": (128.0, 180.0)})
+    seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
+    assert seg["old_hair"][parts["eyes"]].mean() > 0.95  # the dark eyes join the hair, as on a real model
+    hold = srcproject.hair_hold(view, info, seg)
+    gap = 66.0
+    Yi, Xi = np.mgrid[0:S, 0:S] + 0.5
+    near_eye = (np.hypot(Xi - 95, Yi - 120) < srcproject.HOLD_EYE_R * gap) | (np.hypot(Xi - 161, Yi - 120) < srcproject.HOLD_EYE_R * gap)
+    assert hold[near_eye].sum() == 0  # nothing round either eye is held
+    assert hold[parts["strand"]].mean() > 0.95  # the strand across the forehead is
+    assert hold[parts["lock"] & (Y < info["nose"][1])].mean() > 0.95  # and the lock above the nose
+    assert hold[Y >= info["nose"][1]].sum() == 0  # nothing below the nose
+    monkeypatch.setattr(facemarks, "points", lambda img: None)
+    assert srcproject.hair_hold(view, info, seg) is None  # no eyes found: nothing held
+
+
+def test_paint_is_held_back_on_hair_strands_painted_as_skin_only() -> None:
+    mesh = model()
+    atlas = srcproject.Atlas(mesh, T)
+    x, y = atlas.pos[:, 0], atlas.pos[:, 1]
+    base = np.full((T, T, 3), 0.1)
+    flat = base.reshape(-1, 3)
+    flat[atlas.idx] = SKIN
+    strand = (np.abs(x) < 0.05) & (y > 0.1)  # the model's own hair across the forehead
+    flat[atlas.idx[strand]] = HAIR
+    hold = strand.copy()
+    paint = np.tile(SKIN, (atlas.idx.size, 1))  # the picture shows skin everywhere ...
+    painted_hair = strand & (y > 0.25)
+    paint[painted_hair] = np.array([0.12, 0.09, 0.07])  # ... except the top of the strand, which it shows as hair
+    alpha = np.ones(atlas.idx.size)
+    labs = {"hair": list(face.to_lab(HAIR[None, None])[0, 0]), "skin": list(face.to_lab(SKIN[None, None])[0, 0])}
+    zt = {"face": (np.hypot(x, y) < 0.4).astype(np.float64), "keep": hold, "hold": hold, "hold_lab": labs}
+    info: dict = {}
+    new = srcproject.finish(atlas, base, paint, alpha, zt, info).reshape(-1, 3)[atlas.idx]
+    inner = ~atlas.is_gut
+    skin_on_strand = strand & ~painted_hair & inner
+    assert np.abs(new[skin_on_strand] - HAIR).max() < 0.02  # the strand keeps the model's hair colour
+    assert np.abs(new[painted_hair & inner] - np.array([0.12, 0.09, 0.07])).max() < 0.02  # the picture's hair still lands
+    assert np.abs(new[~strand & inner] - SKIN).max() < 0.02  # and the skin beside it is painted as before
+    assert info["held"][skin_on_strand].all() and not info["held"][~strand].any()
+    assert srcproject.hair_held(paint, {"face": zt["face"], "keep": hold}) is None  # no hold, nothing held

@@ -534,7 +534,7 @@ def _held_pass(monkeypatch, score):
     monkeypatch.setattr(fd.face, "find_head", lambda v: None)
     monkeypatch.setattr(fd, "head_cam", lambda *a, **k: None)
     monkeypatch.setattr(fd.face, "render_view", lambda *a, **k: {"image": z})
-    monkeypatch.setattr(fd.face, "find_face", lambda *a, **k: {"found": True, "region": np.ones((16, 16), bool)})
+    monkeypatch.setattr(fd.face, "find_face_for_pass", lambda *a, **k: {"found": True, "region": np.ones((16, 16), bool)})
     monkeypatch.setattr(fd.face, "inner_face", lambda info: info["region"])
     monkeypatch.setattr(fd, "fit_picture", lambda *a, **k: {"how": "eyes and mouth", "score": score})
     crop = Path("crop.png")
@@ -592,3 +592,62 @@ def test_each_failed_check_shows_its_own_measure_not_sharpness_against_one():
     # a pass still reads sharpness against its limit
     ok = fd.face_checks({"face_detail": base})[0]
     assert ok["ok"] and (ok["value"], ok["limit"]) == (1.678, fd.SHARP_MIN)
+
+
+def lit_from_one_side(shade: float | None) -> tuple[dict, dict, face.Camera, face.Head]:
+    """The bald synthetic head seen from the front, with the picture's left half of the head darkened by `shade` (a face
+    painted with light from one side), or as rendered when shade is None."""
+    mesh, tex = synthetic_head(haired=False)
+    head = face.Head(centre=np.array([0.0, 1.62, 0.0]), width=0.2, top=HEAD_TOP, height=1.2)
+    c = face.head_camera(head, 0, 256)
+    view = face.render_view(mesh, tex, c)
+    if shade is not None:
+        img = view["image"].copy()
+        img[:, : c.size // 2 - 4] *= shade
+        view = {**view, "image": img}
+    return view, mesh, c, head
+
+
+# A half face of the synthetic head is a little wider than the pass's limit, so the shaded cases use a stricter one
+NARROW = 0.4
+
+
+def wide_eyes(c: face.Camera) -> dict:
+    """Shape eyes as far apart as a real face of this head: 0.45 of a face 0.6 of the head wide."""
+    gap = 0.45 * 0.6 * 0.2 * c.size / c.scale
+    return {"eyes": [(c.size / 2 - gap / 2, 70.0), (c.size / 2 + gap / 2, 70.0)], "mouth": (c.size / 2, 115.0)}
+
+
+def test_a_face_lit_from_one_side_is_found_whole_for_the_pass(monkeypatch):
+    view, mesh, c, head = lit_from_one_side(0.5)
+    monkeypatch.setattr(face, "shape_marks", lambda v: wide_eyes(c))
+    today = face.find_face_checked(view, mesh, c, head)
+    assert face.covered_head(today, head, c, NARROW)  # the shadowed half is not skin: half a face
+    info = face.find_face_for_pass(view, mesh, c, head, NARROW)
+    assert info["face_found"] == "shaded" and not face.covered_head(info, head, c, NARROW)
+    assert (info["region"] & today["region"]).sum() == today["region"].sum()  # today's half is kept ...
+    shadow = info["region"][:, : c.size // 2 - 10].sum()
+    assert shadow > 0.6 * info["region"][:, c.size // 2 + 10:].sum()  # ... and the shadowed half joins it
+
+
+def test_a_face_the_pass_finds_today_is_unchanged(monkeypatch):
+    view, mesh, c, head = lit_from_one_side(None)
+    monkeypatch.setattr(face, "shape_marks", lambda v: wide_eyes(c))
+    today = face.find_face_checked(view, mesh, c, head)
+    assert not face.covered_head(today, head, c, fd.COVERED_WIDTH_MIN)
+    info = face.find_face_for_pass(view, mesh, c, head, fd.COVERED_WIDTH_MIN)
+    assert "face_found" not in info and set(info) == set(today)
+    for k, val in today.items():
+        assert np.array_equal(np.asarray(info[k]), np.asarray(val)), k  # every value the same, the region to the pixel
+
+
+def test_a_narrow_face_with_no_wide_eyes_stays_covered(monkeypatch):
+    view, mesh, c, head = lit_from_one_side(0.5)
+    monkeypatch.setattr(face, "shape_marks", lambda v: None)  # no eyes found (a helmet, a hood)
+    info = face.find_face_for_pass(view, mesh, c, head, NARROW)
+    assert "face_found" not in info and face.covered_head(info, head, c, NARROW)
+    close = wide_eyes(c)
+    close["eyes"] = [(c.size / 2 - 10, 70.0), (c.size / 2 + 10, 70.0)]  # eyes read close together: a narrow slit
+    monkeypatch.setattr(face, "shape_marks", lambda v: close)
+    info = face.find_face_for_pass(view, mesh, c, head, NARROW)
+    assert "face_found" not in info and face.covered_head(info, head, c, NARROW)
