@@ -1720,6 +1720,17 @@ class _CheckFormatter(string.Formatter):
 _FORMATTER = _CheckFormatter()
 
 
+# Why the clean-up step baked the textures from the 3D model's own maps although this kind of model bakes them from the
+# kept 3D build (vgac/decodedbake.py).
+BAKE_SOURCE_NOTES = {
+    "no_kept_build": "This 3D model was made without keeping its build, so the textures were baked from its own maps.",
+    "mirrored": "The halves were mirrored, so the textures were baked from the 3D model's own maps.",
+    "joined_head": "The head was built on its own and joined, so the textures were baked from the 3D model's own maps.",
+    "roof_colour": "The roof colour was corrected on the 3D model's own texture, so the textures were baked from it.",
+    "bake_failed": "Baking from the kept 3D build did not work this time, so the textures were baked from the 3D model's own maps.",
+}
+
+
 SIZE_READ_FROM = {"description": "read from your description", "object": "read from the object named in your description",
                   "category": "the usual size for this kind of asset"}
 

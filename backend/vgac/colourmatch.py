@@ -561,6 +561,25 @@ def apply_roof_colour(tex: np.ndarray, uvmesh: dict[str, np.ndarray], mesh: dict
     return out
 
 
+def replayable(rec: dict[str, Any] | None) -> bool:
+    """Whether a match_base_colour record's moves can be made again on another texture layout. The roof moves are made
+    on one layout's own islands, so a record holding one cannot."""
+    return not any((rec or {}).get(k, {}).get("mode") == k for k in ("roof_lift", "roof_colour"))
+
+
+def replay(rgb: np.ndarray, rec: dict[str, Any] | None) -> np.ndarray:
+    """A match_base_colour record's moves made again on a fresh base colour (sRGB 0..1, any shape (..., 3)), in the order
+    they were made: lightness, chroma, regions. Each is a per-colour move with its plan in the record, so the texture
+    layout does not matter. A record that changed nothing changes nothing."""
+    if not replayable(rec):
+        raise ValueError("a roof move cannot be made again on another texture layout")
+    if not rec or not rec.get("applied"):
+        return rgb
+    out = apply(rgb, rec.get("lightness"))
+    out = apply_chroma(out, rec.get("chroma"))
+    return apply_regions(out, rec.get("regions"))
+
+
 def match_base_colour(glb: Path | str, picture: Path | str, base_png: Path | str, view: str | None = None,
                       step1: Path | str | None = None, route: str | None = None, chroma: bool = False,
                       regions: bool = False) -> dict[str, Any]:
