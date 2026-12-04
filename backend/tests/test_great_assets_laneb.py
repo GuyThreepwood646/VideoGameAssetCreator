@@ -64,7 +64,7 @@ SAMPLES = {
     "collider_count": ((3, 8), (12, 8)),
     "openings_clear": ((0, 0), (1, 0)),
     "model_whole": ((0.005, 0.06), (0.119, 0.06)),  # step 3: share of folded edges against the route's limit
-    "see_through": ((0.0001, 0.0005), (0.001, 0.0005)),  # step 3, buildings: share of the outside view that is the inside
+    "see_through": ((0.0001, 0.0004), (0.001, 0.0004)),  # step 3, buildings: share of the outside view that is the inside
     "wheels_left": ((0, 0), (4, 0)),  # step 3 note: wheels found on a vehicle that should only float
     "paint_even": (("used", None), ("card", None)),  # step 4 note: the light could not be evened out in the colours
     "bake_matches": ((1.0, 0.99), (0.45, 0.99)),
