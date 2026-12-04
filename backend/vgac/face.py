@@ -578,9 +578,10 @@ def face_bounds(z: np.ndarray, pos: np.ndarray, head: Head, nose: tuple[int, int
 
 
 def find_face(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Camera, head: Head,
-              skin_tolerance: float = 16.0, nose: tuple[int, int] | None = None) -> dict[str, Any]:
+              skin_tolerance: float = 16.0, nose: tuple[int, int] | None = None, light_weight: float = 0.5) -> dict[str, Any]:
     """The face in a front render: the nose tip (the nearest visible point in the upper head, or `nose` when given),
-    the skin colour around it, and the skin-coloured area joined to it with its holes (eyes, mouth) filled. Returns
+    the skin colour around it, and the skin-coloured area joined to it with its holes (eyes, mouth) filled. light_weight:
+    how much a difference in lightness counts in the skin distance (Lab, against chroma at 1). Returns
     {found, reason, nose (x, y), skin (Lab), region (S,S) bool, box (x0, y0, x1, y1), width_px}."""
     S = cam.size
     ras = view["raster"]
@@ -595,7 +596,7 @@ def find_face(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Camera, he
     win = (slice(max(0, iy - r), iy + r + 1), slice(max(0, ix - r), ix + r + 1))
     lab = to_lab(view["image"])
     skin = np.median(lab[win][m[win]], axis=0)
-    dist = np.linalg.norm((lab - skin) * np.array([0.5, 1.0, 1.0]), axis=-1)
+    dist = np.linalg.norm((lab - skin) * np.array([light_weight, 1.0, 1.0]), axis=-1)
     allowed = m & (dist < skin_tolerance) & (pos[..., 1] >= head.top - 0.16 * head.height)
     allowed &= face_bounds(ras["z"], pos, head, nose)
     seed = np.zeros_like(m)
@@ -652,7 +653,7 @@ def shape_marks(view: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def find_face_checked(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Camera, head: Head,
-                      skin_tolerance: float = 16.0) -> dict[str, Any]:
+                      skin_tolerance: float = 16.0, light_weight: float = 0.5) -> dict[str, Any]:
     """find_face, with the nose tip checked against MediaPipe's eyes and mouth read off the head's shape. The shape alone
     puts the nose on loose curls, a glasses rim, the brow or the chin on some heads (the stored runs W2-outfit1, W2-outfit2
     and P1-outfit1, 60 to 90 mm off, and everything the pass measures from the nose goes with it). When the nose is not
@@ -662,7 +663,7 @@ def find_face_checked(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Ca
     first finding stands."""
     from . import facemarks
 
-    info = find_face(view, mesh, cam, head, skin_tolerance)
+    info = find_face(view, mesh, cam, head, skin_tolerance, light_weight=light_weight)
     try:
         m = shape_marks(view)
         if m is None:
@@ -687,7 +688,7 @@ def find_face_checked(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Ca
         if z.size == 0 or not np.isfinite(z).any():
             return info
         iy, ix = np.unravel_index(int(np.argmin(z)), z.shape)
-        again = find_face(view, mesh, cam, head, skin_tolerance, nose=(int(x0 + ix), int(y0 + iy)))
+        again = find_face(view, mesh, cam, head, skin_tolerance, nose=(int(x0 + ix), int(y0 + iy)), light_weight=light_weight)
         if not again.get("found") or not holds(again["nose"]):
             return info
         again["nose_from"] = "mediapipe"
@@ -1541,6 +1542,37 @@ def covered_head(info: dict[str, Any], head: Head, cam: Camera, min_width: float
         return True
     head_px = head.width * cam.size / cam.scale
     return float(info["width_px"]) < min_width * head_px
+
+
+SHADED_LIGHT_WEIGHT = 0.25  # the lightness weight a face lit from one side is found again with (find_face_for_pass)
+
+
+def find_face_for_pass(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: Camera, head: Head,
+                       min_width: float) -> dict[str, Any]:
+    """find_face_checked, and once more with lightness counting less (SHADED_LIGHT_WEIGHT) when that face is too narrow
+    for the face pass (covered_head) while the eyes MediaPipe reads off the head's shape span a face that is wide enough
+    (the eye gap is about 0.45 of the face): a face painted with light from one side leaves its shadowed half outside the
+    skin tolerance, and the region is then half a face. The second finding is used only when it is not covered either;
+    it records "face_found": "shaded". A face that is not covered is returned as found, unchanged; a helmet or hood
+    whose eyes are not found, or read close together, stays covered."""
+    info = find_face_checked(view, mesh, cam, head)
+    if not covered_head(info, head, cam, min_width):
+        return info
+    try:
+        m = shape_marks(view)
+    except Exception:  # noqa: BLE001  (a finder that fails changes nothing)
+        return info
+    if m is None or not m.get("eyes") or len(m["eyes"]) < 2:
+        return info
+    eyes = np.asarray(m["eyes"], dtype=np.float64)
+    head_px = head.width * cam.size / cam.scale
+    if float(np.linalg.norm(eyes[1] - eyes[0])) / 0.45 < min_width * head_px:
+        return info
+    again = find_face_checked(view, mesh, cam, head, light_weight=SHADED_LIGHT_WEIGHT)
+    if not again.get("found") or covered_head(again, head, cam, min_width):
+        return info
+    again["face_found"] = "shaded"
+    return again
 
 
 def face_triangles(view: dict[str, Any], region: np.ndarray) -> np.ndarray:

@@ -25,7 +25,7 @@ class _Cam:
 def _fake(monkeypatch, marks, first_nose, again_found=True):
     calls = []
 
-    def find_face(view, mesh, cam, head, skin_tolerance=16.0, nose=None):
+    def find_face(view, mesh, cam, head, skin_tolerance=16.0, nose=None, light_weight=0.5):
         calls.append(nose)
         n = nose or first_nose
         return {"found": again_found or nose is None, "nose": n, "width_px": 40.0, "reason": None}
@@ -76,7 +76,7 @@ def test_a_corrected_nose_that_does_not_hold_either_is_not_used(monkeypatch):
     view["raster"]["z"][108:117, 112:121] = 1.0  # still inside the search window but...
     real = face.find_face
 
-    def find_face(view, mesh, cam, head, skin_tolerance=16.0, nose=None):
+    def find_face(view, mesh, cam, head, skin_tolerance=16.0, nose=None, light_weight=0.5):
         out = real(view, mesh, cam, head, skin_tolerance, nose)
         if nose is not None:
             out["nose"] = (100, 190)  # the re-found face says its nose is on the chin again
