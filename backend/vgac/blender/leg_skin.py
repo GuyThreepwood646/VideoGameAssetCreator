@@ -1,15 +1,17 @@
 """Blender headless: leg and hip skin pass on a rigged GLB (WP-18), run after rig_fix and the joins.
 
 Run: blender -b --python leg_skin.py -- <rig.glb> <out.glb> --report <json> [--passes 4] [--alpha 0.5]
-     [--band 0.03] [--half 0] [--no-keep-dominant] [--max-change 0.3]
+     [--band 0.03] [--half 0] [--gate 0.5] [--no-keep-dominant] [--max-change 0.3]
 
 Three changes, all on the skin weights of the leg zone only (vertices with at least LEG_MASS_MIN of their weight on
 thigh, calf, foot or toe bones). Bone lengths, the rest mesh and the animation are not touched.
 1. Smoothing (on by default, PASSES 4): each zone vertex takes ALPHA of its neighbours' average weights, but only
    where all its neighbours are in the zone too, so the edge of the zone (the hip and the crotch) is not pulled.
-2. Knee transition (off by default, HALF 0): thigh and calf weights are re-split by height about the knee joint.
-   Inside HALF of the body height either side of the knee the calf share runs from 0 to 1 over BAND (a 2 BAND wide
-   ramp centred on the knee). Tried at HALF 0.10 it raised leg stretch on five of eight rigs, so it stays off.
+2. Knee transition, gated (GATE): thigh and calf weights are re-split by height about the knee joint, but only on a rig
+   whose own shin share (shin_share, from its weights before this pass) is under GATE. Inside HALF of the body height
+   either side of the knee the calf share runs from 0 to 1 over BAND (a 2 BAND wide ramp centred on the knee). The
+   unconditional trial at HALF 0.10 raised leg stretch on five of eight rigs; the gate keeps rigs with their own shin
+   bone untouched. --gate 0 turns the gate off and --half decides.
 3. Influences: every zone vertex keeps its four largest weights and the rest are normalised to sum 1.
 
 Everything above main() is plain numpy so the backend tests can run it without Blender.
@@ -22,7 +24,16 @@ import numpy as np
 
 LEG_MASS_MIN = 0.05  # share of a vertex's weight on leg bones from which it is in the leg zone
 MAX_INFLUENCES = 4
+AUTO_BLEND = 1.0  # where the gate fires, the leg weights below the hip are this share automatic (bone heat) and the rest raw
 MAX_CHANGE = 0.3  # a smoothed row whose weights moved by more than this (sum of absolute changes) keeps its own
+# Knee gate: the knee re-split runs only on a rig whose own shin share is under GATE_SHIN_SHARE. The shin share is the mean
+# calf weight of the leg-zone vertices from GATE_BAND of the body height below the knee up to the knee, measured on the
+# rig's own weights before this pass. A shin share well under one half means the shin is weighted to the thigh; the
+# threshold sits between that case and a shin that has its own bone. Rigs above it keep their weights exactly.
+# GATE_HALF is the re-split reach used when the gate fires and --half is not given.
+GATE_SHIN_SHARE = 0.5
+GATE_BAND = 0.15
+GATE_HALF = 0.10
 
 
 def leg_group_kind(name):
@@ -155,9 +166,49 @@ def max_influences(W):
     return int((np.asarray(W) > 1e-6).sum(axis=1).max()) if np.size(W) else 0
 
 
+def shin_share(W, z, zone, calf_cols, knee_z, height):
+    """Mean calf weight of the leg-zone vertices from GATE_BAND of the height below the knee up to the knee, or None
+    when there are none (no knee, no calf bones or no zone vertices in that band)."""
+    if knee_z is None or not calf_cols or not np.any(zone):
+        return None
+    band = zone & (z >= knee_z - GATE_BAND * height) & (z < knee_z)
+    if not np.any(band):
+        return None
+    return float(np.asarray(W)[band][:, calf_cols].sum(axis=1).mean())
+
+
+def auto_legs(W, auto, zone, z, hip_z, leg_cols, blend=AUTO_BLEND):
+    """Leg-chain rows below the hip: the leg columns' total weight is kept and shared out as blend * automatic + (1 -
+    blend) * raw, the automatic share taken over the leg columns only. Rows above the hip and non-leg columns are not
+    touched. Returns (new W, rows changed, leg rows below the hip that the automatic weights left empty)."""
+    W = np.array(W, dtype=float, copy=True)
+    if hip_z is None or not leg_cols or auto is None:
+        return W, 0, 0
+    rows = np.where(zone & (z < hip_z))[0]
+    if not len(rows):
+        return W, 0, 0
+    raw = W[np.ix_(rows, leg_cols)]
+    mass = raw.sum(axis=1)
+    A = np.asarray(auto, dtype=float)[np.ix_(rows, leg_cols)]
+    a_sum = A.sum(axis=1)
+    empty = int(np.sum((a_sum <= 1e-9) & (mass > 1e-9)))
+    ok = (a_sum > 1e-9) & (mass > 1e-9)
+    if not np.any(ok):
+        return W, 0, empty
+    rows, raw, mass, A, a_sum = rows[ok], raw[ok], mass[ok], A[ok], a_sum[ok]
+    frac_auto = A / a_sum[:, None]
+    frac_raw = raw / mass[:, None]
+    mixed = blend * frac_auto + (1.0 - blend) * frac_raw
+    W[np.ix_(rows, leg_cols)] = mixed * mass[:, None]
+    return W, int(len(rows)), empty
+
+
 def run_numpy(W, edges, z, names, knee_z, height, passes=4, alpha=0.5, band=0.03, half=0.0, keep_dominant=True,
-              max_change=MAX_CHANGE):
-    """The whole pass on arrays. names: one bone name per column. Returns (W, report dict)."""
+              max_change=MAX_CHANGE, gate=0.0, hip_z=None, auto_provider=None):
+    """The whole pass on arrays. names: one bone name per column. Returns (W, report dict).
+    gate: where the rig's own shin share is under this value, the leg chain below the hip is re-weighted from the
+    automatic (bone heat) weights that auto_provider() returns (AUTO_BLEND); 0 means the gate is off and `half` decides,
+    as before. An auto_provider that returns None leaves the weights unchanged."""
     kinds = [leg_group_kind(n) for n in names]
     leg_cols = [i for i, k in enumerate(kinds) if k]
     zone = leg_zone(W, leg_cols)
@@ -173,11 +224,30 @@ def run_numpy(W, edges, z, names, knee_z, height, passes=4, alpha=0.5, band=0.03
         if t and c:
             thigh_cols += t
             calf_cols += c
-    if half > 0 and thigh_cols and calf_cols and knee_z is not None:
+    # The gate reads the rig's own weights (before smoothing): a shin already on its own bone keeps its weights.
+    share = shin_share(W, z, zone, calf_cols, knee_z, height)
+    fired = gate > 0 and share is not None and share < gate
+    report.update(shin_share=None if share is None else round(share, 4), gate=gate, gate_fired=bool(fired))
+    W2 = W1
+    if fired:
+        auto = auto_provider() if auto_provider is not None else None
+        if auto is None:
+            report.update(narrowed_vertices=0, knee_z=None, reason="automatic weights unavailable")
+        else:
+            leg_only = leg_cols
+            W2, rows_changed, empty = auto_legs(W1, auto, zone, z, hip_z, leg_only)
+            report.update(narrowed_vertices=0, knee_z=None, auto_rows=rows_changed, auto_empty_rows=empty,
+                          hip_z=None if hip_z is None else round(float(hip_z), 4))
+            if rows_changed:
+                report["reason"] = "automatic leg weights"
+            elif empty:
+                report["reason"] = "automatic weights empty on the leg rows below the hip"
+            else:
+                report["reason"] = "no leg rows below the hip"
+    elif half > 0 and thigh_cols and calf_cols and knee_z is not None:
         W2, narrowed = narrow_knee(W1, z, zone, thigh_cols, calf_cols, knee_z, height, band=band, half=half)
-        report.update(narrowed_vertices=narrowed, knee_z=round(float(knee_z), 4))
+        report.update(narrowed_vertices=narrowed, knee_z=round(float(knee_z), 4), half=half)
     else:
-        W2 = W1
         report.update(narrowed_vertices=0, knee_z=None,
                       reason="knee transition off" if half <= 0 else "no thigh and calf pair")
     W3, over = cap_influences(W2, rows=zone)
@@ -187,6 +257,64 @@ def run_numpy(W, edges, z, names, knee_z, height, passes=4, alpha=0.5, band=0.03
 
 
 # ---- Blender side -------------------------------------------------------------------------------------------------
+
+
+def automatic_weights(arm, o, vg_names):  # pragma: no cover - runs inside Blender
+    """Bone heat (automatic) weights of mesh o for the armature's bones, as a (V, len(vg_names)) array of o's own vertices,
+    or None when Blender cannot make them. Bone heat gives no weights on a mesh with doubled vertices or open edges (it
+    fails without an error), so the solve runs on a copy with doubles merged and loose vertices removed; each of o's
+    vertices then takes the weights of the nearest copy vertex. o is not changed."""
+    import bpy
+    from mathutils import kdtree
+    scene = bpy.context.scene
+    if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    dup = o.copy()
+    dup.data = o.data.copy()
+    scene.collection.objects.link(dup)
+    mesh = dup.data
+    try:
+        bpy.ops.object.select_all(action="DESELECT")
+        dup.select_set(True)
+        bpy.context.view_layer.objects.active = dup
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.mesh.remove_doubles(threshold=1e-5)
+        bpy.ops.mesh.delete_loose()
+        bpy.ops.mesh.normals_make_consistent(inside=False)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        for g in list(dup.vertex_groups):
+            dup.vertex_groups.remove(g)
+        bpy.ops.object.select_all(action="DESELECT")
+        dup.select_set(True)
+        arm.select_set(True)
+        bpy.context.view_layer.objects.active = arm
+        bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+        idx = {n: i for i, n in enumerate(vg_names)}
+        clean = np.zeros((len(mesh.vertices), len(vg_names)))
+        for v in mesh.vertices:
+            for g in v.groups:
+                name = dup.vertex_groups[g.group].name
+                if name in idx:
+                    clean[v.index, idx[name]] = g.weight
+        if not clean.any():
+            return None
+        tree = kdtree.KDTree(len(mesh.vertices))
+        for v in mesh.vertices:
+            tree.insert(v.co, v.index)
+        tree.balance()
+        out = np.zeros((len(o.data.vertices), len(vg_names)))
+        for v in o.data.vertices:
+            _, near, _ = tree.find(v.co)
+            out[v.index] = clean[near]
+        return out
+    except RuntimeError:
+        return None
+    finally:
+        if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.data.objects.remove(dup, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
 
 
 def main():  # pragma: no cover - runs inside Blender
@@ -204,6 +332,7 @@ def main():  # pragma: no cover - runs inside Blender
     alpha = float(_common.opt("--alpha", "0.5"))
     band = float(_common.opt("--band", "0.03"))
     half = float(_common.opt("--half", "0"))
+    gate = float(_common.opt("--gate", str(GATE_SHIN_SHARE)))
     keep_dom = not _common.flag("--no-keep-dominant")
     max_change = float(_common.opt("--max-change", str(MAX_CHANGE)))
     _common.open_glb(src)
@@ -233,7 +362,10 @@ def main():  # pragma: no cover - runs inside Blender
                     if k and k[0] == "calf" and k[1] == side and n in bone_world:
                         zk = float(bone_world[n].z)
                         knee_z = zk if knee_z is None else (knee_z + zk) / 2
+            thigh_z = [float(bone_world[n].z) for n in names if (leg_group_kind(n) or ("", None))[0] == "thigh" and n in bone_world]
+            hip_z = sum(thigh_z) / len(thigh_z) if thigh_z else None
             W2, rep = run_numpy(W, edges, co[:, 2], vg_names, knee_z, height, passes=passes, alpha=alpha, band=band, half=half,
+                                 gate=gate, hip_z=hip_z, auto_provider=lambda o=o: automatic_weights(arm, o, vg_names),
                                  keep_dominant=keep_dom, max_change=max_change)
             for gi, g in enumerate(o.vertex_groups):
                 g.remove([v.index for v in o.data.vertices])
