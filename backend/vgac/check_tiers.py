@@ -58,7 +58,7 @@ pictures_sharpened movement_shape paint_even wheels_left
 
 # WP-86 and WP-92 (warnings only; never "likely" until each is calibrated per category).
 _NEW_LOOK = """
-painted_share texel_density_spread flipped_shells unreached_texels eye_spikes texture_speckle
+painted_share texel_density_spread flipped_shells unreached_texels eye_spikes texture_speckle see_through
 """
 _NEW_ADVICE = """
 slivers uv_transfer_offset

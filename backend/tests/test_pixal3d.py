@@ -243,6 +243,7 @@ def test_the_angle_used_is_recorded_with_its_source(tmp_path, monkeypatch):
 
     class SC:
         dir = tmp_path
+        category: dict = {}
         def prefix(self, tag=""):
             return "p/" + tag
         async def comfy(self, graph, **k):

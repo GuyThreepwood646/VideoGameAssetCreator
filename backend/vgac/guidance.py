@@ -639,6 +639,13 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
                           if _var(c, "route") == "buildings" and _var(c, "rebuild") is False else None),
         "fix_label": "Build the 3D model again with Remesh on",
     },
+    # Step 3, buildings (vgac/meshgeom.py see_through_check): the inside seen through small holes. Warn only.
+    "see_through": {
+        "severity": "warn",
+        "ok": "No holes that show the inside of the model were found.",
+        "fail": ("There seem to be small see-through holes in the walls or roof: {value:pct} of what is seen from outside is the "
+                 "inside of the model. Turn the model and look from every side."),
+    },
     # A note, never a fault (quality.NOTE_CHECKS): a vehicle that should only float still stands on wheels (stages/mesh.py
     # measure_wheels). Written only at 2 wheels or more; wheels that stand on pads are not seen, so a pass proves nothing.
     "wheels_left": {
@@ -1718,6 +1725,17 @@ class _CheckFormatter(string.Formatter):
 
 
 _FORMATTER = _CheckFormatter()
+
+
+# Why the clean-up step baked the textures from the 3D model's own maps although this kind of model bakes them from the
+# kept 3D build (vgac/decodedbake.py).
+BAKE_SOURCE_NOTES = {
+    "no_kept_build": "This 3D model was made without keeping its build, so the textures were baked from its own maps.",
+    "mirrored": "The halves were mirrored, so the textures were baked from the 3D model's own maps.",
+    "joined_head": "The head was built on its own and joined, so the textures were baked from the 3D model's own maps.",
+    "roof_colour": "The roof colour was corrected on the 3D model's own texture, so the textures were baked from it.",
+    "bake_failed": "Baking from the kept 3D build did not work this time, so the textures were baked from the 3D model's own maps.",
+}
 
 
 SIZE_READ_FROM = {"description": "read from your description", "object": "read from the object named in your description",

@@ -73,6 +73,7 @@ import numpy as np
 from PIL import Image
 
 from .. import cheekfill, creaturemetal, evenfinish, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import decodedbake
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -422,10 +423,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         args += ["--maps", maps_json, "--tex", tex, "--padding", imaging.unwrap_padding(tex), "--margin", imaging.dilation_px(tex),
                  "--rebake", "always" if params.get("rebake") else "auto", "--category", sc.asset.category]
     sc.progress(0.1, "Blender prep")
-    with steptime.part(sc, "blender_prep"):   # waits for the host's Blender; the re-bake below is inside it
-        await sc.blender("prep.py", args, log_name="prep.log")
-    report = json.loads((sc.dir / "prep_report.json").read_text())
-    steptime.add(sc, "rebake", report.get("rebake_seconds") or None)
+    report = await decodedbake.blender_prep(sc, args, mesh_v, symmetric, paint_first, out, tex, keep_normal)
+    steptime.add(sc, "rebake", report.get("rebake_seconds_blender", report.get("rebake_seconds")) or None)
     sc.register("glb", out)
     sc.register("report", sc.dir / "prep_report.json")
     rebaked = bool(report.get("rebaked"))
