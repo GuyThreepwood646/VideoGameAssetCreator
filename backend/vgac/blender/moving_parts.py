@@ -24,6 +24,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hollow  # noqa: E402
 import wheelfit  # noqa: E402
 
 CREASE_TOLL = 5.0  # times the asset's size, for a right-angle crease (2 to 20 passed the trial: bakeoff/wp29/trial)
@@ -644,8 +645,86 @@ HINGE_CLEAR = 0.15  # the inside test counts only a hinged piece's points farthe
 
 
 
-def main():  # pragma: no cover - runs inside Blender
+def hollow_plan(me, co, tri, pieces, size, nudge=0.0):  # pragma: no cover
+    """Whether one of the found pieces is a lid that can be made hollow (blender/hollow.py), and the cut for it.
+    -> (plan, None) or (None, why); (None, None) when no piece is a lid to try."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    lids = [i for i, pc in enumerate(pieces) if pc["part"]["kind"] == "hinge" and hollow.lid_names(pc["part"]["name"])
+            and not pc["part"].get("open_at_rest") and pc["part"].get("side", "auto") not in ("top", "bottom")]
+    if not lids:
+        return None, None
+    if len({pieces[i]["part"]["name"] for i in lids}) > 1:
+        return None, "more than one lid is named"
+    if me.uv_layers.active is None:
+        return None, "the model has no texture coordinates"
+    inv, wco = weld(co)
+    wf = inv[tri]
+    found = np.zeros(len(wco), dtype=bool)
+    for i in lids:
+        found[inv[pieces[i]["mask"]]] = True
+    seam = hollow.seam_height(wco, wf, hollow.ring_height(wco, wf, found, size))
+    if seam is None:
+        return None, "no level seam was found"
+    z, how = seam
+    z += nudge * size
+    low, high = wco.min(axis=0), wco.max(axis=0)
+    share = (high[2] - z) / max(high[2] - low[2], 1e-9)
+    if not hollow.LID_SHARE[0] <= share <= hollow.LID_SHARE[1]:
+        return None, "the seam is not where a lid's would be"
+    points = [gltf_to_blender(p) for p in pieces[lids[0]]["part"].get("locations") or []]
+    if any(p[2] < z - hollow.POINT_TOL * size for p in points):
+        return None, "a point placed on the lid lies under the seam"
+    loops = hollow.preview(me, z)
+    if hollow.already_hollow(loops):
+        return None, "the model already has an inside there"
+    if not hollow.section_fits(loops, low[:2], high[:2]):
+        return None, "the cut at the seam is not as wide as the object"
+    uvl = me.uv_layers.active.data
+    uv_tris = np.array([[uvl[li].uv[:] for li in p.loop_indices] for p in me.polygons], dtype=float)
+    squares = hollow.texture_squares(uv_tris)
+    if squares is None:
+        return None, "the texture has no free room for the inside"
+    area = sum(p.area for p in me.polygons)
+    closed = BVHTree.FromPolygons([Vector(v) for v in co.tolist()], tri.tolist())
+    return {"lids": lids, "z": float(z), "how": how, "inner": squares[0], "rim": squares[1], "closed": closed,
+            "tile": hollow.tile_size(uv_tris, area, squares[0][2], size), "wall": hollow.WALL * size}, None
+
+
+def lid_hinge(ring, side, size):
+    """The hinge of a lid cut level: along the chosen edge (the back by default) of the cut section, at the seam. The
+    edge is read slice by slice across the section and taken near the inner end of what the slices reach, so a hinge
+    strap or a latch that sticks out does not carry the axis away from the box and leave a slit; the little that sticks
+    out then turns into the body, out of sight. ring: the section's points (n, 3). -> (pivot, axis, how)."""
+    side = "back" if side in (None, "auto") else side
+    d = np.asarray(SIDE_DIRS[side])
+    ring = np.asarray(ring, dtype=float)
+    axis = np.cross(d, (0.0, 0.0, 1.0))
+    axis /= np.linalg.norm(axis)
+    along, out = ring @ axis, ring @ d
+    mid = (along.max() + along.min()) / 2.0
+    cuts = np.linspace(mid - 0.45 * np.ptp(along), mid + 0.45 * np.ptp(along), 25)
+    reach = []
+    closed = np.vstack([ring, ring[:1]])
+    a, b = closed[:-1] @ axis, closed[1:] @ axis
+    oa, ob = closed[:-1] @ d, closed[1:] @ d
+    for c in cuts:
+        hit = ((a <= c) & (b > c)) | ((b <= c) & (a > c))
+        if hit.any():
+            t = (c - a[hit]) / (b[hit] - a[hit])
+            reach.append(float((oa[hit] + t * (ob[hit] - oa[hit])).max()))
+    at = float(np.quantile(reach, 0.3)) if reach else float(out.max())
+    pivot = axis * mid + d * at
+    pivot[2] = ring[:, 2].mean()
+    return pivot, axis, f"{side} edge"
+
+
+def main(hollow_on=True, hollow_skipped=None, attempt=0):  # pragma: no cover - runs inside Blender
     """blender -b --python moving_parts.py -- <in.glb> <out_rig.glb> <out_anim.glb> --parts <json> --report <json>
+    [--hollow] [--budget <triangles the look and platform aim at>]
+
+    --hollow: a lid on a level seam is cut flat there and both halves are made hollow (blender/hollow.py); the report's
+    `hollow` is the plan the inside is painted from, or `hollow_skipped` says why the lid was cut the plain way.
 
     --parts: {"parts": [{name, kind, locations (glTF frame), side, open_at_rest, angle | distance}]} (declared_parts.for_moving,
     written by declared_parts.write_placed; a bare list is read too).
@@ -670,6 +749,8 @@ def main():  # pragma: no cover - runs inside Blender
     if isinstance(parts, dict):  # declared_parts.write_placed's {"parts": [...]}
         parts = parts.get("parts") or []
     report = {"ok": False, "fps": FPS, "parts": [], "clips": []}
+    if hollow_skipped:
+        report["hollow_skipped"] = hollow_skipped
     _common.open_glb(src)
     scene = bpy.context.scene
     scene.render.fps, scene.render.fps_base = FPS, 1.0  # a clip of FPS frames is one second in the files (the empty scene runs at 24)
@@ -736,6 +817,17 @@ def main():  # pragma: no cover - runs inside Blender
         co = np.array([v.co[:] for v in me.vertices], dtype=float)
         owner = np.r_[owner, np.full(len(co) - len(owner), -1, dtype=int)]
         cut = wheelfit.Surface(co, tri, size)
+    inside = None
+    lean = 0 < int(_common.opt("--budget", "0") or 0) <= hollow.LEAN_BUDGET
+    if hollow_on and "--hollow" in argv and not rollers:
+        inside, why = hollow_plan(me, co, tri, pieces, size, hollow.NUDGES[attempt])
+        if why:
+            report["hollow_skipped"] = why
+        if inside:
+            hollow.cut_level(me, inside["z"])
+            tri = np.array([p.vertices[:] for p in me.polygons], dtype=int)
+            co = np.array([v.co[:] for v in me.vertices], dtype=float)
+            owner = np.r_[owner, np.full(len(co) - len(owner), -1, dtype=int)]
     # Faces: a face goes to the piece holding two or three of its corners. Mark them, then separate piece by piece.
     tag = me.attributes.get("vgac_piece") or me.attributes.new("vgac_piece", "INT", "FACE")
     fo = np.full(len(tri), -1, dtype=int)
@@ -744,6 +836,9 @@ def main():  # pragma: no cover - runs inside Blender
             fo[wheelfit.faces(cut, pc["info"]["wheel"], pc["info"]["region"]) & (fo < 0)] = i
         else:
             fo[(owner[tri] == i).sum(axis=1) >= 2] = i
+    if inside:  # the lid is everything above the seam
+        fo[np.isin(fo, inside["lids"])] = -1
+        fo[(co[tri][:, :, 2].mean(axis=1) > inside["z"]) & (fo < 0)] = inside["lids"][0]
     mine = [i for i, pc in enumerate(pieces) if "region" in (pc["info"] or {})]
     if mine:
         for i in list(mine):  # a wheel that cannot be cut without taking something fixed is left on, and named
@@ -798,6 +893,31 @@ def main():  # pragma: no cover - runs inside Blender
         pc["obj"] = ob
         objs.append(ob)
         me = body.data
+    if inside:
+        lid = pieces[inside["lids"][0]]
+        try:
+            if "obj" not in lid:
+                raise hollow.NotHollow("nothing lies above the seam")
+            top = hollow.build(lid["obj"], inside["z"], True, inside["closed"], inside["wall"], size, lean)
+            base = hollow.build(body, inside["z"], False, inside["closed"], inside["wall"], size, lean)
+            made = [_edges(lid["obj"]), _edges(body)] + [_edges(o) for o in objs if o is not lid["obj"]]
+            if any(sum(m[k] for m in made) > report["source"][k] for k in ("folded_edges",)):
+                raise hollow.NotHollow("the inside folds into itself")
+            samples = hollow.wall_samples(body.data, inside["z"])
+            if not samples:
+                raise hollow.NotHollow("no outer wall to take the colour from")
+            for o in (lid["obj"], body):
+                hollow.map_inside(o, inside["tile"], inside["inner"], inside["rim"], lean)
+            lid["hinge"] = lid_hinge(top["ring"], lid["part"].get("side", "auto"), size)
+            report["hollow"] = {"part": lid["part"]["name"], "lean": lean, "seam_m": round(inside["z"], 4), "seam_how": inside["how"],
+                                "wall_m": round(inside["wall"], 4), "depth_m": round(base["depth"], 4),
+                                "lid_depth_m": round(top["depth"], 4), "tile_m": round(inside["tile"], 4),
+                                "inner_square": [round(x, 6) for x in inside["inner"]],
+                                "rim_square": [round(x, 6) for x in inside["rim"]], "samples": samples}
+        except hollow.NotHollow as e:
+            if str(e) == hollow.RIM_OPEN and attempt + 1 < len(hollow.NUDGES):
+                return main(attempt=attempt + 1)
+            return main(hollow_on=False, hollow_skipped=str(e))
     # Close every opening the cut left, on the body and on each piece; note each piece's weld ring.
     for pc in pieces:
         if "obj" in pc:
@@ -844,7 +964,8 @@ def main():  # pragma: no cover - runs inside Blender
                 _shape_or_fan(ob, inf["wheel"], row)
             amount, sign = 360.0, 1.0
         elif kind == "hinge":
-            pivot, axis, how = hinge_line(pc.get("ring", np.zeros((0, 3))), pts, facing, part.get("side", "auto"), part["name"])
+            pivot, axis, how = pc.get("hinge") or hinge_line(pc.get("ring", np.zeros((0, 3))), pts, facing,
+                                                             part.get("side", "auto"), part["name"])
             pivot = pivot + axis * float((pts.mean(axis=0) - pivot) @ axis)  # the point of the line level with the piece's middle
             row["how"] = how
             want = float(part.get("angle", 100.0))
@@ -868,7 +989,9 @@ def main():  # pragma: no cover - runs inside Blender
                     tries.append((round(inside_share(moved), 3), -float(np.linalg.norm(moved.mean(axis=0) - centre_body)), s_))
                 tries.sort()
                 sign, amount = tries[0][2], want
-                row["inside_open"] = tries[0][0]
+                if pc.get("hinge"):  # a hollow lid opens upward: into the empty body would also read as clear of it
+                    sign = max((1.0, -1.0), key=lambda s_: turn(pts, pivot, axis, s_ * 10.0)[:, 2].mean())
+                row["inside_open"] = next(t[0] for t in tries if t[2] == sign)
         else:  # slide
             axis = square(facing)
             pivot = pts.mean(axis=0)
@@ -927,6 +1050,10 @@ def main():  # pragma: no cover - runs inside Blender
     report["meshes"] = {o.name: _edges(o) for o in [body] + objs}
     report["added_open_edges"] = sum(m["open_edges"] for m in report["meshes"].values()) - report["source"]["open_edges"]
     report["added_folded_edges"] = sum(m["folded_edges"] for m in report["meshes"].values()) - report["source"]["folded_edges"]
+    if "hollow" in report and report["added_open_edges"] > 0:
+        if attempt + 1 < len(hollow.NUDGES):
+            return main(attempt=attempt + 1)
+        return main(hollow_on=False, hollow_skipped="the cut left an opening")
     # Rest unchanged (pass mark 3): every original point is still on the model at rest; the caps add points.
     world = []
     for o in [body] + objs:
