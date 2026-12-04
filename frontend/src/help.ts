@@ -977,9 +977,13 @@ const CHECK_TEXT: Record<string, CheckText> = {
   metal_mixed: (v, _l, ok) => (ok ? 'Metal parts are clearly metal and the rest clearly not.' : `${pct(v)} of the surface is half metal, which looks dull and grey in game engines.`),
   unity_import: (_v, _l, ok) => (ok ? 'Unity imported the asset without errors.' : 'Unity could not import the asset.'),
   unity_humanoid_avatar: (v, _l, ok, _ctx, vars) => {
-    const n = num(vars.clips) ?? num(v)
+    const own = num(vars.own)
+    const shared = num(vars.shared) ?? 0
+    if (own === null) return ok ? `Unity recognised the skeleton as a person, so its ${n0(num(v) ?? 0)} human moves work on this character.` : 'Unity could not read the skeleton as a person, so the shared animations are missing; it still has its own walk and idle.'
     return ok
-      ? `Unity recognised the skeleton as a person, so all ${n !== null ? n0(n) + ' ' : 'the '}shared animations work.`
+      ? (shared > 0
+          ? `Unity recognised the skeleton as a person: its ${n0(own)} own moves and the ${n0(shared)} shared moves in the clip file all play on it. Moves from the other animation pack can be added one at a time under Moves.`
+          : `Unity recognised the skeleton as a person: its ${n0(own)} own moves all play on it.`)
       : 'Unity could not read the skeleton as a person, so the shared animations are missing; it still has its own walk and idle.'
   },
   materials_connected: (v, _l, ok, _ctx, vars) => {

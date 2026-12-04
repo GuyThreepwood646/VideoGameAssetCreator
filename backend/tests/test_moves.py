@@ -348,3 +348,18 @@ def test_change_moves_adds_removes_copies_and_refuses(settings, monkeypatch):
         with pytest.raises(moves.MovesError) as e:
             moves.change_moves(db, wolf, moves.MovesIn(add=["ual2:Yes"]))
         assert "human-shaped" in str(e.value)
+
+
+
+# ---- the shared clip file ---------------------------------------------------------------------------------------------
+
+def test_shared_clip_count_is_zero_without_a_pack_on_disk(tmp_path):
+    s = SimpleNamespace(clips_libraries={"ual1": tmp_path / "missing.glb"}, library_path=tmp_path)
+    assert moves.shared_clip_count(s, "ual1") == 0 and moves.shared_clip_count(s, "none") == 0
+
+
+@pytest.mark.skipif(not (UAL1.is_file() and UAL2.is_file()), reason="needs both clip packs")
+def test_shared_clip_count_is_one_pack_of_moves(tmp_path):
+    s = SimpleNamespace(clips_libraries={"ual1": UAL1, "ual2": UAL2}, library_path=tmp_path)
+    assert moves.shared_clip_count(s, "ual1") == len(moves.pack_clips(s, "ual1")) == 42
+    assert moves.shared_clip_count(s, "ual2") == 42

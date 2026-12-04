@@ -565,6 +565,17 @@ def eyes_skipped(reason: str) -> str:
     return EYES_SKIPPED.get(reason, EYES_SKIPPED_OTHER)
 
 
+
+def _avatar_ok(c: dict[str, Any]) -> str:
+    """The humanoid check's sentence: the moves on the character in Unity, its own and the shared clip file's."""
+    v = c.get("vars") or {}
+    if v.get("own") is None:
+        return f"Unity recognised the skeleton as a person, so its {c.get('value')} human moves work on this character."
+    if not v.get("shared"):
+        return f"Unity recognised the skeleton as a person: its {v['own']} own moves all play on it."
+    return (f"Unity recognised the skeleton as a person: its {v['own']} own moves and the {v['shared']} shared moves "
+            "in the clip file all play on it. Moves from the other animation pack can be added one at a time under Moves.")
+
 CHECK_GUIDE: dict[str, dict[str, Any]] = {
     "triangle_budget": {
         "severity": "block",
@@ -902,7 +913,7 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     },
     "unity_humanoid_avatar": {
         "severity": "warn",
-        "ok": "Unity recognised the skeleton as a person, so all {value} shared animations work.",
+        "ok": lambda c: _avatar_ok(c),
         "fail": "Unity could not read the skeleton as a person, so the shared animations are missing; it still has its own moves.",
         "fix": lambda c: {"stage": "rig", "params": {"template": "mixamo"}},
         "fix_label": "Rig the standard skeleton again",
