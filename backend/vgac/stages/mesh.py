@@ -61,10 +61,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
-from .. import decodedbake
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
-from ..graphs.decodedbake import with_decoded
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
 from ..graphs.pixal3d import FOV_NODE, PIXAL3D_VIEWS, pixal3d_graph
 from ..graphs.qwen_edit import edit_graph
@@ -503,7 +501,6 @@ async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
         sc.set_metrics(shape_rebuild=shape)
     if views is None and headgraft.wanted(sc.asset.category, params, hairlib.is_library(sc), "trellis"):
         await _head_build(sc, params, src, int(kept["seed"]), target_faces, tex, upsample, remesh, padding, keep_normal, tex_steps)
-    decodedbake.register(sc)
 
 
 # --- The shape gate: build again when the model is torn (WP-83, decision D23) -----------------------------------
@@ -677,7 +674,7 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
 # Where the 3D step keeps an earlier build while it builds again (texcolour.build_with_rerolls); removed afterwards.
 TRIES_DIR = "tries"
 # The files one build writes in the version folder, besides the maps.
-BUILD_FILES = ("model.glb", *(f"{k}.png" for k in IMAGE_NODES.values()), decodedbake.FILE)
+BUILD_FILES = ("model.glb", *(f"{k}.png" for k in IMAGE_NODES.values()))
 
 
 def _keep_aside(src_dir: Path, dest: Path) -> None:
@@ -722,17 +719,10 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
         graph = pixal3d_graph(views, prefix, target_faces, tex, upsample, seed, remesh, padding=padding, tex_steps=tex_steps, fov=fov)
     else:
         graph = convert_graph(name, prefix, target_faces, tex, upsample, seed, remesh, padding=padding, tex_steps=tex_steps)
-    # UNTESTED ON A CARD. A category the clean-up bakes from the decoded build keeps it beside the model, where that bake can
-    # use it: not for the head built on its own (the join has two decoded meshes), nor with the surface rebuild off.
-    keep_decoded = bool(sc.category.get(decodedbake.CATEGORY_KEY)) and remesh and dest is None and not tag
-    (out / decodedbake.FILE).unlink(missing_ok=True)
-    if keep_decoded:
-        graph = with_decoded(graph, prefix)
     with steptime.part(sc, "head_graph" if tag else "graph"):   # includes any wait for the card
         entry = await sc.comfy(graph, poll=5.0, message=message, base=base, span=span)
     t_after = time.monotonic()
     glb = await sc.download_mesh(entry, out / "model.glb")
-    kept_bytes = await decodedbake.fetch(sc, entry, out / decodedbake.FILE) if keep_decoded else None
     if not keep_normal:
         # The recipe's look: no bump map (the GLB's own copy goes too).
         imaging.glb_replace_images(glb, drop_normal=True)
@@ -749,8 +739,6 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
             else:
                 other.append(key)
     metrics: dict[str, Any] = {}
-    if keep_decoded:
-        metrics["decoded_bytes"] = kept_bytes
     if views:
         used = camera_fov(entry) if fov is None else round(float(fov), 2)
         if used is not None:
