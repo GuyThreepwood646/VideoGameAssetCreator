@@ -105,8 +105,6 @@ class _Sc:
 
 
 def _setup(tmp_path, monkeypatch, mask: np.ndarray, relief: bool = False) -> _Sc:
-    # the paint save's keep step needs the database, which the stand-in has none of
-    monkeypatch.setattr(paintsave, "_keep_if_parent_kept", lambda _sc, _parent: None)
     monkeypatch.setattr(library, "version_dir", lambda _a, v, _s=None, create=True: tmp_path / v.id)
     monkeypatch.setattr(library, "version_file",
                         lambda v, key, _s=None: Path(v.files[key]) if v.files.get(key) and Path(v.files[key]).is_file() else None)
@@ -170,7 +168,16 @@ def test_raised_detail_says_why_when_the_model_has_no_bump_picture(tmp_path, mon
     assert relief["made"] is False and "no bump picture" in relief["reason"]
 
 
-def test_the_version_is_kept_only_once_raised_detail_has_finished(tmp_path, monkeypatch):
+def test_a_described_change_is_never_kept_by_the_job(tmp_path, monkeypatch):
+    # The person presses "Yes, keep it" on the new version; the job must not keep it or the parent's kept mark.
+    sc = _setup(tmp_path, monkeypatch, _mask())
+    calls: list[str] = []
+    monkeypatch.setattr(paintsave, "_keep_if_parent_kept", lambda _sc, parent: calls.append(parent.id))
+    asyncio.run(describe.run(sc, {}))
+    assert calls == [], "the version waits for the person's yes"
+
+
+def test_a_described_change_with_raised_detail_is_not_kept_by_the_job(tmp_path, monkeypatch):
     def run(folder: Path, fail: bool) -> list[str]:
         folder.mkdir()
         sc = _setup(folder, monkeypatch, _mask(), relief=True)
@@ -194,8 +201,8 @@ def test_the_version_is_kept_only_once_raised_detail_has_finished(tmp_path, monk
             asyncio.run(describe.run(sc, {}))
         return steps
 
-    assert run(tmp_path / "fails", fail=True) == ["raised detail"], "the kept clean-up stays the parent"
-    assert run(tmp_path / "works", fail=False) == ["raised detail", "keep parent"]
+    assert run(tmp_path / "fails", fail=True) == ["raised detail"]
+    assert run(tmp_path / "works", fail=False) == ["raised detail"]
 
 
 def test_raised_detail_tilts_the_bump_picture_only_where_the_edit_landed():
