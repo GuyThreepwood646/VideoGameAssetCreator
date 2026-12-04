@@ -30,7 +30,7 @@ What you get for each asset:
 | **3D files** | FBX (Unity, Godot), GLB (web, Blender) and a ready Unity prefab |
 | **Textures** | Colour, bumps, shadowing, metal and shine maps |
 | **Game parts** | Real-world size, lower-detail copies for distance (LODs), a collision shape |
-| **Movement** | A skeleton, idle and walk moves, plus 84 hand-made human moves from two free animation packs for human-shaped characters. Solid objects and buildings stay still unless you turn **Make it move** on |
+| **Movement** | A skeleton, idle and walk moves. Human-shaped characters get a starting set of hand-made moves from a free animation pack, and in Unity every move in that pack's clip file plays on them too. Moves from the other free pack can be added one at a time from the Moves list. Solid objects and buildings stay still unless you turn **Make it move** on |
 
 You stay in charge at every step: keep a result, try again, or describe a change in plain words. Or press one button and let **autopilot** run all six steps, stopping only when something needs you.
 

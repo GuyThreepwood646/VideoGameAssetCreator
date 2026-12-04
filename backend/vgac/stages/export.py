@@ -1479,10 +1479,21 @@ def _role_clips(u: dict[str, Any]) -> dict[str, str]:
 PLACEMENT_MAX_M = 0.02
 
 
-def unity_checks(u: dict[str, Any], humanoid: bool, rigged: bool, expect_normal: bool = True) -> list[dict[str, Any]]:
+def made_moves(rig_v: Any) -> int | None:
+    """How many moves the character has: the made entries of its rig version's move list, the same list the Moves
+    page shows. None when the list is not there (the Unity clip count is used then)."""
+    rows = (getattr(rig_v, "metrics", None) or {}).get("moves") if rig_v is not None else None
+    if not isinstance(rows, list):
+        return None
+    return sum(1 for m in rows if isinstance(m, dict) and m.get("made", True))
+
+
+def unity_checks(u: dict[str, Any], humanoid: bool, rigged: bool, expect_normal: bool = True,
+                 moves_made: int | None = None, shared: int = 0) -> list[dict[str, Any]]:
     """Checks from a Unity report that imported (u["ok"]): materials_connected always (without the bump map when the
     recipe's look has none); clips_loop and controller_ready when the asset has clips; unity_humanoid_avatar for
-    humanoids."""
+    humanoids. The avatar check says how many moves play on the character in Unity: its own moves (moves_made) and the
+    shared moves in the clip file (shared). Unity's clipCount is the fallback when the move list is not there."""
     checks: list[dict[str, Any]] = []
     assigned = set(u.get("texturesAssigned") or [])
     wanted = [m for m in UNITY_MAPS if expect_normal or m[0] != "normal"]
@@ -1513,8 +1524,11 @@ def unity_checks(u: dict[str, Any], humanoid: bool, rigged: bool, expect_normal:
                              {"states": ", ".join(ctrl.get("states") or []), "parameters": ", ".join(params)}))
     if humanoid:
         valid = bool(u.get("humanoidValid"))
-        checks.append(_check("unity_humanoid_avatar", valid, u.get("clipCount") if valid else 0, True,
-                             {"mapping": u.get("avatar_mapping") or ""}))
+        own = moves_made
+        total = own + shared if own is not None else u.get("clipCount")
+        counts = {"own": own, "shared": shared} if own is not None else {}
+        checks.append(_check("unity_humanoid_avatar", valid, total if valid else 0, True,
+                             {"mapping": u.get("avatar_mapping") or "", **counts}))
     facing = clip_facing(u)
     if facing is not None:
         worst = facing["worst"]
@@ -1754,7 +1768,12 @@ async def judge(sc: StageContext) -> None:
     if u:
         checks.append(quality.check("unity_import", bool(u.get("ok")), u.get("ok"), True))
         if u.get("ok"):
-            checks += unity_checks(u, _is_humanoid(sc), rigged, expect_normal=ships_normal(sc))
+            from .. import moves as moves_mod
+            shared = 0
+            if rig_v is not None and not rig_v.metrics.get("library_skipped"):
+                shared = moves_mod.shared_clip_count(sc.settings, sc.params.get("clips_library") or "ual1")
+            checks += unity_checks(u, _is_humanoid(sc), rigged, expect_normal=ships_normal(sc),
+                                   moves_made=made_moves(rig_v), shared=shared)
             # Hit boxes and attachment points must sit where they were fitted: the importer measures how far each
             # landed from its place on the rest pose (30 cm off once, when the file's default pose was not the rest pose).
             off = [float(u[k]) for k in ("hitboxMaxBoneError", "socketMaxError") if isinstance(u.get(k), (int, float))]

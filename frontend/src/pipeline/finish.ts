@@ -369,8 +369,15 @@ function baseFinishLines(asset: Asset): FinishLine[] {
     const av = findCheck(asset, 'unity_humanoid_avatar')
     const isHuman = av ? checkPassed(av) : rep?.avatar ? /human/i.test(rep.avatar) : null
     if (isHuman === true) {
-      const n = num(av?.vars?.clips) ?? num(av?.value)
-      lines.push({ id: 'shared_animations', text: `Shared animations: ${n !== null ? n.toLocaleString('en-US') + ' ' : 'the '}human moves work on this character.`, state: 'ok', term: 'avatar', check: undefined })
+      const own = num(av?.vars?.own)
+      const shared = num(av?.vars?.shared) ?? 0
+      const fmt = (x: number) => x.toLocaleString('en-US')
+      const text = own === null
+        ? `Unity reads the skeleton as a person, so its ${fmt(num(av?.value) ?? 0)} human moves work on this character.`
+        : shared > 0
+          ? `Unity reads the skeleton as a person: its ${fmt(own)} own moves and the ${fmt(shared)} shared moves in the clip file all play on it. Moves from the other animation pack can be added one at a time under Moves.`
+          : `Unity reads the skeleton as a person: its ${fmt(own)} own moves all play on it.`
+      lines.push({ id: 'shared_animations', text, state: 'ok', term: 'avatar', check: undefined })
     } else if (isHuman === false) {
       lines.push({ id: 'shared_animations', text: 'Shared animations: not available for this character; it still walks and idles.', state: 'warn', term: 'avatar', check: av ? (av.id ?? av.name) : undefined })
     }

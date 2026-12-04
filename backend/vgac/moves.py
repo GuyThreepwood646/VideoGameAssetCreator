@@ -243,6 +243,15 @@ def glb_clips(path: Path) -> list[tuple[str, float]]:
     return out
 
 
+def shared_clip_count(settings: Settings, lib_id: str | None) -> int:
+    """Moves in the shared clip file Unity reads for this library (the rig stage writes the whole pack into it): one
+    pack's moves, 42 for each pack. The file also holds the T-pose reference, which is not a move and is not counted.
+    0 when no library is chosen or its file is not on disk."""
+    if lib_id not in ("ual1", "ual2"):
+        return 0
+    return len(pack_clips(settings, lib_id))
+
+
 def pack_clips(settings: Settings, pack: str) -> list[dict[str, Any]]:
     """Catalogue rows of one pack (cached until the file changes)."""
     p = pack_file(settings, pack)

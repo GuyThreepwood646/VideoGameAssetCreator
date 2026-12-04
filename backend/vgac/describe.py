@@ -349,8 +349,8 @@ async def run(sc: Any, params: dict[str, Any]) -> None:
     sc.record_cards()
     for leftover in (MASK_INPUT, REQUEST_INPUT, "describe_keep.png"):
         (sc.dir / leftover).unlink(missing_ok=True)
-    # last, so a failure above leaves the kept clean-up where it was
-    paintsave._keep_if_parent_kept(sc, parent)
+    # The new version is not kept here: the person keeps it with "Yes, keep it", as with every step. The paint save
+    # above is called with keep=False for the same reason.
 
 
 def submit(db: Any, asset: Any, v: Any) -> Any:
