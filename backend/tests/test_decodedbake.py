@@ -46,16 +46,11 @@ def test_keeping_the_build_adds_one_node_and_changes_nothing_else():
     assert "refdec" in four and "dtex" in four
 
 
-@pytest.mark.parametrize("remesh", [True, False])
-def test_the_bake_uses_the_3d_steps_surface_and_settings(remesh):
-    step3 = convert_graph("a.png", "p", tex=1024, remesh=remesh)
-    g = graphs.bake_graph("F:/x/decoded.npz", "F:/x/target.npz", "p", 1024, remesh=remesh)
-    high = ["remesh", 0] if remesh else ["kept", 0]
-    assert g["nrm"]["inputs"]["high_poly"] == high and g["ao"]["inputs"]["high_poly"] == high
-    if remesh:
-        assert g["remesh"]["inputs"] == {**step3["remesh"]["inputs"], "mesh": ["kept", 0]}
-    else:
-        assert "remesh" not in g
+def test_the_bake_uses_the_3d_steps_surface_and_settings():
+    step3 = convert_graph("a.png", "p", tex=1024)
+    g = graphs.bake_graph("F:/x/decoded.npz", "F:/x/target.npz", "p", 1024)
+    assert g["nrm"]["inputs"]["high_poly"] == ["remesh", 0] and g["ao"]["inputs"]["high_poly"] == ["remesh", 0]
+    assert g["remesh"]["inputs"] == {**step3["remesh"]["inputs"], "mesh": ["kept", 0]}
     for node in ("nrm", "ao"):
         differing = {"low_poly", "high_poly"}
         assert {k: v for k, v in g[node]["inputs"].items() if k not in differing} == {k: v for k, v in step3[node]["inputs"].items() if k not in differing}
@@ -69,11 +64,6 @@ def test_the_bake_uses_the_3d_steps_surface_and_settings(remesh):
 def test_a_look_without_a_normal_map_bakes_none():
     g = graphs.bake_graph("d", "t", "p", 512, normal=False)
     assert "nrm" not in g and "s_nrm" not in g
-
-
-def test_only_source_keywords_the_3d_graph_has_are_passed_on():
-    assert graphs.source_options({"nonsense": 1, "seed": 5}) == {}
-    assert graphs.source_options(None) == {}
 
 
 # --- the kept file ------------------------------------------------------------------------------------------------
@@ -128,19 +118,20 @@ def test_route(monkeypatch, tmp_path):
     monkeypatch.setattr(library, "version_file", lambda v, key, settings=None: tmp_path / "decoded.npz" if v.kept else None)
     on = {decodedbake.CATEGORY_KEY: True}
 
-    def mesh(kept=True, **metrics):
-        return SimpleNamespace(kept=kept, metrics=metrics)
+    def mesh(kept=True, remesh=True, **metrics):
+        return SimpleNamespace(kept=kept, params={"remesh": remesh}, metrics=metrics)
 
     assert decodedbake.route({}, mesh(), False, False) == (None, None)
     assert decodedbake.route(on, mesh(), False, False) == (tmp_path / "decoded.npz", None)
     assert decodedbake.route(on, mesh(kept=False), False, False) == (None, "no_kept_build")
     assert decodedbake.route(on, None, False, False) == (None, "no_kept_build")
+    assert decodedbake.route(on, mesh(remesh=False), False, False) == (None, "rebuild_off")
     assert decodedbake.route(on, mesh(), True, False) == (None, "mirrored")
     assert decodedbake.route(on, mesh(head_build={"used": True}), False, False) == (None, "joined_head")
     assert decodedbake.route(on, mesh(lightness_match={"roof_colour": {"mode": "roof_colour"}}), False, False) == (None, "roof_colour")
     from vgac import guidance
 
-    assert {"no_kept_build", "mirrored", "joined_head", "roof_colour", "bake_failed"} == set(guidance.BAKE_SOURCE_NOTES)
+    assert {"no_kept_build", "rebuild_off", "mirrored", "joined_head", "roof_colour", "bake_failed"} == set(guidance.BAKE_SOURCE_NOTES)
 
 
 # --- the final mesh back in the 3D step's frame -------------------------------------------------------------------
@@ -220,7 +211,7 @@ def test_the_baked_maps_get_the_green_turn_and_the_colour_moves_and_go_into_the_
 # --- switched off: a category without the key ----------------------------------------------------------------------
 
 
-def _step3_build(tmp_path, monkeypatch, category):
+def _step3_build(tmp_path, monkeypatch, category, remesh=True):
     """One real _trellis_build with a stand-in engine. -> (the graph sent, the version folder, metrics, sc)."""
     import trimesh
 
@@ -247,7 +238,7 @@ def _step3_build(tmp_path, monkeypatch, category):
     monkeypatch.setattr(decodedbake, "fetch", fetch)
     sc = SimpleNamespace(dir=folder, category=category, prefix=lambda tag="": "p", comfy=comfy, download_mesh=download_mesh,
                          progress=lambda *a, **k: None, version=SimpleNamespace(metrics={}, params={}, stage="mesh"))
-    built = asyncio.run(mesh_stage._trellis_build(sc, "in.png", 0, 7, 49000, 2048, 1024, True, 1, False, None))
+    built = asyncio.run(mesh_stage._trellis_build(sc, "in.png", 0, 7, 49000, 2048, 1024, remesh, 1, False, None))
     return sent[0], folder, built["metrics"], sc, fetched
 
 
@@ -265,6 +256,12 @@ def test_with_the_key_the_3d_step_adds_the_keeping_node(tmp_path, monkeypatch):
     graph, folder, metrics, _, fetched = _step3_build(tmp_path, monkeypatch, {decodedbake.CATEGORY_KEY: True})
     plain = convert_graph("in.png", "p", 49000, 2048, 1024, 7, True, padding=1, tex_steps=24)
     assert graph == graphs.with_decoded(plain, "p") and fetched == [folder / decodedbake.FILE] and metrics["decoded_bytes"] == 4
+
+
+def test_with_the_rebuild_off_the_3d_step_writes_no_kept_build(tmp_path, monkeypatch):
+    graph, folder, metrics, _, fetched = _step3_build(tmp_path, monkeypatch, {decodedbake.CATEGORY_KEY: True}, remesh=False)
+    assert graph == convert_graph("in.png", "p", 49000, 2048, 1024, 7, False, padding=1, tex_steps=24)
+    assert not fetched and "decoded_bytes" not in metrics and not list(folder.glob("*.npz"))
 
 
 def test_no_category_sets_the_key():
@@ -316,6 +313,23 @@ def test_a_failed_card_bake_falls_back_to_the_blender_bake_and_says_so(tmp_path,
     out = asyncio.run(decodedbake.blender_prep(sc, args, SimpleNamespace(metrics={}, params={}), False, False, tmp_path / "out.glb", 256, True))
     assert [c[1] for c in calls] == [[*args, "--rebake-source", "decoded"], args] and out == report
     assert metrics["bake_source"] == "3d_step_maps" and metrics["bake_source_reason"] == "bake_failed" and metrics["bake_source_note"]
+
+
+def test_a_3d_model_built_with_the_rebuild_off_is_not_baked_from_its_kept_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "version_file", lambda v, key, settings=None: tmp_path / "decoded.npz")
+
+    async def never(*a, **k):
+        raise AssertionError("no card bake for this model")
+
+    monkeypatch.setattr(decodedbake, "bake", never)
+    report = {"rebaked": True, "rebake_seconds": 3.0}
+    sc, calls, metrics = _prep_sc(tmp_path, {decodedbake.CATEGORY_KEY: True}, report)
+    args = ["in.glb", "out.glb", "mesh"]
+    mesh_v = SimpleNamespace(metrics={}, params={"remesh": False})
+    out = asyncio.run(decodedbake.blender_prep(sc, args, mesh_v, False, False, tmp_path / "out.glb", 256, True))
+    assert calls == [("prep.py", args)] and out == report
+    assert metrics["bake_source"] == "3d_step_maps" and metrics["bake_source_reason"] == "rebuild_off"
+    assert "rebuild turned off" in metrics["bake_source_note"]
 
 
 # --- the node pack: new nodes only ----------------------------------------------------------------------------------

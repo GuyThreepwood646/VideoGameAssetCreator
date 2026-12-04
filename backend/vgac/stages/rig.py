@@ -35,7 +35,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from .. import declared_parts, grip_guard, guidance, hairlib, handwork, headtris, imaging, library, limbjoins, quality, redo, reference, steptime
+from .. import declared_parts, grip_guard, guidance, hairlib, handwork, headtris, imaging, innerpaint, library, limbjoins, quality, redo, reference, steptime
 from ..comfy import ComfyClient, ComfyError
 from ..moves import move_label
 from ..graphs.skintoken import TEMPLATES, rig_graph
@@ -227,6 +227,35 @@ def moving_points_for(sc: StageContext) -> list[dict[str, Any]]:
     return [{**r, "locations": [[round(float(v), 4) for v in loc] for loc in r["locations"]]} for r in rows]
 
 
+# A lid on these is made hollow (blender/hollow.py); a hatch on a vehicle or a piece of scenery stays a plain cut.
+HOLLOW_CATEGORIES = ("prop_rigid", "prop_articulated")
+
+
+def _triangle_aim(sc: StageContext) -> int:
+    """The triangle count the asset's look and platform aim at; 0 when they are not known."""
+    platform, look = getattr(sc, "platform", None), getattr(sc.asset, "style_preset", None)
+    if platform is None:
+        return 0
+    return int(reference.recipe(look, sc.asset.category, platform, strict=False)["mesh"]["triangles"] or 0)
+
+
+async def _paint_inside(sc: StageContext, plan: dict[str, Any], glbs: list[Path]) -> None:
+    """A hollow lid's inside, painted into the rig version's own copies of the clean-up's maps (innerpaint.py) and
+    written into its model files. The export takes the rig's maps before the clean-up's."""
+    maps = {key: sc.lineage_file(key, ("prep",)) or sc.lineage_file(key, ("mesh",))
+            for key in ("base_color", "roughness", "metallic", "normal", "ao")}
+    boards = not plan.get("lean") and innerpaint.has_boards(getattr(sc.asset, "style_preset", None),
+                                   f"{getattr(sc.asset, 'name', '')} {getattr(sc.asset, 'prompt', '')}")
+    painted = await in_thread(innerpaint.paint, plan, maps, sc.dir, boards)
+    for key, path in painted.items():
+        sc.register(key, path)
+    for glb in glbs:
+        if painted and not await in_thread(
+                _write_pictures, glb, base_color=painted.get("base_color"), roughness=painted.get("roughness"),
+                metallic=painted.get("metallic"), normal=painted.get("normal"), occlusion=painted.get("ao")):
+            raise ValueError(f"the inside could not be written into the rig ({Path(glb).name})")
+
+
 async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str, Any]] | None:
     """Hinged lids and doors, spinning wheels and sliding drawers on an object with no skeleton (blender/moving_parts.py,
     WP-29). Each placed part is cut from the model, capped, and put under a still pivot node and a moving node with its
@@ -275,6 +304,8 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
         t0 = time.time()
         try:
             args = [src, out_rig, anim_glb, "--parts", parts_file, "--report", report_path]
+            if sc.asset.category in HOLLOW_CATEGORIES:
+                args += ["--hollow", "--budget", _triangle_aim(sc)]
             await sc.blender("moving_parts.py", args + (["--hover", json.dumps(hover, separators=(",", ":"))] if on else []),
                              log_name="moving_parts.log", timeout=sc.settings.blender_timeout_seconds)
             rep = (json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file()
@@ -291,11 +322,17 @@ async def _cut_moving_parts(sc: StageContext, src: Path | None) -> list[dict[str
                                          "parts": rep.get("parts", [])}, indent=1), encoding="utf-8")
             sc.register("anim_clips", clips)
             sc.register("moving_report", report_path)
+            if rep.get("hollow"):
+                await _paint_inside(sc, rep["hollow"], [rig_glb, anim_glb])
         else:
             anim_glb.unlink(missing_ok=True)
         cut = {k: rep.get(k) for k in ("ok", "reason", "seconds", "rest_offset_m", "added_open_edges", "added_folded_edges", "hover")}
         cut["parts"] = [{k: r.get(k) for k in ("name", "kind", "piece", "node", "how", "amount", "unit", "clips")} for r in rep.get("parts", [])]
         cut["clips"] = [c.get("name") for c in rep.get("clips", [])]
+        if rep.get("hollow"):
+            cut["hollow"] = {k: v for k, v in rep["hollow"].items() if k != "samples"}
+        elif rep.get("hollow_skipped"):
+            cut["hollow_skipped"] = rep["hollow_skipped"]
         sc.set_metrics(moving_cut=cut)
         rep_rows, size_m = rep.get("parts") or [], rep.get("size_m")
         not_cut = declared_parts.not_cut_words(rep.get("not_cut") or [], size_m)

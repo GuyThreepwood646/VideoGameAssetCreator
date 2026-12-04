@@ -13,6 +13,12 @@ from test_great_assets_laneb import BACKEND, _blender
 from vgac import fixnotes, guidance, meshgeom
 
 
+def test_the_limit_sits_between_a_whole_building_and_a_faint_hollow_wall():
+    assert meshgeom.see_through_check("environment", {"see_into": 0.00029})["ok"]
+    faint = meshgeom.see_through_check("environment", {"see_into": 0.00047})
+    assert not faint["ok"] and faint["value"] == 0.00047
+
+
 def test_the_check_warns_over_the_limit_on_buildings_only():
     holed = meshgeom.summary("environment", {"edges": 30, "see_into": 0.005})
     bad = meshgeom.see_through_check("environment", holed)

@@ -55,8 +55,10 @@ REBUILD_ROUTES: frozenset[str] = frozenset({"buildings"})
 REBUILD_MAX = 2
 
 # Buildings: the largest share of what is seen from outside that may be the model's inside, showing through holes
-# (blender/seeinto.py). Whole builds read 0.0003 and under, builds with holes in walls or roof 0.0007 and more.
-SEE_INTO_MAX = 0.0005
+# (blender/seeinto.py). Most whole builds read 0.0003 and under, hollow double walls read just over it;
+# an open belfry or railing can read well over the limit, and some builds with a few torn patches read under it:
+# a hint to look, not a verdict.
+SEE_INTO_MAX = 0.0004
 SEE_INTO_ROUTES: frozenset[str] = frozenset({"buildings"})
 
 # Level share is judged only on models that have walls to bend: below this share the model is round or rough on purpose (a
@@ -146,7 +148,7 @@ def see_through_check(category: str | None, geometry: dict[str, Any] | None) -> 
     value = (geometry or {}).get("see_into")
     if value is None or not see_through_wanted(category):
         return None
-    return quality.check("see_through", float(value) <= SEE_INTO_MAX, round(float(value), 4), SEE_INTO_MAX)
+    return quality.check("see_through", float(value) <= SEE_INTO_MAX, round(float(value), 5), SEE_INTO_MAX)
 
 
 def passes(category: str | None, report: dict[str, Any] | None) -> bool | None:
