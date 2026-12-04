@@ -63,6 +63,8 @@ def route(category: Any, mesh_v: Any, symmetric: bool, paint_first: bool, settin
         return None, "no_kept_build"
     if paint_first:
         return None, "no_kept_build"
+    if not redo.used(mesh_v).get("remesh", True):
+        return None, "rebuild_off"
     if symmetric:
         return None, "mirrored"
     metrics = mesh_v.metrics or {}
@@ -133,9 +135,7 @@ async def bake(sc: Any, report: dict[str, Any], mesh_v: Any, decoded: Path, glb:
 
     t0 = time.monotonic()
     target = Path(report["bake_target"])
-    used = redo.used(mesh_v)
-    graph = graphs.bake_graph(str(Path(decoded).resolve()), str(target.resolve()), sc.prefix("decoded_bake"), tex,
-                              remesh=bool(used.get("remesh", True)), normal=keep_normal, options=graphs.source_options(used))
+    graph = graphs.bake_graph(str(Path(decoded).resolve()), str(target.resolve()), sc.prefix("decoded_bake"), tex, normal=keep_normal)
     instance, lease = await _card(sc)
     try:
         entry = await sc.comfy(graph, instance=instance, message="Baking the textures from the 3D build", base=0.4, span=0.25)

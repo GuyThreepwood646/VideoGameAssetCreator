@@ -722,9 +722,9 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
         graph = pixal3d_graph(views, prefix, target_faces, tex, upsample, seed, remesh, padding=padding, tex_steps=tex_steps, fov=fov)
     else:
         graph = convert_graph(name, prefix, target_faces, tex, upsample, seed, remesh, padding=padding, tex_steps=tex_steps)
-    # UNTESTED ON A CARD. A category the clean-up bakes from the decoded build keeps it beside the model (not the head built on its own,
-    # whose join has two decoded meshes).
-    keep_decoded = bool(sc.category.get(decodedbake.CATEGORY_KEY)) and dest is None and not tag
+    # UNTESTED ON A CARD. A category the clean-up bakes from the decoded build keeps it beside the model, where that bake can
+    # use it: not for the head built on its own (the join has two decoded meshes), nor with the surface rebuild off.
+    keep_decoded = bool(sc.category.get(decodedbake.CATEGORY_KEY)) and remesh and dest is None and not tag
     (out / decodedbake.FILE).unlink(missing_ok=True)
     if keep_decoded:
         graph = with_decoded(graph, prefix)
