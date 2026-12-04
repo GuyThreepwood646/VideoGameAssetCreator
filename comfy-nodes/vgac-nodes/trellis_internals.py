@@ -248,15 +248,6 @@ def cluster_decimate():
     return _need(_module("comfy_extras.mesh3d.postprocess.qem_decimate"), "qem_cluster_decimate", "ComfyUI's mesh decimation")
 
 
-def normal_bake():
-    """ComfyUI's tangent-space normal bake taking the low mesh's normals and tangents as arguments."""
-    return _need(_module("comfy_extras.nodes_mesh_postprocess"), "_bake_normal_map", "ComfyUI's normal bake")
-
-
-def vertex_normals():
-    return _need(_module("comfy_extras.nodes_mesh_postprocess"), "_compute_vertex_normals", "ComfyUI's mesh nodes")
-
-
 def mesh_item():
     """ComfyUI's accessor for one mesh of a batch: returns vertices, faces, colours and two more values."""
     return _need(_module("comfy_extras.nodes_save_3d"), "get_mesh_batch_item", "ComfyUI's mesh saving")

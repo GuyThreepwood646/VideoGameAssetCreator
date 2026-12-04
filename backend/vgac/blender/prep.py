@@ -49,7 +49,6 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common  # noqa: E402  (shared helpers next to this script)
-import bake_target  # noqa: E402  (pure maths next to this script)
 import fillmend  # noqa: E402  (pure maths next to this script)
 import gridfit  # noqa: E402  (pure maths next to this script)
 import headweight  # noqa: E402
@@ -79,9 +78,6 @@ tex_size = int(_common.opt("--tex", 2048))
 padding_px = int(_common.opt("--padding", max(4, tex_size // 256)))
 margin_px = int(_common.opt("--margin", max(8, tex_size // 128)))
 rebake_mode = _common.opt("--rebake", "auto")
-# UNTESTED ON A CARD (the bake that reads the file). "decoded": when the maps need baking again, do not bake here; write the final mesh for the bake from the kept
-# decoded build (bake_target.py) next to <out> instead.
-rebake_source = _common.opt("--rebake-source", "maps")
 asset_category = _common.opt("--category", "")
 maps = {}
 if maps_json and os.path.isfile(maps_json):
@@ -306,9 +302,7 @@ def drop_object(obj):
         bpy.data.meshes.remove(me)
 
 
-placed = Matrix.Identity(4)  # everything that moves the imported model to where it ends up
 if yaw:
-    placed = Matrix.Rotation(math.radians(yaw), 4, "Z") @ placed
     root.rotation_mode = "XYZ"  # glTF imports use quaternions, which ignore rotation_euler
     root.rotation_euler = (0.0, 0.0, math.radians(yaw))
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
@@ -316,7 +310,6 @@ if yaw:
 lo, hi = bounds()
 s = size_m / max(1e-6, extent(lo, hi))
 root.scale = (s, s, s)
-placed = Matrix.Diagonal((s, s, s, 1.0)) @ placed
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 grid_plan = None
 if grid_m is not None:
@@ -324,7 +317,6 @@ if grid_m is not None:
     grid_dims_before = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z]
     grid_plan = gridfit.plan_fit(grid_dims_before, grid_m, grid_footprint, grid_height)
     root.scale = tuple(grid_plan["scale"])
-    placed = Matrix.Diagonal((*grid_plan["scale"], 1.0)) @ placed
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 
 
@@ -341,7 +333,6 @@ elif pivot == "corner":
 else:
     base = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
 root.location -= base
-placed = Matrix.Translation(-base) @ placed
 if arm is not None and mesh.parent is None:
     mesh.location -= base
 bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
@@ -470,44 +461,9 @@ else:
     except Exception:
         pass
 
-def write_bake_target(path):
-    """The final triangles, with the shading normals and tangents they are exported with, back in the frame of the
-    imported model (bake_target.py)."""
-    evaluated = mesh.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    me = evaluated.to_mesh()
-    me.calc_tangents()
-    count = len(me.loops)
-
-    def corners(source, name, width, dtype=np.float32):
-        out = np.empty(count * width, dtype=dtype)
-        source.foreach_get(name, out)
-        return out.reshape(count, width)
-
-    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
-    me.vertices.foreach_get("co", co)
-    index = corners(me.loops, "vertex_index", 1, np.int32)[:, 0]
-    positions = co.reshape(-1, 3)[index]
-    world = np.array(mesh.matrix_world, dtype=float)
-    if not np.allclose(world, np.eye(4), atol=1e-5):
-        raise RuntimeError("the final mesh still carries a transform")
-    arrays = bake_target.target_arrays(positions, corners(me.uv_layers.active.data, "uv", 2),
-                                       corners(me.loops, "normal", 3), corners(me.loops, "tangent", 3),
-                                       corners(me.loops, "bitangent_sign", 1)[:, 0], np.array(placed, dtype=float))
-    evaluated.to_mesh_clear()
-    np.savez(path, **arrays)
-
-
 # Re-bake (G05) when the surface the maps were baked on changed, or when asked.
 bake_report = {"rebaked": False, "rebake_reason": None, "rebake_seconds": 0.0}
-if bake_source is not None and reasons and rebake_source == "decoded":
-    target_path = os.path.splitext(dst)[0] + "_bake_target.npz"
-    write_bake_target(target_path)
-    images = {k: rebake._load(p, rebake.MAPS[k][0]) for k, p in maps.items() if k in rebake.MAPS}
-    mesh.data.materials.clear()
-    mesh.data.materials.append(rebake._final_material(images))  # the 3D step's maps hold the places until the bake
-    bpy.data.objects.remove(bake_source, do_unlink=True)
-    bake_report.update(bake_target=target_path, rebake_reason=", ".join(reasons))
-elif bake_source is not None and reasons:
+if bake_source is not None and reasons:
     bake_report = rebake.rebake(bake_source, mesh, maps, os.path.dirname(dst), tex_size, padding_px, margin_px,
                                 repack=symmetric, category=asset_category)
     bake_report["rebake_reason"] = ", ".join(reasons)
