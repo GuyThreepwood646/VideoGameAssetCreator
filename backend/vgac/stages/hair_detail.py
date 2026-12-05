@@ -235,8 +235,10 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
                 pass
         # the finder's outline decided the hair (its triangles are kept for the matte step, see matte_skipped)
         hair_tris = found.get("tris") if (found.get("outline") or {}).get("used") else None
-        return {"plan": None, "files": files, "hair_tris": hair_tris, "record": {"ran": False, "skipped": found.get("reason") or "error", "find": measures,
-                                                         "find_seconds": round(time.time() - t0, 1)}, "t0": t0}
+        groups = {k: found[k] for k in ("centres", "hair_i", "skin_i")} if found.get("centres") is not None else None
+        return {"plan": None, "files": files, "hair_tris": hair_tris, "hair_groups": groups,
+                "record": {"ran": False, "skipped": found.get("reason") or "error", "find": measures,
+                           "find_seconds": round(time.time() - t0, 1)}, "t0": t0}
     pts = out_dir / "hair_points.json"
 
     def on_mesh() -> tuple[Any, int, float, float, float, float]:
@@ -292,10 +294,14 @@ def material_plan(sc: Any, mesh: dict[str, np.ndarray], found: dict[str, Any], b
 MATTE_MIN_TEXELS = 50  # fewer hair texels than this and the matte is not worth a new map
 
 
-async def matte_skipped(sc: StageContext, glb: Path, maps: dict[str, Path], tris: np.ndarray) -> dict[str, Any]:
+async def matte_skipped(sc: StageContext, glb: Path, maps: dict[str, Path], tris: np.ndarray,
+                        groups: dict[str, Any] | None = None) -> dict[str, Any]:
     """The hair pass did not run, but the finder's outline found the hair (tris). Those texels get a
     matte roughness (hair.MATTE_ROUGHNESS), so the glossy sheen and the hairline band go whether or not the pass runs.
-    Only the roughness map changes, and only on those texels. Never raises: a failure leaves the maps as they are."""
+    With the finder's colour groups (groups: centres, hair_i, skin_i) the stray locks next to the found hair (on the
+    face's triangles, beside the eyes) lose the metal the 3D step marked on them (hair.clear_hair_metal with keep_hair),
+    so a skipped pass leaves no metal fleck by the face; the found hair keeps its own metal and its dark look.
+    Only those texels of the roughness and metallic maps change. Never raises: a failure leaves the maps as they are."""
     if maps.get("roughness") is None:
         return {"files": {}, "record": {"applied": False, "reason": "no_roughness_map"}}
     out_dir = sc.dir / "hair"
@@ -306,13 +312,22 @@ async def matte_skipped(sc: StageContext, glb: Path, maps: dict[str, Path], tris
         rough = _read_map(maps["roughness"], grey=True)
         if mesh is None or rough is None:
             return {"files": {}, "record": {"applied": False, "reason": "no_mesh_or_map"}}
-        new, n = hair.matte_hair(mesh, np.asarray(tris, dtype=bool), rough)
+        hair_tris = np.asarray(tris, dtype=bool)
+        new, n = hair.matte_hair(mesh, hair_tris, rough)
         T = rough.shape[0]
         if n < MATTE_MIN_TEXELS:
             return {"files": {}, "record": {"applied": False, "reason": "too_few_texels", "texels": n, "texture_size": T}}
-        p = _write(new, out_dir / "roughness_matte.png")
-        return {"files": {"roughness": p}, "record": {"applied": True, "texels": n, "share": round(n / float(T * T), 4),
-                                                      "value": hair.MATTE_ROUGHNESS, "texture_size": T}}
+        files = {"roughness": _write(new, out_dir / "roughness_matte.png")}
+        record = {"applied": True, "texels": n, "share": round(n / float(T * T), 4), "value": hair.MATTE_ROUGHNESS, "texture_size": T}
+        met = _read_map(maps.get("metallic"), grey=True)
+        base = _read_map(maps.get("base_color"))
+        if groups and met is not None and base is not None:
+            cleared, k = hair.clear_hair_metal(mesh, met, base, hair_tris, np.asarray(groups["centres"], dtype=np.float64),
+                                               int(groups["hair_i"]), int(groups["skin_i"]), keep_hair=True)
+            record["metal_cleared"] = k
+            if k:
+                files["metallic"] = _write(cleared, out_dir / "metallic_matte.png")
+        return {"files": files, "record": record}
 
     try:
         return await asyncio.to_thread(work)
@@ -467,11 +482,12 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
         record["seconds"] = round(float(record.get("find_seconds") or 0.0), 1)
         files = dict(found.get("files") or {})
         if found.get("hair_tris") is not None:
-            matte = await matte_skipped(sc, glb, maps, found["hair_tris"])
+            matte = await matte_skipped(sc, glb, maps, found["hair_tris"], found.get("hair_groups"))
             record["matte"] = matte["record"]
             if matte["files"]:
                 files.update(matte["files"])
-                await asyncio.to_thread(imaging.glb_replace_images, glb, roughness=matte["files"]["roughness"])
+                await asyncio.to_thread(imaging.glb_replace_images, glb, roughness=matte["files"]["roughness"],
+                                        metallic=matte["files"].get("metallic"))
         return {"files": files, "metrics": {"hair_detail": record}, "relayout": False}
     out_dir = sc.dir / "hair"
     strength = strength_of(params)

@@ -126,6 +126,7 @@ SAMPLES = {
     "flipped_shells": ((0.0, 0.05), (0.5, 0.05)),
     "unreached_texels": ((0.01, 0.02), (0.17, 0.02)),
     "eye_spikes": ((0.8, 2.0), (6.5, 2.0)),  # the tallest bump near the eyes in mm, passing then failing
+    "hair_grows_from_skin": ((0.0, 0.005), (0.061, 0.005)),  # step 4: a lock by an eye cut from the hair by skin colour
     "straight_on": ((1.1, 2.0), (3.5, 2.0)),
     "body_marks": ((0, 0), (3, 0)),  # marks on the body still to check (bodymarks.py)
     "moving_parts": ((2, 2), (1, 2)),  # WP-29: moving parts cut free against the parts declared (stages/rig.py)

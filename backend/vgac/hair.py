@@ -366,9 +366,10 @@ def find_hair(glb: Path, base_color: Path, metallic: Path | None = None, picture
     if outline_rec is not None:
         record["outline"] = outline_rec
     nb = triangle_neighbours(faces, verts)
+    groups = {"centres": centres, "hair_i": hair_i, "skin_i": skin_i}  # for a skipped pass's metal clearing too
     if verdict(record):
         # what would have been taken as hair (the colour group joined to the crown), for the picture
-        return {"found": False, "reason": verdict(record), "tris": grow_tris(crown & (label == hair_i), label == hair_i, nb), **record}
+        return {"found": False, "reason": verdict(record), "tris": grow_tris(crown & (label == hair_i), label == hair_i, nb), **groups, **record}
     # the vote: the model's own colour per triangle, and every lined-up picture's
     views = views or render_views(mesh, tex, head, size)
     pics = picture_votes(mesh, views, head, pictures or {}, centres, hair_i, skin_i, label, outlines if outline_rec and outline_rec["used"] else None)
@@ -382,7 +383,7 @@ def find_hair(glb: Path, base_color: Path, metallic: Path | None = None, picture
     # flakes and specks: small hair-coloured patches off the main hair are left alone (they are not joined)
     record["triangles"] = int(hair.sum())
     if verdict(record):
-        return {"found": False, "reason": verdict(record), "tris": hair, **record}
+        return {"found": False, "reason": verdict(record), "tris": hair, **groups, **record}
     # agreement between the model and the pictures, on the triangles the pictures saw well
     seen = pics["seen"] > 0.5
     cand_seen = seen & (hair | (model_hair > 0) | (pics["hair"] > 0.25 * pics["seen"]))
@@ -399,7 +400,7 @@ def find_hair(glb: Path, base_color: Path, metallic: Path | None = None, picture
     record.update(reach=round(reach, 3), body_share=round(body_share, 3), triangles=int(hair.sum()),
                   area_m2=round(float(area[hair].sum()), 5))
     if verdict(record):
-        return {"found": False, "reason": verdict(record), "tris": hair, **record}
+        return {"found": False, "reason": verdict(record), "tris": hair, **groups, **record}
     # the nearest other colour that the hair actually touches decides "too close to the clothes"
     touch = np.zeros(len(faces), dtype=bool)
     for t in np.nonzero(hair)[0]:
@@ -409,7 +410,7 @@ def find_hair(glb: Path, base_color: Path, metallic: Path | None = None, picture
     d_touch = min((float(lab_dist(centres[hair_i], centres[j])) for j in touched), default=99.0)
     record["separation_touching"] = round(d_touch, 1)
     if verdict(record):
-        return {"found": False, "reason": verdict(record), "tris": hair, **record}
+        return {"found": False, "reason": verdict(record), "tris": hair, **groups, **record}
     confidence = min(1.0, min(d_skin, d_touch) / (2 * SEPARATION_MIN)) * (1.0 if agree is None else min(1.0, agree / 0.85))
     return {"found": True, "reason": None, "tris": hair, "centres": centres, "hair_i": hair_i, "skin_i": skin_i,
             "tri_label": label, "confidence": round(confidence, 3), **record}
@@ -1183,23 +1184,38 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
 
 
 STRAY_METAL_RING = 8  # triangles this many steps from the hair are looked at for hair-coloured metal
+STRAY_METAL_RING_HIGH = 16  # the reach at or above the lowest hair triangle (side locks beside the eyes)
 STRAY_METAL_MIN = 0.5
 STRAY_METAL_LAB = 30.0
+FRONT_HAIR_COS = 0.7  # found hair facing forward at least this much (cosine to the front) lies in front of the face
+FRONT_HAIR_HALF_W = 0.35  # and within this share of the head's width of its middle
 
 
 def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np.ndarray, hair_tris: np.ndarray,
-                     centres: np.ndarray, hair_i: int, skin_i: int | None = None) -> tuple[np.ndarray, int]:
-    """The 3D step marks hair as metal (the knight's red hair was 0.83 to 0.97), and a lock of hair it modelled onto
-    the forehead lies outside the hair the pass finds (on the face's own triangles), so it kept that metal and
-    rendered as a dark blotch in Unity. Every texel on the head near the hair (STRAY_METAL_RING triangles) that is
-    hair-coloured (or skin-coloured, with skin_i) and metal loses the metal; armour and other colours keep theirs.
-    -> (the metallic map, texels changed)."""
+                     centres: np.ndarray, hair_i: int, skin_i: int | None = None,
+                     keep_hair: bool = False) -> tuple[np.ndarray, int]:
+    """The 3D step marks hair as metal, and a lock of hair it modelled onto the forehead or beside the eyes lies outside
+    the hair the pass finds (on the face's own triangles), so it kept that metal and rendered as a dark blotch or a
+    metal fleck. Every texel on the head near the hair that is hair-coloured (or skin-coloured, with skin_i) and metal
+    loses the metal; armour and other colours keep theirs. Near: within STRAY_METAL_RING triangles, or within
+    STRAY_METAL_RING_HIGH where the triangle is no lower than the lowest hair triangle (a collar below the hair is
+    never reached that way: a hair-coloured gorget kept its metal). With keep_hair the found hair's own triangles keep
+    their metal and only the stray pieces near them lose it (a skipped hair pass: clearing the whole hair's metal made it
+    render lighter and greyer than the model's dark look); then the hair lying in front of the face (front_hair: a fringe
+    over the forehead) fades its metal towards the face skin (fade_front_metal: metal ending in a hard edge across the
+    forehead rendered as a dark see-through band, and clearing the whole front of the hair cut a hard edge into the
+    hair mass above the hairline). -> (the metallic map, texels changed)."""
     nb = triangle_neighbours(mesh["faces"], mesh["verts"])
+    hair_tris = np.asarray(hair_tris, dtype=bool)
     near = ring(hair_tris, nb, STRAY_METAL_RING)
+    c = mesh["verts"][mesh["faces"]].mean(axis=1)[:, 1]
+    if hair_tris.any():
+        near |= ring(hair_tris, nb, STRAY_METAL_RING_HIGH) & (c >= float(c[hair_tris].min()))
     head = face.find_head(mesh["verts"])
     if head is not None:
-        c = mesh["verts"][mesh["faces"]].mean(axis=1)[:, 1]
         near &= c >= head.top - 0.18 * head.height
+    if keep_hair:
+        near &= ~hair_tris
     T = metallic.shape[0]
     reg = texel_region(mesh, T, near)
     m2 = metallic if metallic.ndim == 2 else metallic[..., 0]
@@ -1213,13 +1229,79 @@ def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np
         hairish |= lbl == skin_i
     hit = hairish & (m2[reg["ys"], reg["xs"]] > STRAY_METAL_MIN)
     if not hit.any():
+        if keep_hair and head is not None:
+            return fade_front_metal(mesh, m2, hair_tris, head)
         return metallic, 0
     out = m2.copy()
     out[reg["ys"][hit], reg["xs"][hit]] = 0.0
     written = np.zeros((T, T), dtype=bool)
     written[reg["ys"][hit], reg["xs"][hit]] = True
-    out = spill(out, written, reg["covered"] & ~written)
+    keep = reg["covered"] & ~written
+    if keep_hair:
+        keep |= tri_mask(mesh, hair_tris & ~near, T)  # the spill past the written texels never reaches the kept hair
+    out = spill(out, written, keep)
+    if keep_hair and head is not None:
+        out, faded = fade_front_metal(mesh, out, hair_tris, head)
+        return out, int(hit.sum()) + faded
     return out, int(hit.sum())
+
+
+FRONT_FADE = 0.15  # head widths: the front hair's metal rises from none at the face skin to its own over this distance
+FRONT_SKIN_SAMPLES = 4000  # face skin points the distance is measured to
+
+
+def fade_front_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, hair_tris: np.ndarray,
+                     head: Any) -> tuple[np.ndarray, int]:
+    """When hair lies in front of the face (front_hair), the found hair's metal scaled by its distance to the face skin
+    over FRONT_FADE head widths: none where the hair meets the forehead, its own further up and round the sides. The face
+    skin: the triangles that are not hair, face forward and lie in front of the head's middle within the face's width,
+    below the front hair's middle height. One ramp over all the hair by distance alone, so the metal has no hard edge
+    across the forehead nor inside the hair. -> (map, texels lowered)."""
+    front = front_hair(mesh, hair_tris, head)
+    if not front.any():
+        return metallic, 0
+    V, F = mesh["verts"], mesh["faces"]
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    c = V[F].mean(axis=1)
+    skin = (~np.asarray(hair_tris, dtype=bool) & (n[:, 2] >= 0.5) & (c[:, 2] > float(head.centre[2]))
+            & (np.abs(c[:, 0] - float(head.centre[0])) < FRONT_HAIR_HALF_W * float(head.width))
+            & (c[:, 1] < float(c[front, 1].mean())))
+    if not skin.any():
+        return metallic, 0
+    T = metallic.shape[0]
+    reg = texel_region(mesh, T, np.asarray(hair_tris, dtype=bool))
+    pts = texel_region(mesh, T, skin)["pos"]
+    if len(pts) == 0 or len(reg["ys"]) == 0:
+        return metallic, 0
+    pts = pts[:: max(1, len(pts) // FRONT_SKIN_SAMPLES)]
+    d = np.empty(len(reg["pos"]))
+    for i in range(0, len(d), 512):
+        q = reg["pos"][i:i + 512]
+        d[i:i + 512] = np.sqrt(((q[:, None, :] - pts[None, :, :]) ** 2).sum(-1).min(axis=1))
+    ramp = np.clip(d / (FRONT_FADE * float(head.width)), 0.0, 1.0)
+    was = metallic[reg["ys"], reg["xs"]]
+    low = was * ramp < was - 1e-3
+    if not low.any():
+        return metallic, 0
+    out = metallic.copy()
+    out[reg["ys"][low], reg["xs"][low]] = (was * ramp)[low]
+    written = np.zeros((T, T), dtype=bool)
+    written[reg["ys"][low], reg["xs"][low]] = True
+    out = spill(out, written, tri_mask(mesh, np.ones(len(F), dtype=bool), T) & ~written)
+    return out, int(low.sum())
+
+
+def front_hair(mesh: dict[str, np.ndarray], hair_tris: np.ndarray, head: Any) -> np.ndarray:
+    """The found hair lying in front of the face: its triangles that face forward (+z, the way the clean-up turns the
+    model; cosine FRONT_HAIR_COS or more), stand in front of the head's middle and lie within FRONT_HAIR_HALF_W of the
+    head's width of it. The crown, the sides and the back face elsewhere and are not taken."""
+    V, F = mesh["verts"], mesh["faces"]
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    c = V[F].mean(axis=1)
+    return (np.asarray(hair_tris, dtype=bool) & (n[:, 2] >= FRONT_HAIR_COS) & (c[:, 2] > float(head.centre[2]))
+            & (np.abs(c[:, 0] - float(head.centre[0])) < FRONT_HAIR_HALF_W * float(head.width)))
 
 
 def texel_size(mesh: dict[str, np.ndarray], reg: dict[str, Any], sel: np.ndarray, percentile: float | None = None) -> float:
