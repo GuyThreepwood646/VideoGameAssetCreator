@@ -1590,6 +1590,14 @@ CHECK_GUIDE.update({
         "fail": ("Thin flaps stand out of the face round the eyes, up to {value:m} mm on a 1.75 m person (it should be at most {limit:m} mm); "
                  "they show as spikes on the lids when the model is lit from the side."),
     },
+    # Step 4, characters (vgac/eyehair.py): a raised lock by an eye whose hair colour does not reach the scalp. Warn only.
+    "hair_grows_from_skin": {
+        "severity": "warn",
+        "ok": "The hair by the eyes joins the rest of the hair.",
+        "fail": ("Hair seems to grow out of the skin beside an eye: a lock stands out from the face there, but the colour round its root "
+                 "is skin, so it does not join the rest of the hair (its size is {value:pct} of the area round the eyes; it should be at most {limit:pct}). "
+                 "Look at the eyes from the front and from the side."),
+    },
     "unreached_texels": {
         "severity": "warn",
         "ok": "The texture was filled everywhere it is used ({value:pct} left empty).",

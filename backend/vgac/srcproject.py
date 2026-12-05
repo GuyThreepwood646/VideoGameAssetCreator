@@ -139,6 +139,8 @@ SKIN_TOL = 14.0           # Lab distance (lightness half) from the painted face'
 HOLD_EYE_R = 0.4          # eye gaps: round each of the model's own eyes the picture paint is never held back (hair_hold)
 HOLD_HALF_W = 0.75        # face widths either side of the nose within which the model's hair can hold the paint back
 HOLD_MIN_L = 30.0         # Lab lightness under which a painted colour is never taken for skin (hair_held)
+HOLD_PROUD_M = 0.005      # hair standing this far in front of the face is held even round the eyes (proud_of_face)
+HOLD_UNDER_M = 0.04       # the width over which the surface under a flap is found (proud_of_face)
 HEAD_VIEW = "head"        # the first picture fitted on the head alone, by its eyes and mouth (item 6)
 HEAD_NECK = (1.35, 0.85)  # the head view fades in up the neck between these shares of (nose tip to top of head) below the
                           # nose tip (the chin is at about 0.65): the hand-over to the body's own fit lies on the neck, over
@@ -1375,7 +1377,7 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
         alpha[need] = alpha[atlas.src[need]]
     kept = base.reshape(-1, 3)[atlas.idx]
     out = kept
-    held = hair_held(paint, zt)
+    held = hair_held(paint, zt, alpha)
     if held is not None:  # the model's own hair strands that the pictures paint as skin keep the model's colour
         alpha = np.where(held, 0.0, alpha)
     sel = alpha > 0.5
@@ -1462,7 +1464,7 @@ def face_zone(mesh: dict[str, np.ndarray], tex: np.ndarray, head_yaw: float = 0.
     out["weight"] = np.clip(face.blur(info["region"].astype(np.float64), r) * 2.0, 0.0, 1.0)
     seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
     out["keep"] = never_skin(view, info, cam, seg)
-    hold = hair_hold(view, info, seg)
+    hold = hair_hold(view, info, seg, cam)
     if hold is not None:
         out["hold"] = hold
         out["hold_lab"] = {"hair": [float(v) for v in seg["hair_lab"]], "skin": [float(v) for v in info["skin"]]}
@@ -1532,12 +1534,14 @@ def never_skin(view: dict[str, Any], info: dict[str, Any], cam: face.Camera,
     return face.dilate_mask(seg["old_hair"], 2) | glasses
 
 
-def hair_hold(view: dict[str, Any], info: dict[str, Any], seg: dict[str, Any]) -> np.ndarray | None:
+def hair_hold(view: dict[str, Any], info: dict[str, Any], seg: dict[str, Any],
+              cam: face.Camera | None = None) -> np.ndarray | None:
     """Where the model's own hair may hold the picture paint back (finish, hair_held): its hair (seg["old_hair"], not
     widened) above the nose tip and within HOLD_HALF_W face widths of it, the strands that lie across the forehead,
     brows and temples. Never within HOLD_EYE_R eye gaps of the model's own eyes (MediaPipe on the head picture): a
-    model's dark eyes can join its hair, and the pictures' eyes must land there. Below the nose (jaw, collar) nothing is
-    held. None when the hair or the eyes are not found."""
+    model's dark eyes can join its hair, and the pictures' eyes must land there; with cam, hair standing in front of the
+    face there (proud_of_face: a flap over an eye) is held all the same. Below the nose (jaw, collar) nothing is held.
+    None when the hair or the eyes are not found."""
     from . import facemarks
 
     hair = seg.get("old_hair")
@@ -1557,13 +1561,37 @@ def hair_hold(view: dict[str, Any], info: dict[str, Any], seg: dict[str, Any]) -
         near_eye |= np.hypot(X - ex, Y - ey) < HOLD_EYE_R * gap
     nx, ny = info["nose"]
     band = (Y < ny) & (np.abs(X - nx) < HOLD_HALF_W * float(info["width_px"]))
+    if cam is not None:
+        # a flap of the model's hair standing in front of an eye is hair even there: it is never the eye itself, and the
+        # pictures' lids and brow painted onto it showed as a skin-coloured flap hanging over the eye
+        near_eye &= ~proud_of_face(view, cam)
     return hair & band & ~near_eye
 
 
-def hair_held(paint: np.ndarray, zt: dict[str, Any] | None) -> np.ndarray | None:
+def proud_of_face(view: dict[str, Any], cam: face.Camera) -> np.ndarray:
+    """Where the model's surface stands at least HOLD_PROUD_M in front of the surface under it: the depth closed over
+    HOLD_UNDER_M (a grey closing fills in whatever stands out and is narrower than that), minus the depth. A flap or a
+    lock in front of the face stands out; the face's own shape (brows, the socket, eyes painted on it) does not."""
+    import cv2  # noqa: PLC0415
+
+    z = view["raster"]["z"]
+    mask = view["mask"] & np.isfinite(z)
+    if not mask.any():
+        return np.zeros(mask.shape, dtype=bool)
+    px_m = cam.scale / cam.size
+    far = float(np.max(z[mask]))
+    zf = np.where(mask, z, far).astype(np.float32)
+    n = max(3, int(round(HOLD_UNDER_M / px_m)))
+    under = cv2.morphologyEx(zf, cv2.MORPH_CLOSE, np.ones((n, n), np.uint8)).astype(np.float64)
+    return mask & (under - zf >= HOLD_PROUD_M)
+
+
+def hair_held(paint: np.ndarray, zt: dict[str, Any] | None, alpha: np.ndarray | None = None) -> np.ndarray | None:
     """The texels of zt["hold"] (hair_hold, carried by zone_texels) whose painted colour is skin: nearer the model's skin
     tone than its hair colour (Lab, lightness counted half, as face.hair_and_skin) and lighter than HOLD_MIN_L. A
-    picture's hair colour painted there is kept, so the strands still take the pictures' detail. None when nothing is
+    picture's hair colour painted there is kept, so the strands still take the pictures' detail. With alpha, also the
+    hold texels no picture paints (alpha at most 0.5, a strand's underside and edges): left to the shift toward the
+    painted colour beside them and to the hole fill, they took the skin painted round a lock. None when nothing is
     held."""
     hold = zt.get("hold") if zt is not None else None
     if hold is None or not hold.any() or zt.get("hold_lab") is None:
@@ -1575,6 +1603,8 @@ def hair_held(paint: np.ndarray, zt: dict[str, Any] | None) -> np.ndarray | None
     hair = np.linalg.norm((lab - np.asarray(zt["hold_lab"]["hair"])) * k, axis=1)
     held = np.zeros(hold.shape, dtype=bool)
     held[at[(skin < hair) & (lab[:, 0] > HOLD_MIN_L)]] = True
+    if alpha is not None:
+        held[at[alpha[at] <= 0.5]] = True
     return held if held.any() else None
 
 

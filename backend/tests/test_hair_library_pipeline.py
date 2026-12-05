@@ -454,7 +454,12 @@ for _stage, _part, _keys in (("turnaround", "files", ["quarter2", "quarter2_cuto
                              # People are evened by default (vgac/evenfinish.py): the pass is asked for on every clean-up and
                              # records its row; no card can make it here,
                              # so its note is among the checks. Not hair keys.
-                             ("prep", "metrics", ["even_finish"]), ("prep", "checks", ["paint_even"])):
+                             ("prep", "metrics", ["even_finish"]), ("prep", "checks", ["paint_even"]),
+                             # Hair growing from the skin by the eyes: its record is kept on every character clean-up (None
+                             # when no face is found, as here, and then no check is made). Not a hair key.
+                             ("prep", "metrics", ["eye_hair"]),
+                             # A skin tag by the eyes folded in (vgac/eyefold.py): its record on every character clean-up.
+                             ("prep", "metrics", ["eye_fold"])):
     GOLDEN_OFF[_stage][_part] = sorted(GOLDEN_OFF[_stage][_part] + _keys)
 # Today's checks that stand back when the model is bald on purpose.
 GONE_ON = {"prep": {"checks": {"hair_matches_picture"}}}

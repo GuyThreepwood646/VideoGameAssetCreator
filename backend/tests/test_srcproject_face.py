@@ -3,6 +3,8 @@ card): side and back views stay off the face, contradicting turns are refused, u
 tone, and the head is fitted on its own."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -459,8 +461,10 @@ def test_the_box_blur_is_the_same_as_with_index_arrays() -> None:
     assert np.array_equal(face.box_blur(np.ones((4, 4)), 0), np.ones((4, 4)))
 
 
-def test_without_a_face_finder_the_record_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_face_finder_the_record_says_so(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(lipmarks, "available", lambda: False)
+    # the model file is missing here whether or not this checkout has one in its runtime folder
+    monkeypatch.setattr(lipmarks, "model_path", lambda: tmp_path / "missing" / "face_landmarker.task")
     assert facemarks.finder() == {"finder": "none"}  # nothing asked for: no finder, nothing missing
     tok = facemarks.use_local()
     try:
@@ -817,6 +821,35 @@ def test_hair_hold_spares_the_eyes_and_everything_below_the_nose(monkeypatch: py
     assert srcproject.hair_hold(view, info, seg) is None  # no eyes found: nothing held
 
 
+def test_hair_hold_takes_a_flap_standing_in_front_of_an_eye(monkeypatch: pytest.MonkeyPatch) -> None:
+    view, info, cam, parts = fringe_head()
+    S = view["image"].shape[0]
+    Yi, Xi = np.mgrid[0:S, 0:S] + 0.5
+    # a flap of hair 1 cm in front of the face, hanging from the hair over the right-hand eye's upper half
+    flap = (np.abs(Xi - 161) < 14) & (Yi > 70) & (Yi < 116)
+    view["raster"]["z"] = np.where(flap, -0.01, view["raster"]["z"])
+    view["image"] = np.where(flap[..., None], HAIR, view["image"])
+    monkeypatch.setattr(facemarks, "points", lambda img: {"eyes": [(95.0, 120.0), (161.0, 120.0)], "mouth": (128.0, 180.0)})
+    seg = face.hair_and_skin(view["image"], view["image"], info, view["mask"])
+    gap = 66.0
+    r = 0.95 * srcproject.HOLD_EYE_R * gap  # inside the disc, clear of its rim's rounding
+    disc_l = np.hypot(Xi - 95, Yi - 120) < r
+    disc_r = np.hypot(Xi - 161, Yi - 120) < r
+    without = srcproject.hair_hold(view, info, seg)
+    assert without[disc_r].sum() == 0  # without the camera: today's rule, nothing round the eyes
+    hold = srcproject.hair_hold(view, info, seg, cam)
+    assert hold[flap & disc_r].mean() > 0.9  # the flap over the eye is held
+    assert hold[disc_l].sum() == 0  # the other eye, dark and joined to the hair but lying on the face, is not
+    assert hold[disc_r & ~flap].sum() == 0  # nor the rest of that eye
+    far = np.hypot(Xi - 161, Yi - 120) > 1.05 * srcproject.HOLD_EYE_R * gap
+    assert np.array_equal(hold & far, without & far)  # and nothing changes away from the flap's eye
+
+
+def test_a_face_with_no_flap_stands_out_nowhere() -> None:
+    view, info, cam, _ = fringe_head()
+    assert not srcproject.proud_of_face(view, cam).any()
+
+
 def test_paint_is_held_back_on_hair_strands_painted_as_skin_only() -> None:
     mesh = model()
     atlas = srcproject.Atlas(mesh, T)
@@ -842,3 +875,28 @@ def test_paint_is_held_back_on_hair_strands_painted_as_skin_only() -> None:
     assert np.abs(new[~strand & inner] - SKIN).max() < 0.02  # and the skin beside it is painted as before
     assert info["held"][skin_on_strand].all() and not info["held"][~strand].any()
     assert srcproject.hair_held(paint, {"face": zt["face"], "keep": hold}) is None  # no hold, nothing held
+
+
+def test_a_hair_strand_no_picture_paints_keeps_its_own_colour() -> None:
+    """The part of a strand the pictures do not reach (alpha 0) is not pulled toward the skin painted round it."""
+    mesh = model()
+    atlas = srcproject.Atlas(mesh, T)
+    x, y = atlas.pos[:, 0], atlas.pos[:, 1]
+    base = np.full((T, T, 3), 0.1)
+    flat = base.reshape(-1, 3)
+    flat[atlas.idx] = SKIN
+    strand = (np.abs(x) < 0.05) & (y > 0.1)
+    flat[atlas.idx[strand]] = HAIR
+    paint = np.tile(SKIN, (atlas.idx.size, 1))
+    alpha = np.ones(atlas.idx.size)
+    unreached = strand & (y < 0.2)  # the pictures do not reach the strand's lower end
+    alpha[unreached] = 0.0
+    labs = {"hair": list(face.to_lab(HAIR[None, None])[0, 0]), "skin": list(face.to_lab(SKIN[None, None])[0, 0])}
+    zt = {"face": (np.hypot(x, y) < 0.4).astype(np.float64), "keep": strand, "hold": strand, "hold_lab": labs}
+    new = srcproject.finish(atlas, base, paint, alpha, zt, {}).reshape(-1, 3)[atlas.idx]
+    inner = ~atlas.is_gut
+    assert np.abs(new[unreached & inner] - HAIR).max() < 0.02
+    assert np.abs(new[~strand & inner] - SKIN).max() < 0.02  # the skin beside it is painted as before
+    # without the hold, the unreached end is pulled toward the painted skin round it (what the hold prevents)
+    plain = srcproject.finish(atlas, base, paint, alpha, {**zt, "hold": np.zeros_like(strand)}, {}).reshape(-1, 3)[atlas.idx]
+    assert np.abs(plain[unreached & inner] - HAIR).max() > 0.1

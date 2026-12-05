@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -605,6 +605,9 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)
         if late_cap:
             final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)
+        if sc.asset.category == "humanoid" and final.get("base_color"):
+            # after the paint passes: a skin tag by an eye is folded into the face (vgac/eyefold.py); the check reads it again
+            final = await steptime.run(sc, "eye_fold", fold_eye_tags(sc, out, final, head_yaw))
         if sc.category.get("emission_map") and body_views.get("views") and final.get("base_color"):
             # last, so the glow map is made on the final layout at the final size (nothing after this changes either)
             await steptime.run(sc, "glow_map", make_glow(sc, out, final, body_views, early_glow, lit))
@@ -660,6 +663,16 @@ async def fill_cheeks(sc: StageContext, glb: Path, maps: dict[str, Path], cheek:
             maps = {**maps, "base_color": out_png}
     sc.set_metrics(cheek_fill=record)
     return maps
+
+
+async def fold_eye_tags(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw: float) -> dict[str, Path]:
+    """The pieces hair_grows_from_skin flags, folded into the face and painted skin (vgac/eyefold.py). The model changes in
+    place and the changed maps are registered; nothing is written on a model it does not flag. Records metrics.eye_fold."""
+    res = await asyncio.to_thread(eyefold.run, glb, maps, float(head_yaw or 0.0), sc.dir / "eyefold")
+    for key, p in res["files"].items():
+        sc.register(key, p)
+    sc.set_metrics(eye_fold=res["record"])
+    return {**maps, **res["files"]}
 
 
 def pose_search_seconds(sc: StageContext) -> float | None:
@@ -1856,6 +1869,14 @@ async def judge(sc: StageContext) -> None:
     checks += quality.mesh_measure_checks(m.get("mesh_measures"))
     checks += look_checks(rec, report, m, {k: sc.file(k) for k in TEXTURE_KEYS}, sc.asset.category)
     checks += face_detail.face_checks(m)
+    if sc.asset.category == "humanoid" and "eye_hair" not in m and sc.file("glb") is not None and sc.file("base_color") is not None:
+        # hair growing from the skin by the eyes (vgac/eyehair.py), read once on the finished model from the face pass's view
+        yaw = (m.get("srcproject_face_region") or {}).get("head_yaw_deg")
+        if yaw is None:
+            yaw = face_detail.head_yaw_from_remainder(m.get("face_remainder_deg"))
+        sc.set_metrics(eye_hair=await asyncio.to_thread(eyehair.measure, sc.file("glb"), sc.file("base_color"), float(yaw or 0.0)))
+        m = sc.version.metrics
+    checks += eyehair.check(m.get("eye_hair"))
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
     from .mesh import fidelity_checks
