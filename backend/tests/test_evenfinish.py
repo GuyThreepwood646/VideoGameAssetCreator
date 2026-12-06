@@ -334,9 +334,9 @@ def test_15_planted_fault_raw_value_compared(monkeypatch):
     assert not (.79996 >= E.MATCH_MIN)
 
 
-def test_16_only_people_are_evened_by_default():
+def test_16_only_people_and_buildings_are_evened_by_default():
     from vgac import reference
-    assert {c["id"] for c in reference.categories() if c.get("even_finish")} == {"humanoid"}
+    assert {c["id"] for c in reference.categories() if c.get("even_finish")} == {"humanoid", "environment"}
 
 
 # ---------------------------------------------------------------- a person's head takes the first pass alone

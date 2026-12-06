@@ -102,7 +102,7 @@ Without them, human characters are handed off without the shared walk, run and i
 
 ## Model files
 
-These are the main files the app looks for, by exact name; text encoders, image decoders and other companion files are listed in `setup/downloads.json`. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) and the files that even out the light in a person's colours (FLUX.2 Klein, its image decoder and the three Marigold files) are part of the Starter set; if you got the set before they were added, **Download this set** fetches only what is missing.
+These are the main files the app looks for, by exact name; text encoders, image decoders and other companion files are listed in `setup/downloads.json`. The model panel in the app fetches them. The three Pixal3D files (7.5 GB) and the files that even out the light in the colours of people and buildings (FLUX.2 Klein, its image decoder and the three Marigold files) are part of the Starter set; if you got the set before they were added, **Download this set** fetches only what is missing.
 
 | File | Used for | Engine | Licence | Required |
 |------|----------|--------|---------|----------|
@@ -114,7 +114,7 @@ These are the main files the app looks for, by exact name; text encoders, image 
 | `qwen_image_edit_2511_fp8mixed.safetensors` | Side views and picture edits | B | Apache-2.0 | Yes |
 | `qwen-image-edit-2511-multiple-angles-lora.safetensors` | Side views | B | Apache-2.0 | Yes |
 | `Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors` | Fast side views | B | Apache-2.0 | Yes |
-| `marigold_v2_albedo.safetensors` (in `loras\Qwen`) | Evens out the light in the model's colours (Even out the light, step 4); in the Starter set | B | Apache-2.0 | For even light, on for people |
+| `marigold_v2_albedo.safetensors` (in `loras\Qwen`) | Evens out the light in the model's colours (Even out the light, step 4); in the Starter set | B | Apache-2.0 | For even light, on for people and buildings |
 | `marigold_v2_albedo_vae.safetensors` (in `vae\Qwen`) | With the file above; not the Qwen image VAE | B | Apache-2.0 | With the file above |
 | `marigold_v2_albedo_conditioning.safetensors` (in `embeddings`) | With the file above | B | Apache-2.0 | With the file above |
 | `zit_ps1_redmond.safetensors` (in `loras\VGAC`) | The Retro 64 look's pictures (late-90s add-on); a warning when missing, since only that look needs it | B | Apache-2.0 | Yes, for Retro 64 |
