@@ -1598,6 +1598,19 @@ CHECK_GUIDE.update({
                  "is skin, so it does not join the rest of the hair (its size is {value:pct} of the area round the eyes; it should be at most {limit:pct}). "
                  "Look at the eyes from the front and from the side."),
     },
+    # Step 4, characters (vgac/facedrift.py): the face read again after the finished-model even-light pass. Warn only.
+    "face_after_light": {
+        "severity": "warn",
+        "ok": "Evening out the light left the face as it was.",
+        "fail": lambda c: ({
+            "softer": "Evening out the light made the face softer (its fine detail fell to {value:pct} of what it was; it should stay above {limit:pct}).",
+            "recoloured": "Evening out the light changed the face's colour (by {value:n}; it should stay under {limit:n}).",
+            "features": "Evening out the light changed the look of the face's features (they match what they were at {value:n} of 1; they should match at {limit:n} or more).",
+        }.get(_var(c, "reason") or "", "Evening out the light changed the face.")
+            + " Look at the face from the front."),
+        "fix": lambda c: {"stage": "prep", "params": {"even_finish": False}},
+        "fix_label": lambda c: "Clean up again without evening out the light",
+    },
     "unreached_texels": {
         "severity": "warn",
         "ok": "The texture was filled everywhere it is used ({value:pct} left empty).",

@@ -772,8 +772,8 @@ def test_12_the_pass_runs_after_the_cheeks_and_eyes_and_before_the_facets_and_th
 def test_12_light_removal_waits_for_the_pass_and_runs_only_when_it_failed():
     assert 'light_after = surface["delight"] == "remove" and (srcproject.on(params, sc.asset.category, look) or even)' in PREP
     assert 'if light_after and not even and final.get("base_color"):\n            final = await remove_light(sc, out, final, hf)' in PREP
-    assert ('            if used:\n                lit = sc.file("base_color_lit")\n            elif light_after:\n'
-            '                final = await remove_light(sc, out, final, hf)') in PREP
+    assert '            if used:\n                lit = sc.file("base_color_lit")\n' in PREP
+    assert '            elif light_after:\n                final = await remove_light(sc, out, final, hf)' in PREP
     assert 'checks += evenfinish.checks(m)' in PREP
 
 
