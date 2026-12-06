@@ -224,3 +224,59 @@ def test_picture_paint_runs_by_itself_for_characters_creatures_buildings_and_rig
     assert srcproject.on({srcproject.PARAM: True}, "prop_articulated")
     assert not srcproject.on({srcproject.PARAM: False}, "environment")
     assert not srcproject.on({srcproject.PARAM: False}, "prop_rigid")
+
+
+def notched(img: np.ndarray, percent: int) -> np.ndarray:
+    """The picture with its top-left corner cut away (percent of the width, half the height): a silhouette that no longer
+    matches the model's, with the turn still settled by the rest."""
+    ys, xs = np.nonzero(img[..., 3] > 0.5)
+    h, w = ys.max() - ys.min(), xs.max() - xs.min()
+    out = img.copy()
+    out[ys.min(): ys.min() + h // 2, xs.min(): xs.min() + int(w * percent / 100)] = 0
+    return out
+
+
+def test_a_rigid_props_picture_at_a_looser_match_paints_at_the_general_bar(scene, monkeypatch) -> None:  # noqa: ANN001
+    """RIGID_MIN_IOU is the general 0.85: a rigid prop's picture matching 0.859 paints; at the old 0.90 it is refused."""
+    mesh, tex, soft = scene
+    assert srcproject.RIGID_MIN_IOU == 0.85
+    pic = notched(drawn(mesh, tex, 10.0, 15.0), 23)
+    r = paint_as("prop_rigid", mesh, soft, pic, mode="off", size=SIZE, built_from="front")
+    assert r["applied"], r["reason"]
+    assert 0.85 < r["metrics"]["srcproject_views"]["picture"]["iou"] < 0.90
+    monkeypatch.setattr(srcproject, "RIGID_MIN_IOU", 0.90)
+    r = paint_as("prop_rigid", mesh, soft, pic, mode="off", size=SIZE, built_from="front")
+    assert not r["applied"], "the 0.90 bar must refuse this picture"
+
+
+@pytest.mark.parametrize("cat, paints", [("quadruped", True), ("winged", True), ("serpent", True), ("humanoid", False)])
+def test_a_drawn_view_at_a_loose_match_paints_for_creatures_only(scene, cat: str, paints: bool) -> None:  # noqa: ANN001
+    """A drawn side view matching 0.79 paints for the creature categories (bar 0.55) and is refused for a character
+    (bar 0.85)."""
+    mesh, tex, soft = scene
+    magenta = np.zeros_like(tex) + np.array([0.9, 0.1, 0.9])
+    left = notched(drawn(mesh, magenta, 90.0, 20.0), 40)
+    r = paint_as(cat, mesh, soft, drawn(mesh, tex, 0.0, 20.0), {"left": left}, mode="full", size=SIZE, built_from="front")
+    v = r["metrics"]["srcproject_views"]["left"]
+    assert 0.6 < v["iou"] < 0.85, v
+    if paints:
+        assert "refused" not in v and r["metrics"]["srcproject_share_by_view"].get("left", 0.0) > 0.0, v
+    else:
+        assert str(v.get("refused", "")).startswith("silhouette match"), v
+
+
+def test_the_creature_drawn_view_bar_is_the_bar_that_decides(scene, monkeypatch) -> None:  # noqa: ANN001
+    """Raising CREATURE_DRAWN_MIN_IOU to the view's match refuses it again; the built-from picture keeps 0.85 on a
+    creature."""
+    mesh, tex, soft = scene
+    left = notched(drawn(mesh, tex, 90.0, 20.0), 40)
+    monkeypatch.setattr(srcproject, "CREATURE_DRAWN_MIN_IOU", 0.83)
+    r = paint_as("quadruped", mesh, soft, drawn(mesh, tex, 0.0, 20.0), {"left": left}, mode="full", size=SIZE, built_from="front")
+    assert str(r["metrics"]["srcproject_views"]["left"].get("refused", "")).startswith("silhouette match")
+    assert srcproject.drawn_view_bar("quadruped", 0.85) == 0.83
+    monkeypatch.setattr(srcproject, "CREATURE_DRAWN_MIN_IOU", 0.55)
+    assert srcproject.drawn_view_bar("quadruped", 0.85) == 0.55 and srcproject.drawn_view_bar("humanoid", 0.85) == 0.85
+    assert srcproject.drawn_view_bar("prop_rigid", 0.85) == 0.85 and srcproject.drawn_view_bar(None, 0.85) == 0.85
+    # the built-from picture (not a drawn view) keeps 0.85 on a creature
+    r = paint_as("quadruped", mesh, soft, notched(drawn(mesh, tex, 0.0, 20.0), 40), mode="off", size=SIZE, built_from="front")
+    assert not r["applied"] and "refused" in r["metrics"]["srcproject_views"]["picture"]

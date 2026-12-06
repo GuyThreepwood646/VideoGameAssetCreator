@@ -71,7 +71,7 @@ CORNER_MAX_DEG = 35.0
 CORNER_CATEGORIES = ("prop_rigid",)
 # Rigid props (CORNER_CATEGORIES): a picture whose silhouette match is under this does not paint. A prop's fine parts
 # (slats, gaps, panels) are narrower than the outline error such a fit allows, so its parts land beside the model's.
-RIGID_MIN_IOU = 0.90
+RIGID_MIN_IOU = 0.85
 MAX_FLOW = 0.02          # of the frame
 FLOW_ALPHA = 2.0         # Horn-Schunck smoothness (higher: a stiffer field)
 FLOW_SMOOTH = 8.0        # Gaussian sigma of the field in flow pixels
@@ -2515,8 +2515,19 @@ def refuse_contradicting_turns(fitted: dict[str, View], front_yaw: float, pictur
     return out
 
 
-LABEL_GUARD_DEG = 45.0  # a creature's drawn view or built-from picture whose fitted turn is further than this from its label
+LABEL_GUARD_DEG = 90.0  # a creature's drawn view or built-from picture whose fitted turn is further than this from its label
 CREATURE_CATEGORIES = ("quadruped", "winged", "serpent")
+# A creature's drawn side and back views are built from a different drawing than the 3D model's, so their legs, wings and
+# pose differ from it and their outline matches looser than the picture it was built from; the colour still lands in the
+# right places. Their silhouette bar is this instead of MIN_IOU (the built-from picture and the original keep theirs);
+# the check at the end of paint (no closer to the picture than the model's own colour) still refuses a bad paint.
+CREATURE_DRAWN_MIN_IOU = 0.55
+
+
+def drawn_view_bar(category: str | None, bar: float) -> float:
+    """The silhouette bar for a drawn view (a name in INTENDED_TURN): CREATURE_DRAWN_MIN_IOU for a creature when that is
+    looser than `bar`, else `bar`."""
+    return min(bar, CREATURE_DRAWN_MIN_IOU) if category in CREATURE_CATEGORIES else bar
 
 
 def refuse_off_label_turns(fitted: dict[str, View], picture_view: View | None, built_from: str | None,
@@ -2948,6 +2959,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                 return pv
             return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines)
         if name in INTENDED_TURN:  # WP-61: a drawn view is searched near the turn it is seen from, at the picture's camera
+            bar = drawn_view_bar(category, bar)
             _, prec, _ = picture_pick_job.result()   # height and lens: the drawn views keep the step 1 picture's camera
             near = prec.get("tilt") is not None
             pv, _ = _pose_fit(mesh, tex, prepared, src, pic_n, name, centre, scale, size, bar, atlas_job, log, INTENDED_TURN[name],
