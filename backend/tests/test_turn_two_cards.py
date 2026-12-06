@@ -73,23 +73,39 @@ def engines(monkeypatch):
     """A fake _generate_view per card: sleeps, writes a picture, records (view, card, seed, prompt words, start,
     end). `fail` maps (view, card) to an exception raised once."""
     monkeypatch.setattr(turnaround.library, "version_file", lambda v, key, settings: v.image if key == "image" else None)
-    state = {"calls": [], "fail": {}}
+    state = {"calls": [], "fail": {}, "active": set(), "gate": None}
 
     async def fake_generate(sc, src_name, view, seed, lora_strength, extra, base, span, name=None, instance=None, loras=None, **kw):
         card = instance or "a"
         t0 = time.monotonic()
-        await asyncio.sleep(DRAW_SECONDS)
-        err = state["fail"].pop((view, card), None)
-        if err is not None:
-            raise err
-        state["calls"].append({"view": view, "card": card, "seed": seed, "extra": extra, "src": src_name,
-                               "lora": lora_strength, "start": t0, "end": time.monotonic()})
+        state["active"].add(view)
+        try:
+            # a test can hold a view open (state["gate"]) so it stays in progress until the test cancels the step
+            if state["gate"] is not None and view != "front":
+                await state["gate"].wait()
+            await asyncio.sleep(DRAW_SECONDS)
+            err = state["fail"].pop((view, card), None)
+            if err is not None:
+                raise err
+            state["calls"].append({"view": view, "card": card, "seed": seed, "extra": extra, "src": src_name,
+                                   "lora": lora_strength, "start": t0, "end": time.monotonic()})
+        finally:
+            state["active"].discard(view)
         raw = _rgba(sc.dir / f"{view}_raw.png")
         cut = _rgba(sc.dir / f"{view}.png")
         return {"raw": raw, "cutout": cut, "white": imaging.white_composite(cut), "stats": None}
 
     monkeypatch.setattr(turnaround, "_generate_view", fake_generate)
     return state
+
+
+async def wait_until(condition, what: str, limit: float = 10.0) -> None:
+    """Poll the condition until it holds; fail the test if it does not within the time limit."""
+    deadline = time.monotonic() + limit
+    while not condition():
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out after {limit} s waiting for {what}")
+        await asyncio.sleep(0.01)
 
 
 def run_views(tmp_path, answer, params=None):
@@ -248,8 +264,10 @@ def test_stopping_the_job_hands_the_lent_card_back(tmp_path, engines, job_prompt
     sc = TwoCardSC(tmp_path, new, FakeDB(concept, ta, new), (lease, ""))
 
     async def go():
+        engines["gate"] = asyncio.Event()              # the sides stay in progress until the stop
         task = asyncio.create_task(turnaround._run_views(sc, list(VIEWS), {"seed": 100}, concept))
-        await asyncio.sleep(DRAW_SECONDS * 1.5)        # the front is done, both sides are drawing
+        await wait_until(lambda: any(c["view"] == "front" for c in engines["calls"])
+                         and {"quarter", "quarter2"} <= engines["active"], "the front done and both sides drawing")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

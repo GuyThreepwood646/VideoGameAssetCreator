@@ -162,19 +162,38 @@ def read_lock(card):
         return {"pid": -1, "session": "?"}
 
 
+LOCK_REMOVE_TRIES = 5
+LOCK_REMOVE_BACKOFF_SECONDS = 2
+
+
+def remove_lock_file(card):
+    """Delete the card's lock file. On Windows another process can hold it open or be replacing it, which raises
+    PermissionError; retry with a short back-off. Returns False when it is still there after the last try."""
+    for attempt in range(LOCK_REMOVE_TRIES):
+        try:
+            lock_path(card).unlink()
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if attempt + 1 < LOCK_REMOVE_TRIES:
+                sleep(LOCK_REMOVE_BACKOFF_SECONDS)
+    return False
+
+
 def live_lock(card):
-    """Return the lock holder if its process is alive; reclaim a stale lock."""
+    """Return the lock holder if its process is alive; reclaim a stale lock. When the stale file cannot be removed
+    yet, return it as the holder so the card counts as busy and the poll loop tries again."""
     info = read_lock(card)
     if info is None:
         return None
     if info.get("pid", -1) > 0 and pid_alive(info["pid"]):
         return info
     log(f"reclaiming stale lock on card {card} (session {info.get('session')}, pid {info.get('pid')} gone)")
-    try:
-        lock_path(card).unlink()
-    except FileNotFoundError:
-        pass
-    return None
+    if remove_lock_file(card):
+        return None
+    log(f"lock file on card {card} is still held by another process; will look again")
+    return info
 
 
 def take_lock(card, session, command):
@@ -182,8 +201,8 @@ def take_lock(card, session, command):
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(str(p), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return False
+    except (FileExistsError, PermissionError):
+        return False  # a lock file exists or is being replaced: treat the card as taken for this poll
     with os.fdopen(fd, "w") as f:
         json.dump({"pid": os.getpid(), "session": session, "command": command,
                    "since": now().isoformat(timespec="seconds")}, f)
@@ -193,10 +212,8 @@ def take_lock(card, session, command):
 def release_lock(card):
     info = read_lock(card)
     if info and info.get("pid") == os.getpid():
-        try:
-            lock_path(card).unlink()
-        except FileNotFoundError:
-            pass
+        if not remove_lock_file(card):
+            log(f"could not remove lock file on card {card}; it will be reclaimed as stale")
 
 
 # ---- card state -----------------------------------------------------------
