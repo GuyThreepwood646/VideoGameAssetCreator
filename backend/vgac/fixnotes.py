@@ -137,6 +137,7 @@ NOTES.update({
     "flipped_shells": ("by_hand", "Build the 3D model again for another try, and look at hair, leaves and cloth in the viewer from both sides."),
     "eye_spikes": ("by_hand", "Smooth the area round the eyes by hand, or build the 3D model again for another try; it only shows close up."),
     "hair_grows_from_skin": ("by_hand", "Build the 3D model again for another try, or paint the lock and its root in the hair's colour by hand."),
+    "face_after_light": ("by_hand", "Run Clean up for the game again without evening out the light, or touch the face up by hand in the viewer's texture."),
     "unreached_texels": ("by_hand", "Run Clean up for the game again, or accept it if the empty patches are out of sight."),
 })
 

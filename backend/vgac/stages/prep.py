@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -599,6 +599,9 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final, used = await steptime.run(sc, "even_finish", evenfinish.run(sc, out, final))
             if used:
                 lit = sc.file("base_color_lit")
+                if sc.asset.category == "humanoid" and lit is not None and final.get("base_color"):
+                    # the face read again on the colour the pass made, against the colour it was given (vgac/facedrift.py)
+                    sc.set_metrics(face_after_light=await asyncio.to_thread(facedrift.measure, out, lit, final["base_color"], float(head_yaw or 0.0)))
             elif light_after:
                 final = await remove_light(sc, out, final, hf)
         if (rec.get("surface") or {}).get("colour_per_face") and final.get("base_color"):
@@ -1879,6 +1882,7 @@ async def judge(sc: StageContext) -> None:
     checks += eyehair.check(m.get("eye_hair"))
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
+    checks += facedrift.check(m.get("face_after_light"))
     from .mesh import fidelity_checks
 
     mv = sc.stage_version("mesh")  # the finished texture against the picture the 3D model was built from (report-only)

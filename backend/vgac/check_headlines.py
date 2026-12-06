@@ -142,6 +142,7 @@ HEADLINES.update({
     "flipped_shells": "Some pieces of the surface face inward",
     "eye_spikes": "Thin flaps stand out of the face round the eyes",
     "hair_grows_from_skin": "Hair seems to grow out of the skin beside an eye",
+    "face_after_light": "Evening out the light changed the face",
     "unreached_texels": "Patches of the texture were left empty when it was re-made",
 })
 

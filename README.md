@@ -221,7 +221,7 @@ Turns the pictures into a textured 3D model sized for your platform. People are 
 <td width="50%" valign="top">
 
 **4. Clean up for the game**<br>
-Sets the real-world size, puts the pivot at the feet, fixes holes, sharpens the face and fits the hair. On people and humanoid characters it also evens out the light painted into the colours (**Even out the light in the colours**, on by default for them only). **Lighter or darker colours** (-50 to +50) changes the finished colours in a few seconds, with no graphics card; both are under **Change something**.
+Sets the real-world size, puts the pivot at the feet, fixes holes, sharpens the face and fits the hair. On people, humanoid characters and buildings or scenery it also evens out the light painted into the colours (**Even out the light in the colours**, on by default for them only). **Lighter or darker colours** (-50 to +50) changes the finished colours in a few seconds, with no graphics card; both are under **Change something**.
 
 </td>
 </tr>
