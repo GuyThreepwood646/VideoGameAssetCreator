@@ -124,21 +124,24 @@ def test_three_quarter_views_take_their_sides_from_the_built_from_picture() -> N
 
 
 def test_a_creature_view_fitted_far_from_its_label_is_refused_and_a_correct_one_kept() -> None:
-    # a labelled 45-degree quarter fitted at -37.5 is refused for a quadruped (PL-175) and kept for a humanoid
-    f = turned(quarter=-37.5)
+    # a labelled 45-degree quarter fitted at -50 (95 degrees off) is refused for a quadruped and kept for a humanoid
+    f = turned(quarter=-50.0)
     out = srcproject.refuse_off_label_turns(f, None, None, "quadruped")
     assert set(out) == {"quarter"} and not f["quarter"].ok
     assert "contradicts its label" in f["quarter"].info["refused"]
-    assert f["quarter"].info["turn_from_label_deg"] == -82.5
-    f = turned(quarter=-37.5)
+    assert f["quarter"].info["turn_from_label_deg"] == -95.0
+    f = turned(quarter=-50.0)
     assert srcproject.refuse_off_label_turns(f, None, None, "humanoid") == {} and f["quarter"].ok
+    # a view 82.5 degrees off its label is inside the 90 degree guard and kept; a planted 45 degree guard would refuse it
+    f = turned(quarter=-37.5)
+    assert srcproject.refuse_off_label_turns(f, None, None, "quadruped") == {} and f["quarter"].ok
     # a correct view at 45 searched at 40 is kept for a quadruped
     f = turned(quarter=40.0)
     assert srcproject.refuse_off_label_turns(f, None, None, "quadruped") == {} and f["quarter"].ok
     # the built-from picture takes its label from the drawn view it was made as; a picture with no label is never refused
-    pic = turned(picture=-37.5)["picture"]
+    pic = turned(picture=-50.0)["picture"]
     assert set(srcproject.refuse_off_label_turns({}, pic, "quarter", "winged")) == {"picture"} and not pic.ok
-    pic = turned(picture=-37.5)["picture"]
+    pic = turned(picture=-50.0)["picture"]
     assert srcproject.refuse_off_label_turns({}, pic, None, "winged") == {} and pic.ok
 
 
