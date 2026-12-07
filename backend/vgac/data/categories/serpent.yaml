@@ -5,6 +5,7 @@ silhouette_min: 0.45
 symmetric: true
 # Even out the light in the finished colours (vgac/evenfinish.py) when the setting is left on Automatic; its trial decides.
 even_finish: false
+unshaded_paint: false
 size_m: 2.0
 # Size along this axis (G12): height is the up extent, horizontal the larger ground-plane extent, longest the
 # largest of all three. size_word is the axis word in sentences; size_label and size_hint label the prep knob.

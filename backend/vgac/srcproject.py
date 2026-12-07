@@ -1716,7 +1716,8 @@ def make_head_view(mesh: dict[str, np.ndarray], name: str, cam: face.Camera, ren
     pos = face.interpolate(mesh["verts"], mesh["faces"], render["raster"])
     y0, y1 = zone["neck"]
     v.zone_img = face.smoothstep(y0, y1, pos[..., 1]) * render["mask"] * frame_weight(a, S)
-    v.align = dict(a)  # the fit that placed the picture (checks read it)
+    v.align = dict(a)  # the fit that placed the picture (checks and recolour read it)
+    v.head, v.ear_maps = zone.get("head"), None
     v.size = S
     k = 0.5 * (float(a["sx"]) + float(a["sy"]))
     v.pic_px_m = 1.0 / float(crop["px_per_m"]) / max(k, 1e-6) * pic_n0 / float(PIC_N)
@@ -1792,6 +1793,7 @@ def fit_head(mesh: dict[str, np.ndarray], zone: dict[str, Any], pictures: list[t
         if tried:
             rec["passed_over"] = tried
         v.info = rec
+        v.drawn = name
         if log:
             log(f"view head: from {name}, {a.get('how')}, score {a.get('score', 0):.2f}, eye error {err:.3f} of the face's width")
         return v, rec
@@ -1968,6 +1970,7 @@ def ear_onto_model(v: View) -> dict[str, Any]:
          for c in range(3)], -1), 0.0, 1.0).astype(np.float64)
     v.alpha_img = cv2.remap(v.alpha_img.astype(np.float32), mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
                             borderValue=0).astype(np.float64)
+    v.ear_maps = (mx, my)
     v.valid = head_valid(v)
     r = max(2, S // 340)
     v.feather = v.feather0 = np.clip(face.blur(face.erode(v.valid, r).astype(np.float64), r * 0.8) / 0.9, 0.0, 1.0)
@@ -2337,6 +2340,31 @@ def neck_checks(m: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     return [quality.check("neck_join", bool(nh.get("ok")), round(float(nh["span_m"]) * 100, 1),
                           round(NECK_HANDOVER_MIN * 100, 1), vars={"step": nh.get("step")})]
+
+
+def picture_name(v: View) -> str:
+    """The paint's name of the picture a view was fitted on: a side head view is named for its turnaround view
+    ("head_quarter" shows "quarter"), the front head view records the picture it took, any other view shows its own."""
+    return getattr(v, "drawn", None) or v.name.removeprefix(f"{HEAD_VIEW}_")
+
+
+def recolour(v: View, picture: np.ndarray, alpha: np.ndarray) -> None:
+    """The view keeps its fit and takes its colour from `picture`, a copy of the picture it was fitted on with the same
+    size and cut-out `alpha`: a whole-body view reads it where it read the drawn picture, a head view gets the same crop,
+    fit and ear move."""
+    if getattr(v, "pic_uv", None) is not None:
+        u, w = v.pic_uv
+        v.pic_aligned = catmull(picture, u.astype(np.float64) * picture.shape[1], w.astype(np.float64) * picture.shape[0])
+        return
+    crop = face.painted_head(np.concatenate([picture, alpha[..., None]], axis=-1), v.head, v.cam, size=v.cam.size)
+    img = np.clip(face.apply_alignment(crop["image"], v.align), 0.0, 1.0)
+    if v.ear_maps is not None:
+        import cv2
+
+        mx, my = v.ear_maps
+        img = np.clip(np.stack([cv2.remap(img[..., c].astype(np.float32), mx, my, cv2.INTER_CUBIC,
+                                          borderMode=cv2.BORDER_REPLICATE) for c in range(3)], -1), 0.0, 1.0).astype(np.float64)
+    v.pic_aligned = img
 
 
 def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary: int, tex: np.ndarray,
@@ -2909,7 +2937,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
           pic_n: int | None = None, log: Callable[[str], None] | None = None,
           keep: dict[str, Any] | None = None, head_yaw: float = 0.0, built_from: str | None = None,
           front_known: bool = False, category: str | None = None, picture_known: bool = True,
-          glow_only: bool = False) -> dict[str, Any]:
+          glow_only: bool = False, colours: dict[str, Any] | None = None) -> dict[str, Any]:
     """Paint the picture (and the turnaround views, mode "full" or "detail"; "off" leaves them out) into tex (T,T,3) through
     the mesh's UVs. Returns {applied, base_color (T,T,3), reason, metrics}. Nothing is applied when the picture does not
     fit the model, or when the result is no closer to the picture than what the model had. `picture` is the one the 3D
@@ -2920,6 +2948,9 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
     front_known: the clean-up decided which way the model faces (facing.decide, or a turn chosen by hand), so its front is
     at head_yaw and the original picture and the built-from picture are fitted only within FRONT_HALF of it.
     category: the asset's category; for OBJECT_CATEGORIES neither picture has an expected turn (see OBJECT_CATEGORIES).
+    colours: copies of the pictures, by the paint's names ("picture", "source", "front", the turnaround views), each the
+    size and cut-out of its picture. Every view is still fitted and gated on the picture as drawn; only the colour laid on
+    the model comes from the copy (recolour).
     glow_only: fit the views and fill `keep` for the glow map (vgac/glow.py) only; nothing is composed and the base colour
     is never changed (applied stays False). For the categories whose picture paint is off."""
     from . import facemarks
@@ -3183,13 +3214,23 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             for v in views:
                 v.cos_cut = OBJECT_COS_CUT
 
+        pictures_of = {"picture": picture, "source": source, "front": front_view, **(turnaround or {})}
+
+        def take_colour(v: View) -> None:
+            name = picture_name(v)
+            if (colours or {}).get(name) is not None and pictures_of.get(name) is not None:
+                recolour(v, prepared(colours[name], pic_n)[0], prepared(pictures_of[name], pic_n)[1])
+                v.info["colour"] = "unshaded copy"
+
         def ready(i: int) -> np.ndarray:
             v = views[i]
             if v.name.startswith(HEAD_VIEW):  # its gates were set when it was fitted
+                take_colour(v)
                 return v.pic_aligned
             full = i < n_primary or mode == "full"
             drawn = i >= n_primary or v.name == other_name  # a view drawn from the picture, not the picture itself
             prepare_gates(v, {**GATES, "agree": False} if (drawn and full and not TURN_AGREE) else None)
+            take_colour(v)  # after the gates, which compare the drawn picture with the model
             return v.pic_aligned if full else detail_only(v, DETAIL_TEXELS * pitch_px)
 
         images = list(pool.map(ready, range(len(views))))
@@ -3250,7 +3291,8 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
                 front_view: Path | str | None = None, pic_n: int | None = None,
                 log: Callable[[str], None] | None = None, keep: dict[str, Any] | None = None,
                 head_yaw: float = 0.0, built_from: str | None = None, front_known: bool = False,
-                category: str | None = None, picture_known: bool = True, glow_only: bool = False) -> dict[str, Any]:
+                category: str | None = None, picture_known: bool = True, glow_only: bool = False,
+                colours: dict[str, Any] | None = None) -> dict[str, Any]:
     """paint() on files: reads the model and its base colour, writes the new base colour to out_png when it applies.
     Returns {applied, reason, base_color (the path to use), metrics}."""
     mesh = face.load_mesh(glb)
@@ -3268,7 +3310,7 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
     r = paint(mesh, tex, picture, {k: p for k, p in (turnaround or {}).items() if p is not None and Path(p).is_file()},
               mode=mode, size=size, yaw_hint=hint, source=source, front_view=front_view, pic_n=pic_n, log=log, keep=keep,
               head_yaw=head_yaw, built_from=built_from, front_known=front_known, category=category,
-              picture_known=picture_known, glow_only=glow_only)
+              picture_known=picture_known, glow_only=glow_only, colours=colours)
     path = Path(base_color)
     if r["applied"]:
         path = face.save_rgb(r["base_color"], out_png)
@@ -3493,6 +3535,30 @@ def _turn_pictures(sc: Any, params: dict[str, Any]) -> dict[str, Path | None]:
     return {v: sc.lineage_file(f"{v}_cutout", ("turnaround",)) for v in painted_views(params)}
 
 
+async def colour_copies(sc: Any, drawn: dict[str, Path | None], up: dict[str, Any], work: Path) -> dict[str, Path] | None:
+    """For a category with `unshaded_paint`: the pictures' unshaded copies (vgac/unshaded.py), made from the drawn pictures
+    and sharpened as those were, by the paint's names. None when the category does not ask for them, or when the set cannot
+    be made or sharpened (the pictures are then painted as drawn, and the record says why)."""
+    from . import unshaded
+
+    if not (getattr(sc, "category", None) or {}).get(unshaded.KEY):
+        return None
+    reference = sc.lineage_file("cutout", ("concept",))
+    if reference is None:
+        sc.set_metrics(**{unshaded.KEY: {"used": False, "why": "error", "note": unshaded.note("error")}})
+        return None
+    made, record = await unshaded.copies(sc, drawn, Path(reference), work)
+    if made is not None and up.get("upscaled"):
+        sharp, again = await upscale_sources(sc, {k: made.get(k) for k in drawn}, work)
+        if set(again.get("upscaled") or []) != set(up["upscaled"]):
+            made = None
+            record.update(used=False, why="card", note=unshaded.note("card"))
+        else:
+            made = sharp
+    sc.set_metrics(**{unshaded.KEY: record})
+    return made
+
+
 async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[str, Any],
                     keep: dict[str, Any] | None = None, head_yaw: float = 0.0,
                     front_known: bool = False) -> dict[str, Path]:
@@ -3528,6 +3594,7 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
     from .jobs import JobCancelled
 
     srcs: dict[str, Path | None] = {"picture": Path(picture), "source": source, "front": front_view, **turn}
+    drawn = dict(srcs)
     try:
         srcs, up = await upscale_sources(sc, srcs, work)
     except (JobCancelled, asyncio.CancelledError):
@@ -3536,6 +3603,7 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
         up = {"upscaled": [], "skipped": f"failed: {str(e)[:160]}"}
         up["note"] = upscale_note(up)
     sc.set_metrics(srcproject_upscale=up)
+    colours = await colour_copies(sc, drawn, up, work / "unshaded")
     if hasattr(sc, "progress"):  # the sharpening label must not stay up while the pictures are painted
         sc.progress(None, "Painting the pictures onto the model")
     big = any(p is not None and Path(p).is_file() and _longer_side(Path(p)) >= UPSCALE_BELOW for p in srcs.values())
@@ -3560,7 +3628,7 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
         r = await asyncio.to_thread(apply_files, glb, base, picture, turn, work / "base_color.png", mode=mode, source=source,
                                     front_view=front_view, pic_n=PIC_N_BIG if big else None, keep=keep, head_yaw=head_yaw,
                                     built_from=built_from, front_known=front_known, picture_known=picture_known,
-                                    category=getattr(getattr(sc, "asset", None), "category", None))
+                                    category=getattr(getattr(sc, "asset", None), "category", None), colours=colours)
     except Exception as e:  # noqa: BLE001  (the pass never fails a run: the colour stays as it was)
         sc.set_metrics(srcproject_applied=False, srcproject_reason=f"failed: {str(e)[:200]}")
         return current
