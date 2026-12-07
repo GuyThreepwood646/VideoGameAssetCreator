@@ -760,7 +760,7 @@ def _at(text):
 
 
 def test_12_the_pass_runs_after_the_cheeks_and_eyes_and_before_the_facets_and_the_shrink():
-    call = _at('evenfinish.run(sc, out, final)')
+    call = _at('evenfinish.run(sc, out, final, ')
     assert _at('final = await fill_cheeks(sc, out, final, cheek)') < call
     assert _at('add_eyes(sc, out, final, head_yaw, tex, fdm)') < call
     assert _at('final, signs = await find_signs(sc, out, final)') < call
@@ -830,3 +830,41 @@ def test_18_picture_checks_read_the_lit_colour_and_the_speckle_the_shipped_one(m
     assert run({"even_finish": {"used": True}}) == (files["base_color_lit"], files["base_color"])
     assert run({"even_finish": {"used": False, "why": "card"}}) == (files["base_color"], files["base_color"])
     assert run({}) == (files["base_color"], files["base_color"])
+
+
+def test_hold_face_makes_the_gain_neutral_and_caps_it_inside_the_face_only():
+    g = np.array([[1.8, 2.0, 2.2], [0.1, 0.2, 0.3], [-2.0, -1.0, -3.0], [1.8, 2.0, 2.2]], np.float32)
+    w = np.array([1.0, 1.0, 1.0, 0.0])
+    h = F.hold_face(g, w)
+    assert np.array_equal(h[3], g[3]), "outside the face the gain is untouched"
+    assert np.allclose(h[:3], h[:3, :1]), "inside, all three channels take the same gain (no hue change)"
+    assert (np.abs(h[:3, 0]) < F.FACE_CAP).all() and h[0, 0] > .45 and h[2, 0] < -.45
+    assert abs(float(h[1, 0]) - 0.2) < .03, "a small gain passes nearly as it was"
+    half = F.hold_face(g[:1], np.array([.5]))
+    assert np.allclose(half[0], .5 * g[0] + .5 * h[0], atol=1e-6)
+    assert F.hold_face(g, None) is g
+
+
+def test_the_face_keeps_its_tone_through_the_pass_and_the_rest_is_evened(monkeypatch):
+    """The whole left half is 1.15 stops dark; texels weighted as face are lifted by at most FACE_CAP, the others fully."""
+    S = setup()
+    monkeypatch.setattr(F, "VIEWS", VIEWS4)
+    monkeypatch.setattr(F, "TEXELS", TEX)
+    w = (S.X[:, 1] > np.median(S.X[:, 1])).astype(np.float64)
+    monkeypatch.setattr(F, "face_weight", lambda mesh, tex, yaw, pos, nrm: w)
+    plain = F._even_maps(S.mesh, S.lit, None, S.cut, S.good)["base"]
+    held = F._even_maps(S.mesh, S.lit, None, S.cut, S.good, None, 0.0)["base"]
+    face_m, rest = np.zeros(S.cov.shape, bool), np.zeros(S.cov.shape, bool)
+    face_m[S.cov], rest[S.cov] = (w == 1) & S.left[S.cov], (w == 0) & S.left[S.cov]
+    inner = lambda m: cv2.erode(m.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    assert inner(face_m).sum() > 200 and inner(rest).sum() > 200
+    assert stops(plain, S.lit, inner(face_m)).mean() > 1.0
+    assert 0.2 < stops(held, S.lit, inner(face_m)).mean() < F.FACE_CAP
+    assert np.array_equal(held[inner(rest)], plain[inner(rest)])
+
+
+def test_the_clean_up_gives_the_pass_a_person_s_head_yaw_and_nobody_else():
+    from pathlib import Path
+
+    src = (Path(F.__file__).parent / "stages" / "prep.py").read_text(encoding="utf8")
+    assert 'evenfinish.run(sc, out, final, float(head_yaw or 0.0) if sc.asset.category == "humanoid" else None)' in src

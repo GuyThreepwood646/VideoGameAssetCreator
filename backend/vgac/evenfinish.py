@@ -26,6 +26,10 @@ the jaw and on the neck. The body keeps both passes, and with them the flatter s
 
 bake() is cut in gains, fill and put so that a second texture on the same mesh (a separate hair map) can reuse the same
 pictures: gains reads the views, fill spreads the gain to texels no view sees from a chosen source, put writes it on a texture.
+
+On a person's face the gain is held: its average over the three channels (so the pass cannot tint the skin), softly capped at
+FACE_CAP stops either way, by the face region's own weight (srcproject.face_zone, the face pass's finding). The pass takes the
+shade a picture was lit with out of the body; the face keeps the tone it was painted in.
 """
 from __future__ import annotations
 
@@ -63,6 +67,8 @@ PROGRESS = "Evening out the light in the colours"
 LEASE_STEP = "even out the light"   # the card lease's step name, shown in the card's queue
 CHECK = "paint_even"
 NECK_FADE = 0.05                    # share of a person's height, under the head, over which the redraw's part comes in
+FACE_REACH = 0.4                    # head widths past the face region over which the held gain gives way to the full gain
+FACE_CAP = 0.5                      # stops: the most the pass may lighten or darken the face (soft cap on the channels' mean gain)
 HEAD_MARGIN = 0.02                  # share of the height under the top HEAD_SHARE that still counts as head (chin, neck)
 # Why a pass that was asked for could not be made, by code: the sentence goes after "The light was not evened out, because ".
 # It promises nothing about the colours then: in a look that removes light, today's light removal runs after a failed pass.
@@ -287,9 +293,51 @@ def head_share(mesh, X) -> np.ndarray:
     return a * a * (3 - 2 * a)
 
 
-def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cutouts, evened, on_head=None) -> dict[str, Any]:
+def face_weight(mesh, tex: np.ndarray, head_yaw: float, pos: np.ndarray, nrm: np.ndarray) -> np.ndarray | None:
+    """The face region's weight (0 to 1) at texels with surface positions pos and normals nrm: the face pass's own finding on
+    the colour the pass is given (tex), looked at from where the face looks. None when no face is found."""
+    from types import SimpleNamespace
+
+    from . import facemarks, srcproject
+
+    tok = facemarks.use_local()
+    try:
+        zone = srcproject.face_zone(mesh, tex.astype(np.float64) / 255, float(head_yaw))
+        got = srcproject.zone_texels(SimpleNamespace(pos=pos, nrm=nrm), zone)
+    finally:
+        facemarks.done_local(tok)
+    if got is None:
+        return None
+    w = got["face"]
+    src = np.flatnonzero(w > 0.5)
+    if len(src) < SEEN_MIN:
+        return None
+    # texels the head picture does not see (the jaw and cheeks turned away) take the weight of the nearest face texels, falling
+    # to 0 over FACE_REACH head widths: a ramp in 3D, so the held gain meets the full gain without a step
+    pick = src[np.random.default_rng(0).choice(len(src), min(40000, len(src)), replace=False)]
+    cv2.setRNGSeed(FILL_SEED)
+    tree = cv2.flann.Index(np.ascontiguousarray(pos[pick], np.float32), dict(algorithm=1, trees=4))
+    _, dd = tree.knnSearch(np.ascontiguousarray(pos, np.float32), 1, params=dict(checks=64))
+    reach = FACE_REACH * float(zone["head"].width)
+    d = np.sqrt(np.maximum(dd[:, 0], 0))
+    ramp = np.clip(1 - d / reach, 0, 1)
+    return np.maximum(w, ramp * ramp * (3 - 2 * ramp))
+
+
+def hold_face(g: np.ndarray, w: np.ndarray | None) -> np.ndarray:
+    """The gain g (log2 stops, per channel) with the face's share w of it replaced by the channels' mean, softly capped at
+    FACE_CAP either way: a smooth lift or fall of the tone, never a hue change. Returns a new array; g itself without a w."""
+    if w is None:
+        return g
+    mean = g.mean(-1, keepdims=True)
+    return g * (1 - w[:, None]) + FACE_CAP * np.tanh(mean / FACE_CAP) * w[:, None]
+
+
+def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cutouts, evened, on_head=None,
+               head_yaw: float | None = None) -> dict[str, Any]:
     """The gain at every texel of the body (and of the hair's own texture), filled where no view sees, laid on the textures.
-    With on_head (a person's cut-outs evened for the head) the texels of the head take the gain of those instead.
+    With on_head (a person's cut-outs evened for the head) the texels of the head take the gain of those instead. With head_yaw
+    (a person) the face's gain is held (hold_face).
     -> {base, hair, seen, gain}; base None when too few texels are seen."""
     cov, X, N = texels(mesh, TEXELS)
     g, W = gains(mesh, X, N, cutouts, evened, VIEWS)
@@ -305,6 +353,8 @@ def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cuto
         mixed = g * (1 - a) + gh * a
     else:
         mixed = g
+    if head_yaw is not None:
+        mixed = hold_face(mixed, face_weight(mesh, tex, head_yaw, X, N))
     out = dict(base=put(tex, cov, mixed), hair=None, seen=round(float(len(ok)) / len(W), 4), gain=_gain_record(mixed))
     if hair is not None:
         # the hair's own texture: its texels read the same views (the body mesh, which holds the hair triangles, decides what
@@ -320,13 +370,15 @@ def _even_maps(mesh, tex: np.ndarray, hair: tuple[dict, np.ndarray] | None, cuto
         if on_head is not None:
             a = head_share(mesh, hX)[:, None]
             h = h * (1 - a) + of_hair(gh, on_head) * a
+        if head_yaw is not None:
+            h = hold_face(h, face_weight(mesh, tex, head_yaw, hX, hN))
         out["hair"] = put(htex, hcov, h)
     return out
 
 
-async def run(sc, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], bool]:
+async def run(sc, glb: Path, maps: dict[str, Path], head_yaw: float | None = None) -> tuple[dict[str, Path], bool]:
     """The pass on the finished clean-up: renders, the card's two copies, solve, the gain baked into the base colour (and into
-    hair_base_color when the hair has its own material), the GLB's base colour replaced, and base_color, base_color_lit and
+    hair_base_color when the hair has its own material; head_yaw, a person's, holds the face's gain), the GLB's base colour replaced, and base_color, base_color_lit and
     hair_base_color registered. Writes metrics.even_finish. -> (maps, used). Never raises: a pass that cannot be made leaves
     every file and the GLB byte for byte and records why; a stop (JobCancelled) passes through."""
     from . import hairmat, imaging, prefs
@@ -416,7 +468,7 @@ async def run(sc, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], bo
                 with Image.open(hair_base) as im:
                     return hairmat.submesh(hairmat.read_layout(hair_layout)), np.asarray(im.convert("RGB")).copy()
             hair = await asyncio.to_thread(read_hair)
-        made = await asyncio.to_thread(_even_maps, mesh, tex, hair, cutouts, evened, info.get("on_head"))
+        made = await asyncio.to_thread(_even_maps, mesh, tex, hair, cutouts, evened, info.get("on_head"), head_yaw)
         row.update(seen=made["seen"], gain=made["gain"])
         if made["base"] is None:
             raise _Failed("error")
