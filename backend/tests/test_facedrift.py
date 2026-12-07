@@ -72,6 +72,6 @@ def test_the_clean_up_reads_the_face_after_the_pass_and_judge_reports_it() -> No
     from pathlib import Path
 
     src = (Path(facedrift.__file__).parent / "stages" / "prep.py").read_text(encoding="utf8")
-    run, read = src.index("evenfinish.run(sc, out, final)"), src.index("facedrift.measure")
+    run, read = src.index("evenfinish.run(sc, out, final, "), src.index("facedrift.measure")
     assert run < read < src.index("colour_faces(sc, out, final, rec"), "the face is read right after the pass, before later colour work"
     assert 'facedrift.check(m.get("face_after_light"))' in src

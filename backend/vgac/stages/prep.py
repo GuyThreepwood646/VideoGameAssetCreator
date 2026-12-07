@@ -596,7 +596,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if even and final.get("base_color"):
             if (rec.get("surface") or {}).get("colour_per_face") and sc.category.get("keep_signs"):
                 final, signs = await find_signs(sc, out, final)
-            final, used = await steptime.run(sc, "even_finish", evenfinish.run(sc, out, final))
+            final, used = await steptime.run(sc, "even_finish", evenfinish.run(sc, out, final, float(head_yaw or 0.0) if sc.asset.category == "humanoid" else None))
             if used:
                 lit = sc.file("base_color_lit")
                 if sc.asset.category == "humanoid" and lit is not None and final.get("base_color"):
