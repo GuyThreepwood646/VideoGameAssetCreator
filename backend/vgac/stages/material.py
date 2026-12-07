@@ -174,7 +174,9 @@ async def judge(sc: StageContext) -> None:
 
 
 async def export_run(sc: StageContext, params: dict[str, Any]) -> None:
-    name = f"{slug(sc.asset.name)}_{sc.asset.id[:8]}"
+    from .export import keep_export_name, kept_export_name  # late import, as above
+
+    name = kept_export_name(sc) or f"{slug(sc.asset.name)}_{sc.asset.id[:8]}"
     sc.set_params(export_name=name)
     files = {}
     for key in MAP_KEYS:
@@ -214,6 +216,7 @@ async def export_run(sc: StageContext, params: dict[str, Any]) -> None:
     mp = sc.dir / "manifest.json"
     mp.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     sc.register("manifest", mp)
+    keep_export_name(sc, name)
 
 
 def _write_zip(zp: Path, name: str, files: dict[str, Path], manifest_json: str) -> Path:

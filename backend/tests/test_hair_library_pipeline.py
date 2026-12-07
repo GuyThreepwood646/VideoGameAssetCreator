@@ -455,6 +455,8 @@ for _stage, _part, _keys in (("turnaround", "files", ["quarter2", "quarter2_cuto
                              # records its row; no card can make it here,
                              # so its note is among the checks. Not hair keys.
                              ("prep", "metrics", ["even_finish"]), ("prep", "checks", ["paint_even"]),
+                             # People are painted from unshaded copies of the pictures (vgac/unshaded.py): its record, made or not.
+                             ("prep", "metrics", ["unshaded_paint"]),
                              # Hair growing from the skin by the eyes: its record is kept on every character clean-up (None
                              # when no face is found, as here, and then no check is made). Not a hair key.
                              ("prep", "metrics", ["eye_hair"]),

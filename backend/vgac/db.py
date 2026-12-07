@@ -150,6 +150,9 @@ class Asset(Base):
     show_on_project: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # The project folder this asset is in (PL-195); None is no folder. Deleting the folder sets it back to None.
     folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # The name of this asset's export folder and files (stages/export.py), fixed at its first Hand off so that a rename
+    # never changes it. NULL: not handed off yet, or last handed off before the column existed.
+    export_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     project: Mapped[Project] = relationship(back_populates="assets")
@@ -397,7 +400,7 @@ _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
                                                                                           "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT", "build_json": "TEXT", "size_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
-                                                                                          "folder_id": "VARCHAR(36)"},
+                                                                                          "folder_id": "VARCHAR(36)", "export_name": "VARCHAR(40)"},
                   "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
 
 

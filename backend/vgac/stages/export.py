@@ -45,11 +45,12 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+from sqlalchemy import select
 
 from .. import colliders, declared_parts, drive, guidance, hairmat, items, library, provenance, quality, redo, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
-from ..db import ProjectFolder, _iso, utcnow
+from ..db import ProjectFolder, Version, _iso, utcnow
 from ..imaging import image_size
 from ..sprites import pack_sprites
 from ..tools import in_thread
@@ -119,8 +120,9 @@ def lod_list(lods: dict[str, int], platform_id: str) -> list[dict[str, Any]]:
 
 # Export folder and file names carry the asset name. The name is cut to the longest length the library folder leaves room
 # for (library.cut_for_library: EXPORT_NAME_MAX characters at most, MIN_NAME_CUT at least), then "_" and the asset id's
-# first 8 characters, so two assets never collide. The full name stays in the manifest's "name" field. An export made
-# earlier keeps the name it was made with (its params carry export_name, and the item files are read by that name).
+# first 8 characters, so two assets never collide. The full name stays in the manifest's "name" field.
+# The name is worked out once, at the asset's first Hand off, and kept (Asset.export_name): a Unity project ties an
+# asset's files, GUIDs and scene links to it, so a rename or a moved library must not make a second copy there.
 EXPORT_NAME_MAX = library.EXPORT_NAME_MAX
 
 
@@ -139,14 +141,48 @@ def asset_export_name(sc: StageContext, folder_length: int | None = None) -> str
     return f"{_cut(sc.asset.name, cut)}_{sc.asset.id[:library.ID_CHARS]}"
 
 
-def check_export_room(version_dir: Path, export_name: str) -> None:
+def _reached_unity(v: Any) -> bool:
+    m = (v.metrics or {}).get("unity_project_import")
+    return isinstance(m, dict) and (m.get("ok") is True or m.get("state") == "sent")
+
+
+def kept_export_name(sc: Any) -> str | None:
+    """The name this asset is already exported under; None before its first Hand off. An asset with no stored name takes
+    it from its Hand off versions: the oldest one that reached a Unity project (the copy the game's scenes were linked
+    to; a later redo marks that version rejected, and it still counts), else the oldest finished one."""
+    stored = getattr(sc.asset, "export_name", None)
+    db = getattr(sc, "db", None)
+    if stored or db is None:
+        return stored
+    rows = db.scalars(select(Version).where(Version.asset_id == sc.asset.id, Version.stage == "export")
+                      .order_by(Version.created_at)).all()
+    named = [(v, n) for v in rows if (n := redo.used(v).get("export_name"))]
+    return next((n for v, n in named if _reached_unity(v)),
+                next((n for v, n in named if v.status in ("done", "rejected")), None))
+
+
+def keep_export_name(sc: Any, name: str) -> None:
+    """Store the name on the asset once files carry it. The first stored name stays."""
+    if not getattr(sc.asset, "export_name", None):
+        sc.asset.export_name = name
+        db = getattr(sc, "db", None)
+        if db is not None:
+            db.commit()
+
+
+def check_export_room(version_dir: Path, export_name: str, kept: bool = False) -> None:
     """Before an export writes: refuse, in plain words, when any path the export writes under this version folder with this
     name would be 260 characters or more. Blender cannot open a file that long (measured on this machine: 259 opens, 260
-    does not). The held item's files sit under items/<id8>/. Raises LibraryPathError."""
+    does not). The held item's files sit under items/<id8>/. `kept`: the name is the asset's stored one, which is not cut
+    again for a deeper library, and the message says so. Raises LibraryPathError."""
     folder = len(os.path.abspath(str(version_dir)))
     for template in library.NAMED_TEMPLATES:
         tail = template.partition("/export/{v}/")[2]  # the part below the version folder
         if folder + 1 + len(tail.format(i="x" * library.ID_CHARS, n=export_name)) >= library.LONG_PATH_LIMIT:
+            if kept:
+                raise library.LibraryPathError(f'Move the library folder to a shorter path. This asset keeps the export name "{export_name}", '
+                                               "so a game that has it is updated and not given a second copy, and its files would be too "
+                                               "long for Windows here.")
             raise library.LibraryPathError(library.library_path_message())
 
 
@@ -1799,8 +1835,9 @@ async def judge(sc: StageContext) -> None:
 
 async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     # The material category never reaches here: stages.module_for routes its export to stages/material.py.
-    name = asset_export_name(sc)
-    check_export_room(sc.dir, name)  # refused before any export file is written
+    kept = kept_export_name(sc)
+    name = kept or asset_export_name(sc)
+    check_export_room(sc.dir, name, kept=bool(kept))  # refused before any export file is written
     sc.set_params(export_name=name, unity=bool(params.get("unity", True)), clips_library=params.get("clips_library", "ual1"),
                   sprites=bool(params.get("sprites", False)), sprite_directions=int(params.get("sprite_directions") or 8),
                   sprite_size=int(params.get("sprite_size") or 128),
@@ -1914,6 +1951,7 @@ async def _deliver(sc: StageContext, name: str, params: dict[str, Any]) -> None:
         shutil.copytree(items_src, dest / "items")
         copied += [f"items/{p.relative_to(items_src).as_posix()}" for p in sorted(items_src.rglob("*")) if p.is_file()]
     sc.set_metrics(delivered_to=str(dest), delivered_files=copied)
+    keep_export_name(sc, name)
     sc.progress(0.95, f"delivered to {dest}")
     if params.get("unity", True) and sc.file("fbx") is not None:
         await import_into_project(sc, name, params)
@@ -2015,9 +2053,14 @@ async def send_to_unity(sc: StageContext) -> None:
     if sc.file("fbx") is None:
         raise RuntimeError("This version has no FBX file to send to Unity.")
     params = dict(redo.used(sc.version))
+    kept = kept_export_name(sc)
+    name = params.get("export_name") or kept or asset_export_name(sc)
+    if kept and name != kept:
+        # its files carry the other name, so importing them would put a second copy beside the asset the game uses
+        raise RuntimeError(f'This Hand off was made as "{name}", but this asset is "{kept}" in Unity. Run Hand off again.')
     sc.set_metrics(unity_project_import=None)  # an earlier outcome is never read as this one's
     try:
-        await import_into_project(sc, params.get("export_name") or asset_export_name(sc), params)
+        await import_into_project(sc, name, params)
     finally:
         sc.publish()
     got = sc.version.metrics.get("unity_project_import") or {}

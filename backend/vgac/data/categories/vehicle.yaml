@@ -5,6 +5,7 @@ silhouette_min: 0.55
 symmetric: true
 # Even out the light in the finished colours (vgac/evenfinish.py) when the setting is left on Automatic; its trial decides.
 even_finish: false
+unshaded_paint: false
 # Looks whose vehicles typed in words that only hover get the pads edit after the step 1 drawing (compose.HOVER,
 # stages/concept.py _generate). Empty until the in-app trial, look by look; until then they are drawn as today.
 hover_edit: []
