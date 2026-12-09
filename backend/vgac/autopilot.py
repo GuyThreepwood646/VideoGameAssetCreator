@@ -1,6 +1,8 @@
 """Autopilot: run every stage of an asset in order, keep results that pass, pause only when a human is needed.
 
-Rules (decision D11): concept makes two candidates and the automated metrics pick; every other stage makes one.
+Rules (decision D11): concept makes one picture; only when that picture fails a check autopilot refuses (the same test
+that picks the kept version at every other step) is one more made, with a new seed, and the better of the two kept by the
+automated metrics. A run never makes more than two step 1 pictures. Every other stage makes one.
 A version is kept when it finished and has no failed check of severity "block" (stop_on="block"), no failed check at
 all (stop_on="warn"), or always (stop_on="never"). A stage that already has finished versions but none kept (the
 user paused, fixed, or rejected) is re-evaluated instead of re-run. State lives on Asset.autopilot_json and every
@@ -30,7 +32,6 @@ log = logging.getLogger(__name__)
 
 _tasks: dict[str, asyncio.Task] = {}
 POLL_SECONDS = 3.0
-CONCEPT_CANDIDATES = 2
 
 
 def default_state(until_stage: str = "export", stop_on: str = "block") -> dict[str, Any]:
@@ -439,6 +440,33 @@ def _redraw_failed(aid: str, version_ids: list[str]) -> bool:
     return True
 
 
+def _refused(vid: str, stop_on: str) -> bool:
+    """True when this step 1 picture failed: it errored, or it finished and fails a check autopilot refuses at this
+    stop_on (the test _passes). A picture stopped or set aside is rejected, not errored, so it is not a failure here."""
+    with session_factory()() as db:
+        v = db.get(Version, vid)
+        if v is None:
+            return False
+        return v.status == "error" or (v.status == "done" and not _passes(v, stop_on)[0])
+
+
+def _draw_again(aid: str, params: dict[str, Any], stages_done: list[str]) -> str | None:
+    """The run's second step 1 picture: the same settings with the next seed (a fixed seed moves on by one). Returns its
+    version id, or None when it could not start (the autopilot is then in error)."""
+    with session_factory()() as db:
+        a = db.get(Asset, aid)
+        if params.get("seed") is not None:
+            params = {**params, "seed": int(params["seed"]) + 1}
+        try:
+            pairs = pipeline.run_stage(db, a, "concept", params=params)
+        except Exception as e:  # noqa: BLE001
+            _set(aid, status="error", stage="concept", reason=f"Could not start the step: {e}", stages_done=stages_done)
+            return None
+    _set(aid, status="running", stage="concept", job_id=pairs[0]["job"]["id"], version_id=pairs[0]["version"]["id"],
+         stages_done=stages_done)
+    return pairs[0]["version"]["id"]
+
+
 def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
     """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
     a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
@@ -639,16 +667,22 @@ async def _run(aid: str) -> None:
                         _set(aid, status="error", stage=target, version_id=broken.id, job_id=None, stages_done=stages_done,
                              reason=guidance.DRAWN_BROKEN)
                         return
-                # Run the stage.
-                count = CONCEPT_CANDIDATES if target == "concept" else 1
+                # Run the stage (one picture; concept may draw a second after this one is judged, see _draw_again).
+                stage_settings = dict((state.get("stage_params") or {}).get(target) or {})
                 try:
-                    pairs = pipeline.run_stage(db, a, target, count=count, params=dict((state.get("stage_params") or {}).get(target) or {}))
+                    pairs = pipeline.run_stage(db, a, target, params=stage_settings)
                 except Exception as e:  # noqa: BLE001
                     _set(aid, status="error", stage=target, reason=f"Could not start the step: {e}", stages_done=stages_done)
                     return
                 version_ids = [p["version"]["id"] for p in pairs]
                 _set(aid, status="running", stage=target, job_id=pairs[0]["job"]["id"], version_id=version_ids[0], stages_done=stages_done)
             await _wait(version_ids)
+            if target == "concept" and len(version_ids) == 1 and _refused(version_ids[0], stop_on):
+                again = _draw_again(aid, stage_settings, stages_done)
+                if again is None:
+                    return
+                version_ids.append(again)
+                await _wait(version_ids)
             with session_factory()() as db:
                 vs = [db.get(Version, vid) for vid in version_ids]
                 done = [v for v in vs if v.status == "done"]
