@@ -17,7 +17,7 @@
 // the bones overlay's alignment correction, so it follows the playing clip. The body shape for moving stays on
 // the model. Clips (3.7): the sidecar (anim_clips.json) gives the order and which clips loop; one-shot clips play
 // once and stop on their last frame.
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { applyGlow } from './glowMap'
@@ -97,6 +97,9 @@ type Props = {
   focus?: { point: [number, number, number]; radius: number } | null
   // The version's glow picture (emission.png); the preview model carries no emissive, so it is laid on the model here.
   glowUrl?: string | null
+  // A brush bar between the toolbar and the model (pipeline/views/BrushBar.tsx): the element the brush controls go
+  // into. The view grows by the bar's height, so the model keeps its room.
+  barRef?: (el: HTMLDivElement | null) => void
 }
 
 type SceneHandles = {
@@ -585,7 +588,7 @@ function applyPointerOwnership(c: OrbitControls, move: boolean, toolOn: boolean)
   c.touches.ONE = toolOn ? (-1 as THREE.TOUCH) : move ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE
 }
 
-export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, showBonesDefault = true, className = '', turntableDefault = false, defaultClip, hitboxes, clipInfo, look: lookProp, attachments, clipRequest, tool, onToolExit, onModelLoaded, highlight, focus, glowUrl }: Props) {
+export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, showBonesDefault = true, className = '', turntableDefault = false, defaultClip, hitboxes, clipInfo, look: lookProp, attachments, clipRequest, tool, onToolExit, onModelLoaded, highlight, focus, glowUrl, barRef }: Props) {
   // Preview light (previewLight.ts): Outdoors for Photoreal, Studio for other looks, then the person's last choice.
   const lookCtx = useContext(ViewerLookContext)
   const look = lookProp ?? lookCtx
@@ -672,6 +675,21 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   const followResetRef = useRef(false)
   // A taller preview on request, for looking at small parts.
   const [large, setLarge] = useState(false)
+  const [barHeight, setBarHeight] = useState(0)
+  const barObserver = useRef<ResizeObserver | null>(null)
+  const barSlot = useCallback(
+    (el: HTMLDivElement | null) => {
+      barObserver.current?.disconnect()
+      barObserver.current = null
+      if (el) {
+        const ro = new ResizeObserver(() => setBarHeight(el.offsetHeight))
+        ro.observe(el)
+        barObserver.current = ro
+      } else setBarHeight(0)
+      barRef?.(el)
+    },
+    [barRef],
+  )
   useEffect(() => {
     const c = controlsRef.current
     if (!c) return
@@ -1475,7 +1493,7 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
   }
 
   return (
-    <section className={'viewer ' + className} style={{ height: large ? 'min(86vh, 960px)' : height }}>
+    <section className={'viewer' + (barRef ? ' viewer-with-bar' : '') + ' ' + className} style={{ height: `calc(${large ? 'min(86vh, 960px)' : typeof height === 'number' ? `${height}px` : height} + ${barHeight}px)` }}>
       <div className="viewer-toolbar">
         <div className="vt-group" role="group" aria-label="View">
         <span className="vt-label">View</span>
@@ -1586,6 +1604,7 @@ export default function Viewer({ url, bones, bonesSpace = 'gltf', height = 420, 
           {hoverLabel ?? status}
         </span>
       </div>
+      {barRef && <div className="brush-bar" ref={barSlot} role="toolbar" aria-label="Brush" />}
       <div className="canvas-host" ref={hostRef} onPointerDown={() => setHintOn(false)}>
         {hintOn && <div className="viewer-hint">
           {dragMode === 'turn' ? 'Drag to turn. Right-drag to move.' : 'Drag to move. Right-drag to turn.'} Hold Ctrl and scroll to zoom. Double-click a spot to look at it closely.

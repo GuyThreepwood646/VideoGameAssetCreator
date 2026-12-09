@@ -7,6 +7,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import type * as THREE from 'three'
 import { api } from '../../api'
 import { BRUSH_MAX, BRUSH_MIN, DEFAULT_PAINT, modelSaveable, PaintSession, type PaintMode, type PaintSettings } from '../../paint/paintSession'
+import { BrushBar, BrushSize } from './BrushBar'
 import type { ViewerModel, ViewerTool } from '../../viewerTool'
 import { markBytes, restoreMaterials, snapshotMaterials, viewInModel, watchCamera } from './describeMark'
 
@@ -35,7 +36,7 @@ function maskPng(bytes: Uint8ClampedArray<ArrayBuffer>, width: number, height: n
 
 type Marking = { session: PaintSession; handle: MarkTool; end: () => void; camera: () => THREE.Camera | null }
 
-export function DescribeChange({ model, versionId, words, blocked, onMarking, onSaved }: { words?: { text: string; nonce: number } | null; model: ViewerModel | null; versionId: string; blocked: string | null; onMarking: (mark: MarkTool | null) => void; onSaved?: () => void }) {
+export function DescribeChange({ model, versionId, words, blocked, onMarking, onSaved, bar }: { words?: { text: string; nonce: number } | null; model: ViewerModel | null; versionId: string; blocked: string | null; onMarking: (mark: MarkTool | null) => void; onSaved?: () => void; bar: HTMLElement | null }) {
   const [settings, setSettings] = useState<PaintSettings>(MARK)
   const settingsRef = useRef(settings)
   useEffect(() => {
@@ -143,48 +144,51 @@ export function DescribeChange({ model, versionId, words, blocked, onMarking, on
   }
 
   const cannot = !model ? 'The model is still loading.' : !modelSaveable(model) ? 'Not available yet on models with separately textured parts.' : blocked
-  const cm = Math.round(settings.radius * 100)
   return (
     <div className="touch-up" data-testid="describe-change">
       <div className="field-label">Describe a change</div>
       <div className="small muted">Mark a part of the model, type what you want there, and only that part is redrawn. It makes a new version; this one stays.</div>
       <div className="touch-up-row">
-        {!marking ? (
+        {!marking && (
           <button type="button" className="btn primary" disabled={!!cannot} onClick={start}>
             Mark an area
           </button>
-        ) : (
-          <button type="button" className="btn" onClick={stop}>
-            Cancel
-          </button>
         )}
         {!marking && cannot && <span className="small muted">{cannot}</span>}
-        {marking && <span className="small muted">Turn the model so the part faces you, then paint over it. Right-drag or two fingers turn it. Press Escape to stop.</span>}
+        {marking && <span className="small muted">Turn the model so the part faces you, then paint over it. The brush settings are in the bar above the model. Right-drag or two fingers turn it. Press Escape to stop.</span>}
       </div>
       {marking && (
+        <BrushBar el={bar}>
+          <div className="brush-bar-inner" data-testid="mark-bar">
+            <div className="brush-bar-row">
+              <button type="button" className="btn" onClick={stop}>
+                Cancel
+              </button>
+              <button type="button" className="btn" disabled={!marking.session.canUndo} onClick={marking.handle.undo}>
+                Undo{marking.session.undoCount ? ` (${marking.session.undoCount})` : ''}
+              </button>
+              <button type="button" className="btn" disabled={!marking.session.canRedo} onClick={marking.handle.redo}>
+                Redo
+              </button>
+            </div>
+            <div className="brush-bar-row">
+              <span className="segmented" role="radiogroup" aria-label="How to mark">
+                {MARK_MODES.map((x) => (
+                  <button key={x.id} type="button" role="radio" aria-checked={settings.mode === x.id} className={'seg' + (settings.mode === x.id ? ' seg-on' : '')} onClick={() => setSettings((s) => ({ ...s, mode: x.id }))} title={x.hint}>
+                    {x.label}
+                  </button>
+                ))}
+              </span>
+            </div>
+            <div className="brush-bar-row">
+              <BrushSize radius={settings.radius} min={BRUSH_MIN} max={BRUSH_MAX} label="Marking brush size" onChange={(radius) => setSettings((s) => ({ ...s, radius }))} />
+            </div>
+          </div>
+        </BrushBar>
+      )}
+      {marking && (
         <>
-          <div className="touch-up-row">
-            <span className="segmented" role="radiogroup" aria-label="How to mark">
-              {MARK_MODES.map((x) => (
-                <button key={x.id} type="button" role="radio" aria-checked={settings.mode === x.id} className={'seg' + (settings.mode === x.id ? ' seg-on' : '')} onClick={() => setSettings((s) => ({ ...s, mode: x.id }))}>
-                  {x.label}
-                </button>
-              ))}
-            </span>
-          </div>
           <div className="small muted">{MARK_MODES.find((x) => x.id === settings.mode)?.hint}</div>
-          <div className="touch-up-row">
-            <label className="small">
-              Size {cm} cm on the model{' '}
-              <input type="range" min={Math.round(BRUSH_MIN * 100)} max={Math.round(BRUSH_MAX * 100)} value={cm} onChange={(e) => setSettings((s) => ({ ...s, radius: Number(e.target.value) / 100 }))} aria-label="Marking brush size in centimetres" />
-            </label>
-            <button type="button" className="btn" disabled={!marking.session.canUndo} onClick={marking.handle.undo}>
-              Undo{marking.session.undoCount ? ` (${marking.session.undoCount})` : ''}
-            </button>
-            <button type="button" className="btn" disabled={!marking.session.canRedo} onClick={marking.handle.redo}>
-              Redo
-            </button>
-          </div>
           <label className="small">
             What should change there?
             <textarea rows={2} maxLength={500} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="For example: add gold filigree to the breastplate" />
