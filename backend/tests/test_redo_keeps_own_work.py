@@ -50,9 +50,10 @@ def test_the_persons_own_picture_is_kept_and_the_redo_starts_at_step_2(client, f
     aid = _built(client)
     own = _mark(client, aid, "concept", source=source)
     views = _kept(client, aid, "turnaround")
+    pictures = len(_stages(client, aid)["concept"])
     ran = _redo(client, aid, "concept", fake_execute)
     assert "concept" not in ran and "turnaround" in ran
-    assert _kept(client, aid, "concept") == own and len(_stages(client, aid)["concept"]) == 2
+    assert _kept(client, aid, "concept") == own and len(_stages(client, aid)["concept"]) == pictures  # none drawn
     assert _kept(client, aid, "turnaround") != views  # step 2 was made again
 
 
@@ -60,15 +61,15 @@ def test_a_painted_picture_is_painted_again(client, fake_execute):  # noqa: F811
     aid = _built(client)
     first = _kept(client, aid, "concept")
     ran = _redo(client, aid, "concept", fake_execute)
-    assert ran.count("concept") == 2 and _kept(client, aid, "concept") != first
+    assert ran.count("concept") == 1 and _kept(client, aid, "concept") != first
 
 
 def test_a_painted_picture_made_bigger_is_painted_again(client, fake_execute):  # noqa: F811
     # "Upscale it" marks a painted picture as an edited upload; it was still painted.
     aid = _built(client)
-    kept = _kept(client, aid, "concept")
-    other = next(v["id"] for v in _stages(client, aid)["concept"] if v["id"] != kept)
-    _mark(client, aid, "concept", source="upload_edit", upscaled_from=other)
+    origin = _kept(client, aid, "concept")
+    _redo(client, aid, "concept", fake_execute)  # a second painted picture, now the kept one
+    _mark(client, aid, "concept", source="upload_edit", upscaled_from=origin)
     assert "concept" in _redo(client, aid, "concept", fake_execute)
 
 

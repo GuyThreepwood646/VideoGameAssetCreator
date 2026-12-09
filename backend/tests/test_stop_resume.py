@@ -119,7 +119,7 @@ def test_autopilot_stop_and_resume(client, gate):  # noqa: F811
     assert client.post(f"/api/assets/{aid}/autopilot", json={"stop_on": "never"}).json()["status"] == "running"
     _until(lambda: any(v["status"] == "running" for v in _versions(client, aid, "concept")))
     first_ids = [v["id"] for v in _versions(client, aid, "concept")]
-    assert len(first_ids) == 2
+    assert len(first_ids) == 1
 
     out = client.post(f"/api/assets/{aid}/stop", json={}).json()
     assert out["autopilot"]["status"] == "paused" and out["autopilot"]["stopped_by_user"] is True
@@ -161,7 +161,7 @@ def test_stopping_from_the_job_log_pauses_the_autopilot(client, gate):  # noqa: 
     p, a = _project_asset(client, category="prop_rigid")
     aid = a["id"]
     client.post(f"/api/assets/{aid}/autopilot", json={"stop_on": "never"})
-    _until(lambda: len(_versions(client, aid, "concept")) == 2)
+    _until(lambda: len(_versions(client, aid, "concept")) == 1)
     for v in _versions(client, aid, "concept"):
         client.post(f"/api/jobs/{v['job_id']}/cancel")
     st = _until(lambda: (s := client.get(f"/api/assets/{aid}/autopilot").json())["status"] != "running" and s)

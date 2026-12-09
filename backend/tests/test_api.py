@@ -353,7 +353,7 @@ def test_autopilot_runs_all_stages(client):
     # A solid object has Make it move off by default, so the rig step is skipped (test_make_it_move.py covers the rest).
     assert st["stages_done"] == ["concept", "turnaround", "mesh", "prep", "export"]
     full = client.get(f"/api/assets/{a['id']}").json()
-    assert len(full["stages"]["concept"]) == 2 and all(full["selected"].get(s) for s in full["stages"] if full["stages"][s])
+    assert len(full["stages"]["concept"]) == 1 and all(full["selected"].get(s) for s in full["stages"] if full["stages"][s])
     assert full["autopilot"]["status"] == "done"
     assert client.post(f"/api/assets/{a['id']}/autopilot", json={"stop_on": "bogus"}).status_code == 400
 
