@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { api } from '../../api'
 import { BRUSH_MAX, BRUSH_MIN, isShapeMode, type PaintMode, type PaintSettings } from '../../paint/paintSession'
+import { BrushBar, BrushSize } from './BrushBar'
 import type { PaintState } from '../../paint/usePaint'
 import type { ShapeMode } from '../../shape/shapeSession'
 import type { ShapeState } from '../../shape/useShape'
@@ -31,9 +32,138 @@ function edgeWord(hardness: number): string {
   return 'medium'
 }
 
-export function TouchUp({ paint, painting, onStart, onStop, onSave, saving, saveNote, shapeHeld }: { paint: PaintState; painting: boolean; onStart: () => void; onStop: () => void; onSave: () => void; saving: boolean; saveNote: string | null; shapeHeld: boolean }) {
+function UndoRedo({ ed }: { ed: { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void; undoCount: number; undoLabel: string | null; redoLabel: string | null } }) {
+  return (
+    <>
+      <button type="button" className="btn" disabled={!ed.canUndo} onClick={ed.undo} title={ed.undoLabel ? `Undo: ${ed.undoLabel} (Ctrl+Z)` : 'Nothing to undo'}>
+        Undo{ed.undoCount ? ` (${ed.undoCount})` : ''}
+      </button>
+      <button type="button" className="btn" disabled={!ed.canRedo} onClick={ed.redo} title={ed.redoLabel ? `Redo: ${ed.redoLabel} (Ctrl+Y)` : 'Nothing to redo'}>
+        Redo
+      </button>
+    </>
+  )
+}
+
+// The paint brush's controls in the brush bar on top of the 3D view. The first rows hold what changes stroke to
+// stroke (mode, colour, size); More opens the rest in the bar (the picture painted, edge, strength, mirror).
+export function PaintBar({ paint, onStop }: { paint: PaintState; onStop: () => void }) {
   const s: PaintSettings = paint.settings
-  const cm = Math.round(s.radius * 100)
+  const [more, setMore] = useState(false)
+  return (
+    <div className="brush-bar-inner" data-testid="paint-bar">
+      <div className="brush-bar-row">
+        <button type="button" className="btn" onClick={onStop}>
+          Stop painting
+        </button>
+        <UndoRedo ed={paint} />
+        <button type="button" className="btn" aria-expanded={more} onClick={() => setMore((m) => !m)} title="The picture painted, edge, strength and mirror">
+          {more ? 'Less' : 'More'}
+        </button>
+      </div>
+      <div className="brush-bar-row">
+        <span className="segmented" role="radiogroup" aria-label="What the brush does">
+          {MODES.filter((m) => s.target !== 'glow' || (m.id !== 'smudge' && m.id !== 'pick')).map((m) => (
+            <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={'seg' + (s.mode === m.id ? ' seg-on' : '')} onClick={() => paint.setSettings({ mode: m.id })} title={m.hint}>
+              {m.label}
+            </button>
+          ))}
+        </span>
+      </div>
+      <div className="brush-bar-row">
+        {s.target === 'colour' && s.mode !== 'erase' && s.mode !== 'smudge' && (
+          <label className="brush-colour">
+            Colour <input type="color" value={hexOf(s.rgb)} onChange={(e) => paint.setSettings({ rgb: rgbOf(e.target.value) })} aria-label="Brush colour" />
+          </label>
+        )}
+        {isShapeMode(s.mode) && (
+          <span className="segmented" role="radiogroup" aria-label="Shape fill">
+            <button type="button" role="radio" aria-checked={s.shapeFilled} className={'seg' + (s.shapeFilled ? ' seg-on' : '')} onClick={() => paint.setSettings({ shapeFilled: true })}>
+              Filled
+            </button>
+            <button type="button" role="radio" aria-checked={!s.shapeFilled} className={'seg' + (!s.shapeFilled ? ' seg-on' : '')} onClick={() => paint.setSettings({ shapeFilled: false })}>
+              Outline
+            </button>
+          </span>
+        )}
+        {s.mode !== 'fill' && <BrushSize radius={s.radius} min={BRUSH_MIN} max={BRUSH_MAX} label="Brush size" onChange={(radius) => paint.setSettings({ radius })} />}
+        {s.mode === 'fill' && (
+          <label className="brush-range">
+            Match {Math.round(s.match * 100)}%
+            <input type="range" min={0} max={100} value={Math.round(s.match * 100)} onChange={(e) => paint.setSettings({ match: Number(e.target.value) / 100 })} aria-label="Match: how close a colour must be to fill" />
+          </label>
+        )}
+      </div>
+      <div className="brush-bar-more" hidden={!more}>
+        {(paint.maps.shine || paint.maps.metal || paint.maps.glow) && (
+          <div className="brush-bar-row">
+            <span className="segmented" role="radiogroup" aria-label="What to paint">
+              <button type="button" role="radio" aria-checked={s.target === 'colour'} className={'seg' + (s.target === 'colour' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'colour' })}>
+                Colour <span className="tech-term">base colour</span>
+              </button>
+              {paint.maps.shine && (
+                <button type="button" role="radio" aria-checked={s.target === 'shine'} className={'seg' + (s.target === 'shine' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'shine' })} title="Shine is the inverse of roughness: 100 percent shine is 0 roughness">
+                  Shine <span className="tech-term">inverse of roughness</span>
+                </button>
+              )}
+              {paint.maps.metal && (
+                <button type="button" role="radio" aria-checked={s.target === 'metal'} className={'seg' + (s.target === 'metal' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'metal' })}>
+                  Metal <span className="tech-term">metallic</span>
+                </button>
+              )}
+              {paint.maps.glow && (
+                <button type="button" role="radio" aria-checked={s.target === 'glow'} className={'seg' + (s.target === 'glow' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'glow', ...(s.mode === 'smudge' || s.mode === 'pick' ? { mode: 'paint' as const } : {}) })} title="Glow makes a surface light up on its own, in its own colour">
+                  Glow <span className="tech-term">emission</span>
+                </button>
+              )}
+            </span>
+            {s.target === 'shine' && (
+              <label className="brush-range" title="0 is matt, 100 is shiny. This is the inverse of roughness: 100 shine is 0 roughness.">
+                Shine {Math.round(s.shine * 100)}%
+                <input type="range" min={0} max={100} value={Math.round(s.shine * 100)} onChange={(e) => paint.setSettings({ shine: Number(e.target.value) / 100 })} aria-label="Shine (inverse of roughness): matt to shiny" />
+              </label>
+            )}
+            {s.target === 'metal' && (
+              <label className="brush-range" title="0 is not metal, 100 is metal.">
+                Metal {Math.round(s.metal * 100)}%
+                <input type="range" min={0} max={100} value={Math.round(s.metal * 100)} onChange={(e) => paint.setSettings({ metal: Number(e.target.value) / 100 })} aria-label="Metal: not metal to metal" />
+              </label>
+            )}
+            {s.target === 'glow' && (
+              <label className="brush-range">
+                Glow {Math.round(s.glow * 100)}%
+                <input type="range" min={0} max={100} value={Math.round(s.glow * 100)} onChange={(e) => paint.setSettings({ glow: Number(e.target.value) / 100 })} aria-label="Glow: off to full" />
+              </label>
+            )}
+          </div>
+        )}
+        <div className="brush-bar-row">
+          {s.mode !== 'fill' && (
+            <label className="brush-range">
+              Edge {edgeWord(s.hardness)}
+              <input type="range" min={0} max={100} value={Math.round(s.hardness * 100)} onChange={(e) => paint.setSettings({ hardness: Number(e.target.value) / 100 })} aria-label="Edge: soft to hard" />
+            </label>
+          )}
+          <label className="brush-range">
+            {s.mode === 'smudge' ? 'How far the colour drags' : 'Strength'} {Math.round(s.strength * 100)}%
+            <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => paint.setSettings({ strength: Number(e.target.value) / 100 })} aria-label={s.mode === 'smudge' ? 'How far the colour drags' : 'Strength'} />
+          </label>
+        </div>
+        <div className="brush-bar-row">
+          <label className="brush-check">
+            <input type="checkbox" checked={s.faceOnly} onChange={(e) => paint.setSettings({ faceOnly: e.target.checked })} /> Only the part I click (one triangle)
+          </label>
+          <label className="brush-check">
+            <input type="checkbox" checked={s.mirror} onChange={(e) => paint.setSettings({ mirror: e.target.checked })} /> Mirror across the middle (left and right)
+          </label>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function TouchUp({ paint, painting, onStart, onStop, onSave, saving, saveNote, shapeHeld, bar }: { paint: PaintState; painting: boolean; onStart: () => void; onStop: () => void; onSave: () => void; saving: boolean; saveNote: string | null; shapeHeld: boolean; bar: HTMLElement | null }) {
+  const s: PaintSettings = paint.settings
   return (
     <div className="touch-up" data-testid="touch-up">
       <div className="field-label">Touch up</div>
@@ -48,7 +178,7 @@ export function TouchUp({ paint, painting, onStart, onStop, onSave, saving, save
       {!paint.blocked && (
         <>
           <div className="touch-up-row">
-            {!painting ? (
+            {!painting && (
               <button
                 type="button"
                 className="btn primary"
@@ -60,125 +190,19 @@ export function TouchUp({ paint, painting, onStart, onStop, onSave, saving, save
               >
                 Start painting
               </button>
-            ) : (
-              <button type="button" className="btn" onClick={onStop}>
-                Stop painting
-              </button>
             )}
             {!painting && shapeHeld && <span className="small muted">Your shape edits are showing. Save them as a new version and paint that one, or undo them.</span>}
             {!painting && !paint.modelSaveable && <span className="small muted">Painting is not available on models with separately textured parts yet, because the paint could not be saved.</span>}
-            {painting && <span className="small muted">Click or drag on the model. Right-drag turns it. Press Escape to stop.</span>}
+            {painting && <span className="small muted">The brush settings are in the bar above the model. Click or drag on the model. Right-drag turns it. Press Escape to stop.</span>}
           </div>
-          {(paint.maps.shine || paint.maps.metal || paint.maps.glow) && (
-            <div className="touch-up-row">
-              <span className="segmented" role="radiogroup" aria-label="What to paint">
-                <button type="button" role="radio" aria-checked={s.target === 'colour'} className={'seg' + (s.target === 'colour' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'colour' })}>
-                  Colour <span className="tech-term">base colour</span>
-                </button>
-                {paint.maps.shine && (
-                  <button type="button" role="radio" aria-checked={s.target === 'shine'} className={'seg' + (s.target === 'shine' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'shine' })} title="Shine is the inverse of roughness: 100 percent shine is 0 roughness">
-                    Shine <span className="tech-term">inverse of roughness</span>
-                  </button>
-                )}
-                {paint.maps.metal && (
-                  <button type="button" role="radio" aria-checked={s.target === 'metal'} className={'seg' + (s.target === 'metal' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'metal' })}>
-                    Metal <span className="tech-term">metallic</span>
-                  </button>
-                )}
-                {paint.maps.glow && (
-                  <button type="button" role="radio" aria-checked={s.target === 'glow'} className={'seg' + (s.target === 'glow' ? ' seg-on' : '')} onClick={() => paint.setSettings({ target: 'glow', ...(s.mode === 'smudge' || s.mode === 'pick' ? { mode: 'paint' as const } : {}) })} title="Glow makes a surface light up on its own, in its own colour">
-                    Glow <span className="tech-term">emission</span>
-                  </button>
-                )}
-              </span>
-              {s.target === 'shine' && (
-                <label className="small">
-                  Shine {Math.round(s.shine * 100)}%{' '}
-                  <input type="range" min={0} max={100} value={Math.round(s.shine * 100)} onChange={(e) => paint.setSettings({ shine: Number(e.target.value) / 100 })} aria-label="Shine (inverse of roughness): matt to shiny" />
-                </label>
-              )}
-              {s.target === 'shine' && <span className="small muted">0 is matt, 100 is shiny. This is the inverse of roughness: 100 shine is 0 roughness.</span>}
-              {s.target === 'metal' && (
-                <label className="small">
-                  Metal {Math.round(s.metal * 100)}%{' '}
-                  <input type="range" min={0} max={100} value={Math.round(s.metal * 100)} onChange={(e) => paint.setSettings({ metal: Number(e.target.value) / 100 })} aria-label="Metal: not metal to metal" />
-                </label>
-              )}
-              {s.target === 'metal' && <span className="small muted">0 is not metal, 100 is metal.</span>}
-              {s.target === 'glow' && (
-                <label className="small">
-                  Glow {Math.round(s.glow * 100)}%{' '}
-                  <input type="range" min={0} max={100} value={Math.round(s.glow * 100)} onChange={(e) => paint.setSettings({ glow: Number(e.target.value) / 100 })} aria-label="Glow: off to full" />
-                </label>
-              )}
-              {s.target === 'glow' && <span className="small muted">The brush makes the colour under it light up by this much. The Eraser turns glow off, also where the model had it. A colour you paint over glow keeps glowing, in the new colour.</span>}
-            </div>
+          {painting && (
+            <BrushBar el={bar}>
+              <PaintBar paint={paint} onStop={onStop} />
+            </BrushBar>
           )}
+          {painting && <div className="small muted">{s.target === 'glow' ? (s.mode === 'erase' ? 'Turns glow off under the brush.' : s.mode === 'fill' ? 'One click lights the surface you click, where the colour is close to the colour under the click.' : 'Lights up what you paint over.') : MODES.find((m) => m.id === s.mode)?.hint}</div>}
+          {painting && s.target === 'glow' && <div className="small muted">The Eraser turns glow off, also where the model had it. A colour you paint over glow keeps glowing, in the new colour.</div>}
           <div className="touch-up-row">
-            <span className="segmented" role="radiogroup" aria-label="What the brush does">
-              {MODES.filter((m) => s.target !== 'glow' || (m.id !== 'smudge' && m.id !== 'pick')).map((m) => (
-                <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={'seg' + (s.mode === m.id ? ' seg-on' : '')} onClick={() => paint.setSettings({ mode: m.id })}>
-                  {m.label}
-                </button>
-              ))}
-            </span>
-            {s.target === 'colour' && s.mode !== 'erase' && s.mode !== 'smudge' && (
-              <label className="small">
-                Colour{' '}
-                <input type="color" value={hexOf(s.rgb)} onChange={(e) => paint.setSettings({ rgb: rgbOf(e.target.value) })} aria-label="Brush colour" />
-              </label>
-            )}
-            {isShapeMode(s.mode) && (
-              <span className="segmented" role="radiogroup" aria-label="Shape fill">
-                <button type="button" role="radio" aria-checked={s.shapeFilled} className={'seg' + (s.shapeFilled ? ' seg-on' : '')} onClick={() => paint.setSettings({ shapeFilled: true })}>
-                  Filled
-                </button>
-                <button type="button" role="radio" aria-checked={!s.shapeFilled} className={'seg' + (!s.shapeFilled ? ' seg-on' : '')} onClick={() => paint.setSettings({ shapeFilled: false })}>
-                  Outline
-                </button>
-              </span>
-            )}
-          </div>
-          <div className="small muted">{s.target === 'glow' ? (s.mode === 'erase' ? 'Turns glow off under the brush.' : s.mode === 'fill' ? 'One click lights the surface you click, where the colour is close to the colour under the click.' : 'Lights up what you paint over.') : MODES.find((m) => m.id === s.mode)?.hint}</div>
-          <div className="touch-up-row">
-            {s.mode !== 'fill' && (
-              <>
-                <label className="small">
-                  Size {cm} cm on the model{' '}
-                  <input type="range" min={Math.round(BRUSH_MIN * 100)} max={Math.round(BRUSH_MAX * 100)} value={cm} onChange={(e) => paint.setSettings({ radius: Number(e.target.value) / 100 })} aria-label="Brush size in centimetres" />
-                </label>
-                <label className="small">
-                  Edge {edgeWord(s.hardness)}{' '}
-                  <input type="range" min={0} max={100} value={Math.round(s.hardness * 100)} onChange={(e) => paint.setSettings({ hardness: Number(e.target.value) / 100 })} aria-label="Edge: soft to hard" />
-                </label>
-              </>
-            )}
-            {s.mode === 'fill' && (
-              <label className="small">
-                Match {Math.round(s.match * 100)}%{' '}
-                <input type="range" min={0} max={100} value={Math.round(s.match * 100)} onChange={(e) => paint.setSettings({ match: Number(e.target.value) / 100 })} aria-label="Match: how close a colour must be to fill" />
-              </label>
-            )}
-            <label className="small">
-              {s.mode === 'smudge' ? 'How far the colour drags' : 'Strength'} {Math.round(s.strength * 100)}%{' '}
-              <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => paint.setSettings({ strength: Number(e.target.value) / 100 })} aria-label={s.mode === 'smudge' ? 'How far the colour drags' : 'Strength'} />
-            </label>
-          </div>
-          <div className="touch-up-row small">
-            <label>
-              <input type="checkbox" checked={s.faceOnly} onChange={(e) => paint.setSettings({ faceOnly: e.target.checked })} /> Only the part I click (one triangle)
-            </label>
-            <label>
-              <input type="checkbox" checked={s.mirror} onChange={(e) => paint.setSettings({ mirror: e.target.checked })} /> Mirror across the middle (left and right)
-            </label>
-          </div>
-          <div className="touch-up-row">
-            <button type="button" className="btn" disabled={!paint.canUndo} onClick={paint.undo} title={paint.undoLabel ? `Undo: ${paint.undoLabel} (Ctrl+Z)` : 'Nothing to undo'}>
-              Undo{paint.undoCount ? ` (${paint.undoCount})` : ''}
-            </button>
-            <button type="button" className="btn" disabled={!paint.canRedo} onClick={paint.redo} title={paint.redoLabel ? `Redo: ${paint.redoLabel} (Ctrl+Y)` : 'Nothing to redo'}>
-              Redo
-            </button>
             {(paint.undoLabel || paint.redoLabel) && (
               <span className="small muted">
                 {paint.undoLabel ? `Undo: ${paint.undoLabel}.` : ''} {paint.redoLabel ? `Redo: ${paint.redoLabel}.` : ''}
@@ -210,20 +234,53 @@ const SHAPE_MODES: { id: ShapeMode; label: string; hint: string }[] = [
   { id: 'flatten', label: 'Flatten', hint: 'Levels the area under the brush.' },
   { id: 'remove', label: 'Remove part', hint: 'One tap takes away a loose piece. The main body of the model stays.' },
 ]
-const SHAPE_SIZE_MIN_CM = 1
-const SHAPE_SIZE_MAX_CM = 40
+// The shape brushes stop at 1 cm: a step 4 model's points are about 1 cm apart, so a smaller brush moves one point or none.
+const SHAPE_SIZE_MIN = 0.01
+const SHAPE_SIZE_MAX = 0.4
+
+// The shape brush's controls in the brush bar on top of the 3D view.
+export function ShapeBar({ shape, onStop }: { shape: ShapeState; onStop: () => void }) {
+  const s = shape.settings
+  return (
+    <div className="brush-bar-inner" data-testid="shape-bar">
+      <div className="brush-bar-row">
+        <button type="button" className="btn" onClick={onStop}>
+          Stop shaping
+        </button>
+        <UndoRedo ed={shape} />
+      </div>
+      <div className="brush-bar-row">
+        <span className="segmented" role="radiogroup" aria-label="What the shape brush does">
+          {SHAPE_MODES.map((m) => (
+            <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={'seg' + (s.mode === m.id ? ' seg-on' : '')} onClick={() => shape.setSettings({ mode: m.id })} title={m.hint}>
+              {m.label}
+            </button>
+          ))}
+        </span>
+      </div>
+      {s.mode !== 'remove' && (
+        <div className="brush-bar-row">
+          <BrushSize radius={s.radius} min={SHAPE_SIZE_MIN} max={SHAPE_SIZE_MAX} label="Shape brush size" onChange={(radius) => shape.setSettings({ radius })} />
+          <label className="brush-range">
+            Strength {Math.round(s.strength * 100)}%
+            <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => shape.setSettings({ strength: Number(e.target.value) / 100 })} aria-label="Shape brush strength" />
+          </label>
+        </div>
+      )}
+    </div>
+  )
+}
 
 // The shape brushes, beside the paint: they move the model's surface and take away loose pieces, and save as a new
 // clean-up version. blocked is why they cannot start, or null.
-export function ShapeBrushes({ shape, shaping, onStart, onStop, onSave, saving, saveNote, blocked }: { shape: ShapeState; shaping: boolean; onStart: () => void; onStop: () => void; onSave: () => void; saving: boolean; saveNote: string | null; blocked: string | null }) {
+export function ShapeBrushes({ shape, shaping, onStart, onStop, onSave, saving, saveNote, blocked, bar }: { shape: ShapeState; shaping: boolean; onStart: () => void; onStop: () => void; onSave: () => void; saving: boolean; saveNote: string | null; blocked: string | null; bar: HTMLElement | null }) {
   const s = shape.settings
-  const cm = Math.round(s.radius * 100)
   return (
     <div className="touch-up" data-testid="shape-brushes">
       <div className="field-label">Shape</div>
       <div className="small muted">Move the surface of the model by hand. Save as a new version to keep it: the new version carries the shape on to the rig and the export. Until you save, the edits stay in this page and are lost when you leave it.</div>
       <div className="touch-up-row">
-        {!shaping ? (
+        {!shaping && (
           <button
             type="button"
             className="btn primary"
@@ -235,45 +292,19 @@ export function ShapeBrushes({ shape, shaping, onStart, onStop, onSave, saving, 
           >
             Start shaping
           </button>
-        ) : (
-          <button type="button" className="btn" onClick={onStop}>
-            Stop shaping
-          </button>
         )}
         {!shaping && blocked && <span className="small muted">{blocked}</span>}
-        {shaping && <span className="small muted">Click or drag on the model. Right-drag or two fingers turn it. Press Escape to stop.</span>}
+        {shaping && <span className="small muted">The brush settings are in the bar above the model. Click or drag on the model. Right-drag or two fingers turn it. Press Escape to stop.</span>}
       </div>
+      {shaping && (
+        <BrushBar el={bar}>
+          <ShapeBar shape={shape} onStop={onStop} />
+        </BrushBar>
+      )}
       {(shaping || shape.canUndo || shape.canRedo) && (
         <>
+          {shaping && <div className="small muted">{SHAPE_MODES.find((m) => m.id === s.mode)?.hint}</div>}
           <div className="touch-up-row">
-            <span className="segmented" role="radiogroup" aria-label="What the shape brush does">
-              {SHAPE_MODES.map((m) => (
-                <button key={m.id} type="button" role="radio" aria-checked={s.mode === m.id} className={'seg' + (s.mode === m.id ? ' seg-on' : '')} onClick={() => shape.setSettings({ mode: m.id })}>
-                  {m.label}
-                </button>
-              ))}
-            </span>
-          </div>
-          <div className="small muted">{SHAPE_MODES.find((m) => m.id === s.mode)?.hint}</div>
-          {s.mode !== 'remove' && (
-            <div className="touch-up-row">
-              <label className="small">
-                Size {cm} cm on the model{' '}
-                <input type="range" min={SHAPE_SIZE_MIN_CM} max={SHAPE_SIZE_MAX_CM} value={cm} onChange={(e) => shape.setSettings({ radius: Number(e.target.value) / 100 })} aria-label="Shape brush size in centimetres" />
-              </label>
-              <label className="small">
-                Strength {Math.round(s.strength * 100)}%{' '}
-                <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => shape.setSettings({ strength: Number(e.target.value) / 100 })} aria-label="Shape brush strength" />
-              </label>
-            </div>
-          )}
-          <div className="touch-up-row">
-            <button type="button" className="btn" disabled={!shape.canUndo} onClick={shape.undo} title={shape.undoLabel ? `Undo: ${shape.undoLabel} (Ctrl+Z)` : 'Nothing to undo'}>
-              Undo{shape.undoCount ? ` (${shape.undoCount})` : ''}
-            </button>
-            <button type="button" className="btn" disabled={!shape.canRedo} onClick={shape.redo} title={shape.redoLabel ? `Redo: ${shape.redoLabel} (Ctrl+Y)` : 'Nothing to redo'}>
-              Redo
-            </button>
             {(shape.undoLabel || shape.redoLabel) && (
               <span className="small muted">
                 {shape.undoLabel ? `Undo: ${shape.undoLabel}.` : ''} {shape.redoLabel ? `Redo: ${shape.redoLabel}.` : ''}

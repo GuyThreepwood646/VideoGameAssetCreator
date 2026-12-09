@@ -89,7 +89,8 @@ export function strokeRecordOf(s: PaintSettings): StrokeRecord {
   }
 }
 
-export const BRUSH_MIN = 0.002
+// 1 mm: a face from the clean-up step has about 400 texels across, so a 1 mm brush still covers several texels there.
+export const BRUSH_MIN = 0.001
 export const BRUSH_MAX = 0.2
 const NEW_PICTURE = 512
 

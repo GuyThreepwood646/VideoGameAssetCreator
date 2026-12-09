@@ -1,10 +1,10 @@
-// The Touch up choices show the one in use: What to paint, and the brush mode (WP-32 review). The selected button is
+// The Touch up choices in the brush bar show the one in use: What to paint, and the brush mode (WP-32 review). The selected button is
 // the one with aria-checked and the seg-on class, the class the segmented controls style as selected.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { TouchUp } from '../src/pipeline/views/TouchUp'
+import { PaintBar } from '../src/pipeline/views/TouchUp'
 import { DEFAULT_PAINT, type PaintSettings } from '../src/paint/paintSession'
 import type { PaintState } from '../src/paint/usePaint'
 
@@ -47,7 +47,7 @@ function selectedIn(html: string, group: string): { label: string; styled: boole
 
 test('the What to paint choice shows the picture in use, whichever one was picked last', () => {
   for (const [target, label] of [['colour', 'Colour'], ['shine', 'Shine'], ['metal', 'Metal'], ['colour', 'Colour']] as const) {
-    const html = renderToStaticMarkup(createElement(TouchUp, { paint: paintWith({ ...DEFAULT_PAINT, target }), painting: true, onStart: () => {}, onStop: () => {}, onSave: () => {}, saving: false, saveNote: null }))
+    const html = renderToStaticMarkup(createElement(PaintBar, { paint: paintWith({ ...DEFAULT_PAINT, target }), onStop: () => {} }))
     const sel = selectedIn(html, 'What to paint')
     assert.equal(sel.count, 1, 'exactly one picture is selected')
     assert.equal(sel.label, label, `the selected picture is ${label}`)
@@ -57,7 +57,7 @@ test('the What to paint choice shows the picture in use, whichever one was picke
 
 test('the brush mode shows the mode in use', () => {
   for (const mode of ['paint', 'smudge', 'fill', 'erase', 'pick'] as const) {
-    const html = renderToStaticMarkup(createElement(TouchUp, { paint: paintWith({ ...DEFAULT_PAINT, mode }), painting: true, onStart: () => {}, onStop: () => {}, onSave: () => {}, saving: false, saveNote: null }))
+    const html = renderToStaticMarkup(createElement(PaintBar, { paint: paintWith({ ...DEFAULT_PAINT, mode }), onStop: () => {} }))
     const sel = selectedIn(html, 'What the brush does')
     assert.equal(sel.count, 1)
     assert.ok(sel.styled, `mode ${mode} is drawn as selected`)
