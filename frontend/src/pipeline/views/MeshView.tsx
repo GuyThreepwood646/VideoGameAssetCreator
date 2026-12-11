@@ -103,6 +103,8 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
         : null
   // "Describe a change" marks with a brush of its own; while it does, the other brushes step aside.
   const [mark, setMark] = useState<MarkTool | null>(null)
+  // The brush bar on top of the 3D view, where the brush in use puts its controls (BrushBar.tsx).
+  const [brushBar, setBrushBar] = useState<HTMLDivElement | null>(null)
   const describeBlocked = paintHere && (paint.canUndo || paint.dirty)
     ? 'Your paint is showing. Save it as a new version or undo it first.'
     : shapeHeld
@@ -196,7 +198,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
   return (
     <div className="mesh-view" onPointerDownCapture={activate} onFocusCapture={activate}>
       {glb ? (
-        <Viewer url={glb} glowUrl={version.stage === 'prep' ? libraryUrl(version.files.emission) : null} height={440} tool={mark?.tool ?? shapeTool ?? paintTool} onToolExit={() => {
+        <Viewer url={glb} glowUrl={version.stage === 'prep' ? libraryUrl(version.files.emission) : null} height={440} barRef={canPaint ? setBrushBar : undefined} tool={mark?.tool ?? shapeTool ?? paintTool} onToolExit={() => {
           mark?.stop()
           setPainting(false)
           setShaping(false)
@@ -204,7 +206,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
       ) : (
         <div className="placeholder-box">No 3D model in this version.</div>
       )}
-      {/* While shaping, the paint panel steps aside so the shape controls sit right under the model on a narrow window. */}
+      {/* While shaping or marking, the paint panel steps aside; the brush in use has its controls in the bar on the view. */}
       {canPaint && !shaping && !mark && (
         <TouchUp
           paint={paint}
@@ -218,6 +220,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
           saving={saving}
           saveNote={saveNote}
           shapeHeld={shapeHeld}
+          bar={brushBar}
         />
       )}
       {canPaint && !mark && (
@@ -233,6 +236,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
           saving={shapeSaving}
           saveNote={shapeNote}
           blocked={shapeBlocked}
+          bar={brushBar}
         />
       )}
       {canPaint && (
@@ -249,6 +253,7 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
             setMark(next)
           }}
           onSaved={onChanged}
+          bar={brushBar}
         />
       )}
       {version.stage === 'prep' && version.metrics?.shape_log != null && <ShapeLogNote log={version.metrics.shape_log as ShapeLog} />}

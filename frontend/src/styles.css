@@ -1486,6 +1486,102 @@ button.btn-lg {
   width: 100%;
   height: 100%;
 }
+/* The brush bar (pipeline/views/BrushBar.tsx): the controls of the brush in use, between the view's toolbar and the
+   model, so nothing covers what is painted. Rows wrap on a narrow window; every control is at least 44 px for touch. */
+.viewer-with-bar {
+  grid-template-rows: auto auto 1fr;
+}
+.brush-bar {
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  padding: var(--s1) var(--s2);
+}
+.brush-bar:empty {
+  display: none;
+}
+.brush-bar-inner {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  column-gap: var(--s3);
+  row-gap: var(--s1);
+}
+.brush-bar-more {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.brush-bar-more[hidden] {
+  display: none;
+}
+.brush-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  max-width: 100%;
+}
+.brush-bar .btn,
+.brush-bar .segmented > .seg {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+}
+/* The choices wrap onto a second line on a narrow window, so every one stays in sight. */
+.brush-bar .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.brush-bar .segmented > .seg {
+  white-space: nowrap;
+}
+.brush-size,
+.brush-range,
+.brush-colour,
+.brush-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  font-size: var(--fs-sm);
+}
+/* The size slider takes the room left in its row, so colour and size share a row on a phone. */
+.brush-size {
+  flex: 1 1 240px;
+  max-width: 440px;
+}
+.brush-bar .brush-step {
+  justify-content: center;
+  font-size: var(--fs-md, 16px);
+  font-weight: 600;
+}
+.brush-size input[type='range'] {
+  flex: 1 1 80px;
+  width: 80px;
+  min-height: 44px;
+}
+.brush-range input[type='range'] {
+  min-height: 44px;
+  width: 160px;
+  max-width: 40vw;
+}
+.brush-colour input[type='color'] {
+  width: 44px;
+  height: 44px;
+}
+.brush-check input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+}
+.brush-size-value {
+  min-width: 3.6em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .canvas-host canvas:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
