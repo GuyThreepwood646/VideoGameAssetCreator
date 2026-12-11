@@ -93,17 +93,14 @@ class Sheets:
 def run_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer, card: str | None = "b"):
     from vgac.stages import face_detail
 
-    async def live(sc):
-        return card
-
-    async def claim(sc, home, step=""):
-        return None
+    async def hold(sc, step, message="", first=None):
+        # face_detail.hold_card: the card to draw on and its lease (None, None without a card); no lease here
+        return (card, None) if card else (None, None)
 
     async def draw(sc, graph, sheet, tag, *a, **k):
         return answer()
 
-    monkeypatch.setattr(face_detail, "live_image_instance", live)
-    monkeypatch.setattr(face_detail, "claim_card", claim)
+    monkeypatch.setattr(face_detail, "hold_card", hold)
     monkeypatch.setattr(evenlight, "_card", draw)
     monkeypatch.setattr(unshaded, "skin_of", lambda im: None)
     path, step1 = tmp_path / "front.png", tmp_path / "step1.png"

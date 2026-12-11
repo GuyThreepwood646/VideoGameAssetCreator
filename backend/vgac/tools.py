@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+from . import heavywork
 from .config import BLENDER_SCRIPTS_DIR, Settings
 
 
@@ -45,7 +46,14 @@ async def in_thread(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
 
 def run_process(cmd: list[str], log_path: Path | None = None, timeout: float | None = None,
                 on_start: Callable[[subprocess.Popen], None] | None = None, cwd: Path | None = None) -> str:
-    """Run a command, return its combined output, raise ToolError on a non-zero exit."""
+    """Run a command, return its combined output, raise ToolError on a non-zero exit. Every Blender and Unity run goes
+    through here, so the process only starts once a heavy-work slot is free (heavywork.py) and gives it back at the end."""
+    with heavywork.heavy():
+        return _run_process(cmd, log_path, timeout, on_start, cwd)
+
+
+def _run_process(cmd: list[str], log_path: Path | None, timeout: float | None,
+                 on_start: Callable[[subprocess.Popen], None] | None, cwd: Path | None) -> str:
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(cwd) if cwd else None,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if on_start:

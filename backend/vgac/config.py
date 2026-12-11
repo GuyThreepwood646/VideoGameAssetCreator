@@ -130,6 +130,9 @@ class Settings(BaseModel):
     # Folder of the hand-made creature clips (CC0 Mesh2Motion .glb files, fetched by setup\Setup-Extras.ps1 -Packs).
     creature_clips_dir: Path | None = None
     min_free_ram_gb: float = Field(default=24, ge=0)
+    # How many heavy processor steps (Blender, the Unity import, CoACD, texture passes) run at once across all jobs
+    # (heavywork.py); the rest wait their turn. Without a limit they slow each other down far more than they gain.
+    heavy_work_slots: int = Field(default=2, ge=1)
     # How many clean-ups (and other long host jobs) run at once on this computer. 1: one at a time, as measured safe.
     # More only after a measurement on this machine (memory, Blender, the cards a clean-up borrows).
     host_cleanup_workers: int = Field(default=1, ge=1, le=3)

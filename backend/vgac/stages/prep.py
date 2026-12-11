@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -287,7 +287,7 @@ async def shrink_after_paint(sc: StageContext, out: Path, current: dict[str, Pat
     sc.register("report", sc.dir / "prep_report.json")
     # The maps were baked onto the shrunk model (out), so that is the bake reference the layout check compares against
     # (the same rule as the normal flow: bake_glb = out once rebaked). The painted full-detail model is the bake source only.
-    result = await asyncio.to_thread(texture_pass, out, out, maps, sc.dir, tex, delight, pbr_fix, True, look, light_after)
+    result = await heavywork.to_thread(texture_pass, out, out, maps, sc.dir, tex, delight, pbr_fix, True, look, light_after)
     for key, p in result["files"].items():
         sc.register(key, p)
     sc.set_metrics(**result["metrics"])
@@ -477,7 +477,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         # cannot be made the light removal runs after it instead.
         even = evenfinish.wanted(params, bool(sc.category.get("even_finish")), (mesh_v.metrics or {}).get("engine") if mesh_v else None)
         light_after = surface["delight"] == "remove" and (srcproject.on(params, sc.asset.category, look) or even)
-        result = await steptime.run(sc, "texture_pass", asyncio.to_thread(texture_pass, out, bake_glb, maps, sc.dir, tex, surface["delight"],
+        result = await steptime.run(sc, "texture_pass", heavywork.to_thread(texture_pass, out, bake_glb, maps, sc.dir, tex, surface["delight"],
                                                                          surface["pbr_fix"], rebaked, look, light_after))
         for key, p in result["files"].items():
             sc.register(key, p)

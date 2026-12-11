@@ -296,6 +296,29 @@ def spread_by_load(chosen: str, candidates: list[str], load: dict[str, tuple[int
     return best
 
 
+# Soonest finish (JobQueue.soonest): a new job goes to the card that should finish it first, counting what each card
+# still has to do (its running job's time left, its queued jobs, other senders' prompts) plus this job's own time on
+# that card, from that card's history (the cards are not equally fast). The person's default card, or the step's usual
+# one, keeps the job unless another card beats it by this much, so a small difference in estimates moves nothing.
+SOONER_MARGIN_SECONDS = 60.0
+SOONER_MARGIN_SHARE = 0.15
+FOREIGN_PROMPT_SECONDS = 120.0  # a guess for one prompt another sender put on a card: its length is not known
+LENT_LEFT_SECONDS = 90.0        # a card lent or held for another job's pictures: about this long until it is back
+UNKNOWN_JOB_SECONDS = 120.0     # a job kind with no history and no stated estimate
+
+
+def able_cards(stage: str, category: str, settings: Settings, disabled: Any = (),
+               allowed_kinds: dict[str, Any] | None = None) -> list[str]:
+    """The cards that may run `stage` now, in the order the config lists them: on, allowed that kind of work by the
+    person, and capable (the same test route() makes). Empty for host steps."""
+    if preferred_instance(stage, category, settings) == HOST:
+        return []
+    off = set(disabled or ())
+    need = capability_for(stage, category)
+    return [n for n in settings.instances
+            if n not in off and kind_allowed(n, need, allowed_kinds) and need in capabilities(n, settings)]
+
+
 def configured_card_can(capability: str, settings: Settings | None = None) -> bool:
     """Whether any configured graphics card can run `capability` (instance_capabilities), whether it is on or off."""
     settings = settings or get_settings()
@@ -515,6 +538,23 @@ STEP2_PREFIX = "turnaround."  # step 2's jobs, which borrow a card for their who
 # engine_room_gb() cannot count them as room (live check 2026-11-13: an idle 3060 holding the drawing model read 3.1
 # GB). Seconds to wait after /free before measuring again.
 LEND_FREE_SETTLE_SECONDS = 2.0
+# A host step that draws on a card (the clean-up's sharpening, face close-ups, finish passes) waits for one of the cards
+# it may use to be free, then holds it (JobQueue.wait_for_card). Its work is short, so a waiting host step gets the
+# next card that frees up ahead of the card's own queue. After this long it draws on its first card anyway, as before,
+# so a clean-up never stalls behind a long run of builds.
+HOST_CARD_WAIT_SECONDS = 900.0
+CARD_WAIT_TICK_SECONDS = 5.0  # how often a waiting step's progress line is refreshed and a Stop is noticed
+
+
+@dataclass
+class CardWaiter:
+    """A running job waiting for one of `cards` to be free (JobQueue.wait_for_card); resolved with the Lease."""
+    job_id: str
+    borrower: str
+    kind: str
+    step: str
+    cards: list[str]
+    future: "asyncio.Future[Lease]"
 
 
 def engine_room_gb(summary: dict[str, Any] | None) -> float | None:
@@ -644,6 +684,10 @@ class JobContext:
     # and only= (that card and no other); returns (Lease or None, the plain reason when None). None: this job cannot
     # borrow (tests).
     borrow: Callable[..., Awaitable[tuple["Lease | None", str]]] | None = None
+    # Wait for one of several cards to be free and hold it (JobQueue.wait_for_card): awaited with kind=, cards= (in
+    # order of preference), step=, timeout= and on_tick= (called with the seconds waited); returns (Lease or None, why).
+    # None: this job cannot wait for a card (tests).
+    wait_card: Callable[..., Awaitable[tuple["Lease | None", str]]] | None = None
     # The prompts this job has sent to the cards, (client, prompt_id): a stop withdraws these (comfy.withdraw_job_prompts).
     prompts: list[tuple[ComfyClient, str]] = field(default_factory=list)
 
@@ -682,25 +726,38 @@ HOST_MAIN = "main"    # the host's first worker once a quick one exists: it take
 
 
 RIG_PASS_LIMIT = 2  # rig jobs that may go ahead of one waiting long job on a card, then the long job goes
+# Quick jobs that may go ahead of one waiting long job, in all. A first picture or a picture check takes seconds and a
+# rig a minute or two, against several minutes for side views and 8 to 12 for a 3D build, so a few going first cost
+# the long job little and save each of them a long wait; the limit keeps a steady stream from holding it back for good.
+QUICK_PASS_LIMIT = 6
+
+
+def is_quick(kind: str) -> bool:
+    """A job kind that takes seconds to a couple of minutes on a card: step 1 pictures (made, changed or adjusted),
+    the local picture judge, and rigging."""
+    stage, op, _ = parse_kind(kind)
+    return stage in ("concept", "rig") or op == "judge"
 
 
 def _card_pick(db: Any, rows: list[Any], passed: dict[str, int]) -> tuple[str | None, str | None]:
     """(job to start, the longer job it goes ahead of or None) among a card's queued jobs `rows` (oldest first, already
-    limited to what the card may run). First come, first served, except that a rig job (1 to 2 minutes) goes ahead of
-    the long jobs queued before it (a 3D build takes 8 to 12; in round 4 rigs waited behind other characters' builds),
-    unless an earlier job of its own asset is still queued or running (its build), and at most RIG_PASS_LIMIT rigs go
-    ahead of the same waiting job. A running job is never interrupted: the rig starts when the card is next free."""
+    limited to what the card may run). First come, first served, except that a quick job (is_quick: a step 1 picture,
+    a picture check, a rig) goes ahead of the long jobs queued before it, unless an earlier job of its own asset is
+    still queued or running (it depends on that), at most RIG_PASS_LIMIT rigs and QUICK_PASS_LIMIT quick jobs in all
+    ahead of the same waiting job. Quick jobs keep their own order. A running job is never interrupted: the quick job
+    starts when the card is next free."""
     if not rows:
         return None, None
     head = rows[0]
-    if head.kind.startswith("rig.") or passed.get(head.id, 0) >= RIG_PASS_LIMIT:
+    if is_quick(head.kind) or passed.get(head.id, 0) >= QUICK_PASS_LIMIT:
         return head.id, None
+    rigs = passed.get(("rig", head.id), 0)
     for r in rows[1:]:
-        if not r.kind.startswith("rig."):
+        if not is_quick(r.kind) or (r.kind.startswith("rig.") and rigs >= RIG_PASS_LIMIT):
             continue
         earlier = db.scalar(select(func.count()).select_from(Job).where(
             Job.asset_id == r.asset_id, Job.id != r.id, Job.status.in_(("queued", "running")),
-            Job.created_at < r.created_at, ~Job.kind.startswith("rig."))) if r.asset_id is not None else 0
+            Job.created_at < r.created_at)) if r.asset_id is not None else 0
         if not earlier:
             return r.id, head.id
     return head.id, None
@@ -772,7 +829,7 @@ class InstanceWorker:
     # The job this card is lent to (JobQueue.lend): while set the worker picks nothing.
     lent_to: str | None = None
     # Rig jobs started ahead of a waiting long job, by the long job's id (_card_pick), and the pass picked last.
-    _passed: dict[str, int] = field(default_factory=dict)
+    _passed: dict[Any, int] = field(default_factory=dict)
     _pass_note: tuple[str, str] | None = None
     # Awaited when the worker holds a job because free RAM is under the floor: lets idle engines give back the models
     # they keep cached (JobQueue.release_cached_ram).
@@ -783,6 +840,10 @@ class InstanceWorker:
     after_job: Callable[[str], None] | None = None
     # While this card is lent: takes it back when a waiting step needs it (JobQueue.recall_lent).
     recall: Callable[[], None] | None = None
+    # Between jobs: hands this card to a step waiting for one (JobQueue.handoff); True when it did.
+    handoff: Callable[[], bool] | None = None
+    # Waiting for a free card and holding it (JobQueue.wait_for_card), for the jobs this worker runs.
+    wait_card: Callable[..., Awaitable[tuple["Lease | None", str]]] | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task | None = None
     _job_task: asyncio.Task | None = None
@@ -815,7 +876,8 @@ class InstanceWorker:
                               .order_by(Job.created_at, Job.id).limit(500)).all()
             if self.allows is not None:
                 rows = [r for r in rows if self._allowed(r.kind)]
-            for k in [k for k in self._passed if k not in {r.id for r in rows}]:
+            ids = {r.id for r in rows}
+            for k in [k for k in self._passed if (k[1] if isinstance(k, tuple) else k) not in ids]:
                 del self._passed[k]
             pick, ahead_of = _card_pick(db, rows, self._passed)
             self._pass_note = (pick, ahead_of) if ahead_of else None
@@ -830,6 +892,8 @@ class InstanceWorker:
                 if self.paused or self.disabled or self.lent_to is not None or (self.blocked is not None and self.blocked()):
                     await self._sleep(2.0)
                     continue
+                if self.handoff is not None and self.handoff():
+                    continue  # lent to a waiting step: the loop above sleeps until it is handed back
                 job_id = self._next_queued()
                 if job_id is None and self.share is not None:
                     job_id = self.share()
@@ -951,8 +1015,11 @@ class InstanceWorker:
             job.message = "starting"
             cardlog.start_own(job)
             if self._pass_note is not None and self._pass_note[0] == job_id:
-                # a rig job started ahead of a longer one that was waiting: count it against that one's limit
-                self._passed[self._pass_note[1]] = self._passed.get(self._pass_note[1], 0) + 1
+                # a quick job started ahead of a longer one that was waiting: count it against that one's limits
+                ahead = self._pass_note[1]
+                self._passed[ahead] = self._passed.get(ahead, 0) + 1
+                if job.kind.startswith("rig."):
+                    self._passed[("rig", ahead)] = self._passed.get(("rig", ahead), 0) + 1
                 self._pass_note = None
             db.commit()
             kind = job.kind
@@ -1033,6 +1100,14 @@ class InstanceWorker:
                 return lend(here, job_id, kind or job_kind, avoid, only, step=step, claimed=claimed)
 
             ctx.borrow = borrow
+        if self.wait_card is not None:
+            wait_card, here_w = self.wait_card, self.name
+
+            def wait(kind: str, cards: list[str], step: str = "", timeout: float = HOST_CARD_WAIT_SECONDS,
+                     on_tick: Callable[[float], None] | None = None) -> Awaitable[tuple[Lease | None, str]]:
+                return wait_card(here_w, job_id, kind, cards, step=step, timeout=timeout, on_tick=on_tick)
+
+            ctx.wait_card = wait
         self.current_ctx = ctx
 
         async def tick() -> None:
@@ -1226,6 +1301,8 @@ class JobQueue:
         self.supervisor: Supervisor | None = None
         # Cards lent to running jobs, by card (lend).
         self.leases: dict[str, Lease] = {}
+        # Running jobs waiting for a free card, oldest first (wait_for_card); a card's worker serves them between jobs.
+        self.card_waiters: list[CardWaiter] = []
         self._idle_task: asyncio.Task | None = None
         self._locate_task: asyncio.Task | None = None
         # Work other senders hold in each card's engine: card -> (count, time.monotonic() of the reading). A card whose
@@ -1266,9 +1343,11 @@ class JobQueue:
         # The host runs two jobs at most: the clean-up and the like on its main worker, an export on a second one, so
         # a short job does not wait behind another asset's clean-up. Each still takes the free-memory check first.
         self.quick = InstanceWorker(name=HOST, settings=self.settings, clients=self.clients, lane=HOST_QUICK,
-                                    on_rerouted=self._after_reroute, lend=self.lend, after_job=self.end_leases)
+                                    on_rerouted=self._after_reroute, lend=self.lend, after_job=self.end_leases,
+                                    wait_card=self.wait_for_card)
         self.extra = [InstanceWorker(name=HOST, settings=self.settings, clients=self.clients, lane=HOST_MAIN,
-                                     on_rerouted=self._after_reroute, lend=self.lend, after_job=self.end_leases)
+                                     on_rerouted=self._after_reroute, lend=self.lend, after_job=self.end_leases,
+                                     wait_card=self.wait_for_card)
                       for _ in range(max(1, self.settings.host_cleanup_workers) - 1)]
         for name in list(self.settings.instances) + [HOST]:
             gpu = name in self.settings.instances
@@ -1281,6 +1360,7 @@ class JobQueue:
                 blocked=(lambda n=name: self._start_failed(n)) if gpu else None,
                 share=(lambda n=name: self.take_shared(n)) if gpu else None,
                 recall=(lambda n=name: self.recall_lent(n)) if gpu else None,
+                handoff=(lambda n=name: self.handoff(n)) if gpu else None, wait_card=self.wait_for_card,
                 lend=self.lend, after_job=self.end_leases, ram_short=self.release_cached_ram)
         if self.disabled or any(k != set(KIND_GROUPS) for k in self.allowed_kinds.values()):
             log.info("graphics cards turned off in the app: %s; allowed kinds: %s", sorted(self.disabled),
@@ -1413,10 +1493,73 @@ class JobQueue:
                 log.info("%s step sent to card %s instead of %s: %s holds other work (%s other, %s of ours), %s has %s and %s",
                          stage, spread, target, target, load[target][0], load[target][1],  # type: ignore[index]
                          spread, load[spread][0], load[spread][1])  # type: ignore[index]
-                return spread, None
+                target = spread
+            if target in self.settings.instances and stage != JUDGE:
+                try:
+                    cards = able_cards(stage, category, self.settings, off, self.allowed_kinds)
+                    target = self.soonest(target, cards, stage, category, params)
+                except Exception:  # noqa: BLE001 - an estimate problem never stops a job
+                    log.debug("soonest-finish choice not used", exc_info=True)
             return target, None
         preferred = preferred_instance(stage, category, self.settings)
         return preferred, self._park_message(preferred, capability_for(stage, category))
+
+    def soonest(self, chosen: str, cards: list[str], stage: str, category: str,
+                params: dict[str, Any] | None = None) -> str:
+        """The card in `cards` that should finish a new `stage` job first (see SOONER_MARGIN_SECONDS); `chosen` (the
+        default card, the step's usual card or the load spread's pick) unless another beats it by the margin. Only
+        cards in `cards` are considered, which route()'s own tests produced, so cards that are off or not allowed the
+        work are never chosen, and with one card there is nothing to choose."""
+        if chosen not in cards or len(cards) < 2:
+            return chosen
+        # A card whose engine gave no fresh answer may be down: it is not moved to (once any card has been read).
+        now = time.monotonic()
+        if self.foreign:
+            cards = [n for n in cards if n == chosen
+                     or (n in self.foreign and now - self.foreign[n][1] <= LOAD_STALE_SECONDS)]
+            if len(cards) < 2:
+                return chosen
+        kind = f"material.{stage}.run" if category == "material" else f"{stage}.run"
+        with session_factory()() as db:
+            finish = {n: self.backlog_seconds(db, n) + self._run_seconds(db, kind, category or None, n, {}) for n in cards}
+        best = min(cards, key=lambda n: (finish[n], n != chosen))
+        gain = finish[chosen] - finish[best]
+        if best == chosen or gain < max(SOONER_MARGIN_SECONDS, SOONER_MARGIN_SHARE * finish[chosen]):
+            return chosen
+        log.info("%s step sent to card %s instead of %s: expected to finish in %.0f s there against %.0f s",
+                 stage, best, chosen, finish[best], finish[chosen])
+        return best
+
+    def _run_seconds(self, db: Any, kind: str, category: str | None, card: str, cache: dict[Any, float]) -> float:
+        key = (kind, category, card)
+        if key not in cache:
+            cache[key] = estimates.card_seconds(db, kind, category, card) or UNKNOWN_JOB_SECONDS
+        return cache[key]
+
+    def backlog_seconds(self, db: Any, card: str) -> float:
+        """Seconds of work card `card` has before a new job would start there: its running job's time left, its
+        queued jobs, a lent or held card's time until it is back, and other senders' prompts on its engine."""
+        cache: dict[Any, float] = {}
+        cats = {}
+        total = 0.0
+        rows = db.execute(select(Job.id, Job.kind, Job.status, Job.started_at, Job.asset_id).where(
+            Job.instance == card, Job.status.in_(("queued", "running")))).all()
+        for r in rows:
+            if r.asset_id not in cats:
+                a = db.get(Asset, r.asset_id) if r.asset_id else None
+                cats[r.asset_id] = a.category if a is not None else None
+            expected = self._run_seconds(db, r.kind, cats[r.asset_id], card, cache)
+            if r.status == "running" and r.started_at is not None:
+                elapsed = max(0.0, (utcnow() - r.started_at).total_seconds())
+                total += estimates.seconds_left(expected, elapsed)
+            else:
+                total += expected
+        if card in self.leases:
+            total += LENT_LEFT_SECONDS
+        got = self.foreign.get(card)
+        if got is not None and time.monotonic() - got[1] <= LOAD_STALE_SECONDS:
+            total += got[0] * FOREIGN_PROMPT_SECONDS
+        return total
 
     def _park_message(self, instance: str, capability: str) -> str:
         if instance in self.disabled:
@@ -2077,6 +2220,109 @@ class JobQueue:
             self.publish_gpus()
             return lease, ""
         return None, "; ".join(reasons)
+
+    # --- a step waiting for a free card ------------------------------------------------------------------------------
+
+    def _hold_refusal(self, name: str, kind: str) -> str | None:
+        """Why `name` cannot be held now for a waiting step of `kind`, or None. Like _lend_refusal, but work queued on
+        the card or elsewhere does not count: the waiting step goes ahead of it (its work is short), between jobs."""
+        gpu = gpu_name(name, self.settings)
+        w = self.workers.get(name)
+        if name not in self.settings.instances:
+            return f"{name} is not a graphics card"
+        if name in self.disabled:
+            return f"{gpu} is turned off"
+        if self._start_failed(name):
+            return f"the graphics engine on {gpu} could not be started"
+        if w is None or w.paused:
+            return f"the queue of {gpu} is paused"
+        if not self._can_take(name, kind):
+            return f"{gpu} is not allowed to draw pictures"
+        if w.current_job_id is not None:
+            return f"{gpu} is busy with another step"
+        if w.lent_to is not None or name in self.leases:
+            return f"{gpu} is already helping another step"
+        if self.supervisor is not None and self.supervisor.starting(name):
+            return f"the graphics engine on {gpu} is starting"
+        return None
+
+    def _hold(self, name: str, waiter: CardWaiter) -> Lease:
+        """Mark `name` held by the waiting job and return the lease (no awaits: callers check and hold in one step)."""
+        w = self.workers[name]
+        lease = Lease(instance=name, job_id=waiter.job_id, client=self.clients[name], gpu=gpu_name(name, self.settings),
+                      _give_back=self._give_back, kind=waiter.kind, step=waiter.step, claimed=True,
+                      borrower=waiter.borrower)
+        lease.granted_at = time.monotonic()
+        lease.started = cardlog.utcnow().isoformat()
+        w.lent_to = waiter.job_id
+        self.leases[name] = lease
+        if self.supervisor is not None:
+            self.supervisor.touch(name)
+        log.info("graphics card %s held for job %s on %s (%s)", name, waiter.job_id[:8], waiter.borrower,
+                 waiter.step or waiter.kind)
+        self.publish_gpus()
+        return lease
+
+    def handoff(self, name: str) -> bool:
+        """Called by card `name`'s worker between jobs: the oldest step waiting for a card it may use gets this one.
+        True when the card was handed over."""
+        for waiter in list(self.card_waiters):
+            if waiter.future.done():
+                self.card_waiters.remove(waiter)
+                continue
+            if name in waiter.cards and self._hold_refusal(name, waiter.kind) is None:
+                self.card_waiters.remove(waiter)
+                waiter.future.set_result(self._hold(name, waiter))
+                return True
+        return False
+
+    async def wait_for_card(self, borrower: str, job_id: str, kind: str, cards: list[str], step: str = "",
+                            timeout: float = HOST_CARD_WAIT_SECONDS,
+                            on_tick: Callable[[float], None] | None = None) -> tuple[Lease | None, str]:
+        """Hold one of `cards` (in order of preference) for the running job `job_id`: the first that is free now, else
+        the first to come free (its worker hands it over between jobs, ahead of its own queue). Only cards that are on,
+        not failed, not paused and allowed `kind` of work are ever held, so the person's card settings apply as they
+        do to routing. (None, why) after `timeout` seconds or when no card in `cards` can be used at all.
+        `on_tick(seconds waited)` runs every CARD_WAIT_TICK_SECONDS; it may raise (a Stop) to end the wait."""
+        usable = [n for n in cards if n in self.settings.instances and n not in self.disabled
+                  and not self._start_failed(n) and self._can_take(n, kind)]
+        if not usable:
+            return None, "no graphics card that may do this work is on"
+        waiter = CardWaiter(job_id=job_id, borrower=borrower, kind=kind, step=step, cards=usable,
+                            future=asyncio.get_running_loop().create_future())
+        for name in usable:
+            if self._hold_refusal(name, kind) is None:
+                return self._hold(name, waiter), ""
+        self.card_waiters.append(waiter)
+        for name in usable:
+            self.wake(name)
+        t0 = time.monotonic()
+        try:
+            while True:
+                left = timeout - (time.monotonic() - t0)
+                if left <= 0 or waiter.future.done():
+                    break
+                try:
+                    await asyncio.wait_for(asyncio.shield(waiter.future), min(CARD_WAIT_TICK_SECONDS, left))
+                except asyncio.TimeoutError:
+                    if on_tick is not None:
+                        on_tick(time.monotonic() - t0)
+        except BaseException:
+            # A Stop (or any error) while waiting: a card handed over at that moment goes straight back.
+            self._drop_waiter(waiter, give_back=True)
+            raise
+        self._drop_waiter(waiter, give_back=False)
+        if waiter.future.done() and not waiter.future.cancelled():
+            return waiter.future.result(), ""
+        return None, "every card it may use stayed busy"
+
+    def _drop_waiter(self, waiter: CardWaiter, give_back: bool) -> None:
+        if waiter in self.card_waiters:
+            self.card_waiters.remove(waiter)
+        if not waiter.future.done():
+            waiter.future.cancel()
+        elif give_back and not waiter.future.cancelled():
+            waiter.future.result().give_back()
 
     def recall_lent(self, name: str) -> None:
         """Take a lent card back from step 2 when a waiting step would run on it: one queued on it, or, with sharing

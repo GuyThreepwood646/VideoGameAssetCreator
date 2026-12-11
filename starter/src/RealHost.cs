@@ -11,6 +11,43 @@ using System.Threading;
 
 namespace Vgac.Starter
 {
+    // Keeps runtime/logs/backend.log from growing without limit: before each start a log over the size limit is moved up
+    // a chain (backend.log -> backend.1.log, backend.1.log -> backend.2.log, ...), keeping at most KeepOld old files, so
+    // the new backend writes into a small file. Never fails the start: a file still open (an old backend) is left as it is.
+    public static class BackendLogRoll
+    {
+        public const long MaxBytes = 50L * 1024 * 1024;   // a log over this size is rolled at launch
+        public const int KeepOld = 4;                      // backend.1.log .. backend.4.log; the oldest is deleted
+
+        // Returns a one-line note for the launcher's log when the roll failed, null when it worked or was not needed.
+        public static string Roll(string logFile, long maxBytes, int keepOld)
+        {
+            try
+            {
+                if (!File.Exists(logFile) || new FileInfo(logFile).Length <= maxBytes) return null;
+                // A running backend holds the log open without delete sharing; this open finds that before any file moves.
+                using (new FileStream(logFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                string dir = Path.GetDirectoryName(logFile);
+                string name = Path.GetFileNameWithoutExtension(logFile);
+                string ext = Path.GetExtension(logFile);
+                // Each step frees the name the next one moves onto, so nothing is overwritten.
+                string oldest = Path.Combine(dir, name + "." + keepOld + ext);
+                if (File.Exists(oldest)) File.Delete(oldest);
+                for (int i = keepOld - 1; i >= 1; i--)
+                {
+                    string from = Path.Combine(dir, name + "." + i + ext);
+                    if (File.Exists(from)) File.Move(from, Path.Combine(dir, name + "." + (i + 1) + ext));
+                }
+                File.Move(logFile, Path.Combine(dir, name + ".1" + ext));
+                return null;
+            }
+            catch (Exception e)
+            {
+                return "backend.log was not rolled (" + e.Message + "); the new backend writes into the same file";
+            }
+        }
+    }
+
     public class RealHost : IHost, IAbortable
     {
         volatile Process current;     // the setup program running now (uv, npm), so quitting can stop it
@@ -379,6 +416,9 @@ namespace Vgac.Starter
                 env["VGAC_LAUNCHER_RESTART"] = "1";   // the backend may ask this launcher for a restart (backend/vgac/restart.py)
                 foreach (KeyValuePair<string, string> kv in NextEnv) env[kv.Key] = kv.Value;
                 NextEnv = new Dictionary<string, string>();
+                // Rolled before the start so the new backend's log begins small; a failed roll is noted and the start goes on.
+                string rolled = BackendLogRoll.Roll(LogFile, BackendLogRoll.MaxBytes, BackendLogRoll.KeepOld);
+                if (rolled != null) log.Line(rolled);
                 NativeProcess.Started s;
                 try { s = NativeProcess.Start(L.VenvPython, args, Path.Combine(L.ProjectRoot, "backend"), LogFile, env); }
                 catch (Exception e)

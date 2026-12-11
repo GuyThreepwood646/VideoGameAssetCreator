@@ -186,6 +186,22 @@ async def take_card(sc: Any) -> tuple[str, Any]:
 
     from .stages import face_detail
 
+    wait = getattr(getattr(sc, "ctx", None), "wait_card", None)
+    if wait is not None:
+        # The queue hands over the first of these cards to come free, ahead of its own queue (jobs.wait_for_card).
+        live = [c for c in face_detail.image_instances(sc) if (await sc.client(c).vram_summary()).get("reachable")]
+        if not live:
+            raise NoAnswer("no_card", "no card that draws pictures answers")
+
+        def tick(seconds: float) -> None:
+            sc.ctx.progress(None, f"Looking for the lit parts: waiting for a free graphics card, {int(seconds)} s "
+                                  f"(at most {BUSY_SECONDS // 60} min)")
+            sc.ctx.check_cancelled()
+
+        lease, why = await wait(kind=face_detail.LEND_KIND, cards=live, step="glow map", timeout=BUSY_SECONDS, on_tick=tick)
+        if lease is None:
+            raise NoAnswer("busy", f"the card stayed busy: {why}")
+        return lease.instance, lease
     borrow = getattr(getattr(sc, "ctx", None), "borrow", None)
     can = borrow is not None and "only" in inspect.signature(borrow).parameters
     t0 = time.monotonic()

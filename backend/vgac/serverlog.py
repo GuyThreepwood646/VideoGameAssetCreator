@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import quote
@@ -20,6 +21,21 @@ loop_log = logging.getLogger("vgac.loop")
 
 LOOP_INTERVAL = 0.25  # seconds between the watcher's wake-ups
 LOOP_HOLD_LIMIT = 0.5  # a wake this many seconds late (or more) is written as a held loop
+
+# GET paths the app window polls all the time (/api/suggest about six times a second). A successful, quick answer
+# to one of these is routine and would fill backend.log within days, so its access line is dropped. Errors, slow
+# answers, POSTs and every other path are still logged. Patterns are matched against the whole path.
+QUIET_GET_PATHS = (
+    r"/",
+    r"/api/suggest",
+    r"/api/health",
+    r"/api/gpus",
+    r"/api/setup",
+    r"/api/assets/[^/]+",
+    r"/api/assets/[^/]+/autopilot",
+)
+QUIET_GET_RE = re.compile("|".join(f"(?:{p})" for p in QUIET_GET_PATHS))
+SLOW_REQUEST_MS = 1000.0  # a request that takes longer than this is logged even when it is a quiet poll
 
 
 class AccessLog:
@@ -47,9 +63,16 @@ class AccessLog:
             await self.app(scope, receive, send_wrapper)
         finally:
             ms = (time.perf_counter() - started) * 1000
-            # the path is decoded by the server, so a %0A in the URL would arrive as a newline: quote it again
-            path = quote(scope["path"], safe="/:@!$&'()*+,;=-._~")
-            access_log.info("%s %s %d %.1f ms", scope["method"], path, status["code"], ms)
+            if not _is_quiet(scope["method"], scope["path"], status["code"], ms):
+                # the path is decoded by the server, so a %0A in the URL would arrive as a newline: quote it again
+                path = quote(scope["path"], safe="/:@!$&'()*+,;=-._~")
+                access_log.info("%s %s %d %.1f ms", scope["method"], path, status["code"], ms)
+
+
+def _is_quiet(method: str, path: str, status: int, ms: float) -> bool:
+    """True for a successful, quick GET of a routine polling path; those lines are not written."""
+    return (method == "GET" and status < 400 and ms <= SLOW_REQUEST_MS
+            and QUIET_GET_RE.fullmatch(path) is not None)
 
 
 async def watch_loop(interval: float = LOOP_INTERVAL, limit: float = LOOP_HOLD_LIMIT) -> None:

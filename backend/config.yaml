@@ -41,6 +41,10 @@ creature_clips_dir: "data/animations/mesh2motion"
 # A job is not dispatched to any instance while free system RAM is below this.
 min_free_ram_gb: 24
 
+# How many heavy processor steps (Blender, the Unity import, collision shapes, texture passes) run at once across all
+# jobs; the others wait their turn. Default 2.
+# heavy_work_slots: 2
+
 # Seconds a single ComfyUI job may take before the worker fails it.
 job_timeout_seconds: 3600
 

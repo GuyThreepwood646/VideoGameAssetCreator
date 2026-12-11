@@ -75,11 +75,15 @@ def used_a_card(instance: str, result_json: str | None) -> bool:
         return False
 
 
-def _durations(db: Session, kind: str, category: str | None, lent: bool | None = None) -> list[float]:
+def _durations(db: Session, kind: str, category: str | None, lent: bool | None = None,
+               instance: str | None = None) -> list[float]:
     """Seconds of the last finished runs of `kind`. lent True: only runs that had a second card, False: only runs
-    that drew on one card alone (a run that needed no card says nothing about what one card takes), None: all."""
+    that drew on one card alone (a run that needed no card says nothing about what one card takes), None: all.
+    instance: only runs on that card."""
     q = select(Job.started_at, Job.finished_at, Job.result_json, Job.instance).where(
         Job.kind == kind, Job.status == "done", Job.started_at.is_not(None), Job.finished_at.is_not(None))
+    if instance is not None:
+        q = q.where(Job.instance == instance)
     if category:
         q = q.join(Asset, Asset.id == Job.asset_id).where(Asset.category == category)
     rows = db.execute(q.order_by(Job.finished_at.desc()).limit(HISTORY_RUNS * 4)).all()
@@ -147,6 +151,16 @@ def expected_seconds(db: Session, kind: str, category: str | None = None, lent: 
         return float(got[0])
     g = guidance.stage_guide(stage)
     return float(g["estimate_seconds"]) if g and g.get("estimate_seconds") else None
+
+
+def card_seconds(db: Session, kind: str, category: str | None, instance: str) -> float | None:
+    """How long a job of `kind` is expected to run on card `instance`: from that card's own recent runs (the category's
+    first) when there are MIN_RUNS of them, since the cards are not equally fast; else expected_seconds."""
+    for cat in ((category, None) if category else (None,)):
+        runs = _durations(db, kind, cat, instance=instance)
+        if len(runs) >= MIN_RUNS:
+            return float(pick(runs))
+    return expected_seconds(db, kind, category)
 
 
 def job_times(kind: str, asset_id: str | None) -> tuple[float, float] | None:

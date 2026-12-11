@@ -270,10 +270,9 @@ async def copies(sc, files: dict[str, Path | None], reference: Path, work: Path)
     try:
         work.mkdir(parents=True, exist_ok=True)
         sc.progress(None, PROGRESS)
-        inst = await face_detail.live_image_instance(sc)
+        inst, lease = await face_detail.hold_card(sc, LEASE_STEP, f"{PROGRESS}: waiting for a free graphics card")
         if inst is None:
             raise _Failed("card")
-        lease = await face_detail.claim_card(sc, inst, step=LEASE_STEP)
 
         async def albedo(pic: np.ndarray, cutout: Image.Image, tag: str) -> Image.Image:
             sc.ctx.check_cancelled()

@@ -72,6 +72,7 @@ public static partial class T
         BackendLivenessNeedsTwoMisses();
         ReloadOnlyForANewBackend();
         LogIsRenamedWhenLarge();
+        BackendLogRollsAtLaunch();
         RestartIsAskedWhenSomethingWouldBeLost();
         KillerWorksOnARealTree();
         SmallQuitAndStartRules();
@@ -530,6 +531,46 @@ public static partial class T
             Check(LogRoll.RollIfLarge(log, 1000, DateTime.Now) == null, "a log under the limit stays");
             Check(File.Exists(log), "and is not moved");
             Check(LogRoll.RollIfLarge(Path.Combine(dir, "missing.log"), 1000, DateTime.Now) == null, "no log, nothing to move");
+        }
+        finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+    }
+
+    // The backend log rolls at launch: over the limit it shifts up the chain, under it stays, a file still open is left alone.
+    static void BackendLogRollsAtLaunch()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "vgac-bkroll-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string log = Path.Combine(dir, "backend.log");
+            File.WriteAllText(log, new string('x', 2000));
+            File.WriteAllText(Path.Combine(dir, "backend.1.log"), "one");
+            File.WriteAllText(Path.Combine(dir, "backend.2.log"), "two");
+            File.WriteAllText(Path.Combine(dir, "backend.3.log"), "three");
+            File.WriteAllText(Path.Combine(dir, "backend.4.log"), "four");
+            Check(BackendLogRoll.Roll(log, 1000, 4) == null, "a log over the limit rolls without a note");
+            Check(!File.Exists(log), "the log name is free for the new backend");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.1.log")).Length, 2000, "the old log is now backend.1.log");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.2.log")), "one", "backend.1.log moved to backend.2.log");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.3.log")), "two", "backend.2.log moved to backend.3.log");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.4.log")), "three", "backend.3.log moved to backend.4.log");
+            Check(!File.Exists(Path.Combine(dir, "backend.5.log")), "no fifth old file is made");
+
+            File.WriteAllText(log, new string('y', 500));
+            Check(BackendLogRoll.Roll(log, 1000, 4) == null, "a log under the limit stays");
+            Check(File.Exists(log) && new FileInfo(log).Length == 500, "and is not moved");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.4.log")), "three", "old files are not shifted for a small log");
+
+            File.WriteAllText(log, new string('z', 2000));
+            string note;
+            using (var held = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                note = BackendLogRoll.Roll(log, 1000, 4);
+            }
+            Check(note != null, "a locked log gives a note instead of throwing");
+            Check(File.Exists(log) && new FileInfo(log).Length == 2000, "the locked log stays where it is");
+            Eq(File.ReadAllText(Path.Combine(dir, "backend.4.log")), "three", "old files are untouched when the log is locked");
+            Check(BackendLogRoll.Roll(Path.Combine(dir, "missing.log"), 1000, 4) == null, "no log, nothing to roll");
         }
         finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
     }

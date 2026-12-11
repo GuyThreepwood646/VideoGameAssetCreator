@@ -60,7 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
+from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, heavywork, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
@@ -619,7 +619,7 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
             return
         sc.progress(0.79, "Joining the head to the body")
         body_maps = {k: sc.dir / f"{k}.png" for k in TEXTURE_KEYS if (sc.dir / f"{k}.png").is_file()}
-        g = await asyncio.to_thread(headgraft.graft, sc.dir / "model.glb", body_maps, hdir / "model.glb", built["maps"], hdir / "graft")
+        g = await heavywork.to_thread(headgraft.graft, sc.dir / "model.glb", body_maps, hdir / "model.glb", built["maps"], hdir / "graft")
         rec.update({k: v for k, v in g["metrics"].items() if not k.endswith("_rows")})
         if not g["ok"]:
             rec["reason"] = g["reason"]
@@ -652,7 +652,7 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
         if not keep_normal:
             imaging.glb_replace_images(sc.dir / "model.glb", drop_normal=True)
         try:
-            sc.set_metrics(**await asyncio.to_thread(finish_maps, sc.dir / "model.glb", maps_now, tex))
+            sc.set_metrics(**await heavywork.to_thread(finish_maps, sc.dir / "model.glb", maps_now, tex))
         except Exception as e:  # noqa: BLE001  (the maps stay as baked)
             sc.set_metrics(dilate_error=str(e)[:300])
         for key in ("glb", *maps_now):
@@ -747,10 +747,10 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
     if keep_normal:
         # The builder writes the normal map's green channel upside down (vgac/normalfix.py): flipped once, here, in
         # normal.png and in the GLB's own copy, and the version marked so the clean-up step never flips it again.
-        metrics.update(await asyncio.to_thread(normalfix.fix_download, Path(glb), maps.get("normal")))
+        metrics.update(await heavywork.to_thread(normalfix.fix_download, Path(glb), maps.get("normal")))
     try:
         sc.progress(0.76, "Growing the textures into the seams")
-        metrics.update(await asyncio.to_thread(finish_maps, Path(glb), maps, tex))
+        metrics.update(await heavywork.to_thread(finish_maps, Path(glb), maps, tex))
     except Exception as e:  # the maps stay as baked; the prep checks still measure the layout
         metrics["dilate_error"] = str(e)[:300]
     if match_to is not None and maps.get("base_color") is not None:
@@ -759,7 +759,7 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
             view = "front" if views else redo.used(sc.version).get("input_view")
             four_view = bool(views) and sc.category.get("builder_default") == "pixal3d"  # chroma and region passes: four-view humanoid only
             step1 = lightness_step1(sc)
-            metrics["lightness_match"] = await asyncio.to_thread(colourmatch.match_base_colour, Path(glb), Path(match_to),
+            metrics["lightness_match"] = await heavywork.to_thread(colourmatch.match_base_colour, Path(glb), Path(match_to),
                                                               Path(maps["base_color"]), view=view, step1=step1,
                                                               route=meshgeom.route_of(sc.asset.category),
                                                               chroma=four_view, regions=four_view)

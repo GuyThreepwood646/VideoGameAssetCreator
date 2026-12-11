@@ -149,3 +149,88 @@ def test_planted_hold_through_the_app_logs_one_line_and_none_after_shutdown(sett
     finally:
         app.router.routes.remove(route)
     assert after_shutdown == 1 and len(lines) == 1, lines
+
+
+def _access_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "vgac.access"]
+
+
+def _polling_app(health_delay: float = 0.0, gpus_status: int = 200) -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(serverlog.AccessLog)
+
+    @app.get("/api/suggest")
+    def suggest() -> dict:
+        return {}
+
+    @app.get("/api/health")
+    def health() -> JSONResponse:
+        time.sleep(health_delay)
+        return JSONResponse({})
+
+    @app.get("/api/gpus")
+    def gpus() -> JSONResponse:
+        return JSONResponse({}, status_code=gpus_status)
+
+    @app.get("/api/assets/{asset_id}")
+    def asset(asset_id: str) -> dict:
+        return {}
+
+    @app.get("/api/assets/{asset_id}/autopilot")
+    def autopilot(asset_id: str) -> dict:
+        return {}
+
+    @app.get("/api/assets/{asset_id}/other")
+    def other(asset_id: str) -> dict:
+        return {}
+
+    @app.post("/api/suggest")
+    def suggest_post() -> dict:
+        return {}
+
+    return app
+
+
+def test_quiet_poll_with_quick_success_is_not_logged(caplog):
+    client = TestClient(_polling_app())
+    with caplog.at_level(logging.INFO, logger="vgac.access"):
+        for path in ("/api/suggest", "/api/health", "/api/assets/abc", "/api/assets/abc/autopilot"):
+            assert client.get(path).status_code == 200
+    assert _access_lines(caplog) == []
+
+
+def test_quiet_poll_slower_than_a_second_is_logged(caplog):
+    with caplog.at_level(logging.INFO, logger="vgac.access"):
+        assert TestClient(_polling_app(health_delay=1.1)).get("/api/health").status_code == 200
+    lines = _access_lines(caplog)
+    assert len(lines) == 1, lines
+    assert re.fullmatch(r"GET /api/health 200 \d{4,}\.\d ms", lines[0]), lines[0]
+
+
+def test_quiet_poll_with_an_error_status_is_logged(caplog):
+    with caplog.at_level(logging.INFO, logger="vgac.access"):
+        assert TestClient(_polling_app(gpus_status=500)).get("/api/gpus").status_code == 500
+    lines = _access_lines(caplog)
+    assert len(lines) == 1 and lines[0].startswith("GET /api/gpus 500 "), lines
+
+
+def test_post_to_a_quiet_path_is_logged(caplog):
+    with caplog.at_level(logging.INFO, logger="vgac.access"):
+        assert TestClient(_polling_app()).post("/api/suggest").status_code == 200
+    lines = _access_lines(caplog)
+    assert len(lines) == 1 and lines[0].startswith("POST /api/suggest 200 "), lines
+
+
+def test_get_of_an_unlisted_path_under_an_asset_is_logged(caplog):
+    with caplog.at_level(logging.INFO, logger="vgac.access"):
+        assert TestClient(_polling_app()).get("/api/assets/abc/other").status_code == 200
+    lines = _access_lines(caplog)
+    assert len(lines) == 1 and lines[0].startswith("GET /api/assets/abc/other 200 "), lines
+
+
+def test_quiet_list_matches_whole_paths_only():
+    assert serverlog._is_quiet("GET", "/api/suggest", 200, 1.0)
+    assert not serverlog._is_quiet("GET", "/api/suggestion", 200, 1.0)
+    assert not serverlog._is_quiet("GET", "/api/assets/abc/autopilot/x", 200, 1.0)
+    assert not serverlog._is_quiet("GET", "/api/suggest", 200, 1000.5)
+    assert serverlog._is_quiet("GET", "/api/suggest", 304, 1000.0)

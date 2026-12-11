@@ -420,10 +420,9 @@ async def run(sc, glb: Path, maps: dict[str, Path], head_yaw: float | None = Non
             raise _Failed("error")
         mesh, tex, cutouts, sh = got
 
-        inst = await face_detail.live_image_instance(sc)
+        inst, lease = await face_detail.hold_card(sc, LEASE_STEP, f"{PROGRESS}: waiting for a free graphics card")
         if inst is None:
             raise _Failed("card")
-        lease = await face_detail.claim_card(sc, inst, step=LEASE_STEP)
         try:
             albedo = await R._card(sc, R.albedo_graph, sh, "finish_marigold", BASE, clock, inst=inst, message=PROGRESS,
                                    folder=out_dir, span=0.005)
