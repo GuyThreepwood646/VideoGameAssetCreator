@@ -173,6 +173,11 @@ def _upload(tmp_path, stubbed, monkeypatch, lines_up: bool, guided_ok: bool = Fa
         events.append("claim" if "only" in kw and kw["only"] else "borrow")
         return None, "no second card"
 
+    async def wait_card(kind, cards, step="", timeout=0, on_tick=None):
+        # the first close-up's card is held (hold_card): recorded as the claim, nothing borrowed for it here
+        events.append("claim")
+        return None, "no second card"
+
     async def ask(kind=None, avoid=None, only=None, **kw):
         return await borrow(only=only)
 
@@ -182,7 +187,7 @@ def _upload(tmp_path, stubbed, monkeypatch, lines_up: bool, guided_ok: bool = Fa
     if not card:
         monkeypatch.setattr(fd, "image_instance", lambda sc: None)
     sc = _SC(tmp_path, 2048)
-    sc.ctx = SimpleNamespace(borrow=ask)
+    sc.ctx = SimpleNamespace(borrow=ask, wait_card=wait_card)
     res = asyncio.run(fd.run(sc, glb, maps, REC, {"face_density": "standard", **(params or {})}))
     return events, res["metrics"]["face_detail"], res
 

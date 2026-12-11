@@ -76,10 +76,10 @@ def test_unknown_or_stale_readings_keep_todays_choice(settings):
     assert place(q) == "a"
 
 
-def test_mesh_and_host_and_off_cards_are_not_moved(settings):
+def test_host_and_off_cards_are_not_moved_and_a_3d_build_goes_where_it_finishes_first(settings):
     q = jobs.JobQueue(settings)
     fresh(q, a=5, b=0)
-    assert place(q, "mesh") == "a"                           # the stage table's card for 3D builds stays
+    assert place(q, "mesh") == "b"                           # a holds five prompts of another sender: b finishes first
     assert place(q, "prep") == jobs.HOST
     q.disabled = {"b"}
     assert place(q, "concept") == "a"                        # b is off: nothing to move to

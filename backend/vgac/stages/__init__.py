@@ -18,7 +18,7 @@ from typing import Any
 from ..db import Version, session_factory
 from ..jobs import JobContext, parse_kind
 from ..reference import STAGE_ORDER
-from .. import steptime
+from .. import heavywork, steptime
 from .base import StageContext
 
 STAGE_MODULES = {s: f"vgac.stages.{s}" for s in STAGE_ORDER}
@@ -61,6 +61,7 @@ def _write_mask(sc: StageContext, mask_b64: str | None) -> Path | None:
 
 
 async def execute(ctx: JobContext, kind: str, payload: dict[str, Any]) -> None:
+    heavywork.bind(ctx)  # this job's heavy processor steps share one limit (heavywork.py) and report their wait to it
     stage, op, is_material = parse_kind(kind)
     if kind == "rig.pose_preview":
         # The Resting pose preview (WP-76, pose_preview.py): procanim and the hand close-ups on the host, one at a time.

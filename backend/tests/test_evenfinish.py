@@ -492,15 +492,14 @@ def card(monkeypatch, tmp_path):
     lease = Lease()
     state = SimpleNamespace(lease=lease, glb_writes=glb_writes, inst="b", leases=[])
 
-    async def live(sc):
-        return state.inst
-
-    async def claim(sc, home, step="face redraw"):
+    async def hold(sc, step, message="", first=None):
+        # face_detail.hold_card: the card to draw on and the queue's lease on it (None, None without a card)
+        if state.inst is None:
+            return None, None
         state.leases.append(step)
-        return state.lease
+        return state.inst, state.lease
 
-    monkeypatch.setattr(face_detail, "live_image_instance", live)
-    monkeypatch.setattr(face_detail, "claim_card", claim)
+    monkeypatch.setattr(face_detail, "hold_card", hold)
     monkeypatch.setattr(prefs, "disabled_instances", lambda settings=None: [])
     base = tmp_path / "base_color.png"
     Image.fromarray(S.lit).save(base)

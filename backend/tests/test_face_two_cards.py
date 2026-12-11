@@ -210,21 +210,25 @@ def test_a_queue_that_takes_a_kind_and_a_card_to_avoid_is_asked_for_a_picture_ca
 
 
 def test_the_card_of_the_first_close_up_is_claimed_and_handed_back(tmp_path, draws, monkeypatch):
-    """A queue that takes `only`: the first close-up's card is taken as a lease before drawing, the second card asked
-    for beside it, and both handed back at the end (and on a stop)."""
+    """A queue that can be waited on: the first close-up's card is held (the first free of the cards that may draw
+    pictures, the face pass's own card first), the second card asked for beside it, and both handed back at the end."""
     state, glb, maps = draws
     home, second, asked = Lease(), Lease(), []
     home.instance = "b"
 
+    async def wait_card(kind, cards, step="", timeout=0, on_tick=None):
+        asked.append(("wait", kind, cards[0]))
+        return home, ""
+
     async def borrow(kind=None, avoid=None, only=None):
-        asked.append((kind, avoid, only))
-        return (home, "") if only is not None else (second, "")
+        asked.append(("borrow", kind, avoid))
+        return second, ""
 
     sc = Card(tmp_path, None)
-    sc.ctx = SimpleNamespace(borrow=borrow)
+    sc.ctx = SimpleNamespace(borrow=borrow, wait_card=wait_card)
     monkeypatch.setattr(fd, "closeup_guard", _guard({}))
     _run(sc, glb, maps)
-    assert asked[0] == ("turnaround.run", None, "b") and asked[1] == ("turnaround.run", "b", None)
+    assert asked[0] == ("wait", "turnaround.run", "b") and asked[1] == ("borrow", "turnaround.run", "b")
     assert home.ended and second.ended and state["peak"] == 2
 
 
@@ -244,7 +248,7 @@ def test_no_claim_is_todays_drawing(tmp_path, draws, monkeypatch):
 
 
 def test_the_preview_reaches_the_card_on_the_queue_leased_two_card_path(tmp_path, draws, monkeypatch):
-    """The path the live runs take: the first card claimed from the queue (only=), a second one lent (kind, avoid). Every
+    """The path the live runs take: the first card held from the queue (wait_card), a second one lent (kind, avoid). Every
     close-up still goes on the running step's card (files.face_closeup_draft and metrics.face_closeup_live) and the last
     caption says how it ended."""
     state, glb, maps = draws
@@ -268,8 +272,11 @@ def test_the_preview_reaches_the_card_on_the_queue_leased_two_card_path(tmp_path
         leases.append(le)
         return le, ""
 
+    async def wait2(kind, cards, step="", timeout=0, on_tick=None):
+        return await borrow2(only=cards[0])
+
     sc = Seen(tmp_path, None)
-    sc.ctx = SimpleNamespace(borrow=borrow2)
+    sc.ctx = SimpleNamespace(borrow=borrow2, wait_card=wait2)
     monkeypatch.setattr(fd, "closeup_guard", _guard({"painted_head_closeup.png": (None, 0.9, 0.9), "painted_head_closeup_2.png": (None, 0.99, 0.97)}))
     _run(sc, glb, maps)
     assert len(leases) == 2  # the first card claimed, the second lent

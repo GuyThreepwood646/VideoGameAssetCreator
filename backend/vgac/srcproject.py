@@ -50,7 +50,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 from PIL import Image
 
-from . import brickgrid, cheekfill, face, imaging, picture_view, redo
+from . import brickgrid, cheekfill, face, heavywork, imaging, picture_view, redo
 
 SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
 PIC_N = 1024            # side the pictures are worked at when they come as they are
@@ -3430,14 +3430,37 @@ async def upscale_sources(sc: Any, files: dict[str, Path | None], work: Path) ->
     onto the model: a picture sampled at its own size cannot be sharper than its pixels, and the atlas can hold more
     (measured on the knight: front sharpness 0.47 without, 0.73 with, colour unchanged). A picture that cannot be
     upscaled (no card, a failure) is used as it is. Returns (the files to use, {upscaled: [...], model, seconds})."""
-    from .jobs import JobCancelled
-    from .stages import concept, face_detail
+    from .stages import face_detail
 
     t0 = time.time()
     info: dict[str, Any] = {"upscaled": [], "model": None}
-    inst = await face_detail.live_image_instance(sc)
+
+    def small(p: Any) -> bool:
+        try:
+            return p is not None and Path(p).is_file() and _longer_side(Path(p)) < UPSCALE_BELOW
+        except Exception:  # noqa: BLE001  (an unreadable picture: let the loop below report it)
+            return True
+
+    if not any(small(p) for p in files.values()):
+        return dict(files), {**info, "seconds": round(time.time() - t0, 1)}  # nothing to sharpen: no card needed
+    inst, lease = await face_detail.hold_card(sc, "sharpen the pictures",
+                                              "Sharpening the pictures to paint from: waiting for a free graphics card")
     if inst is None:
         return files, {**info, "skipped": "no card to draw on"}
+    try:
+        return await _upscale_on(sc, files, work, info, t0, inst, lease)
+    finally:
+        if lease is not None:
+            await lease.end()
+
+
+async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str, Any], t0: float, inst: str,
+                      lease: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The sharpening on card `inst` (held by `lease` when the queue gave one), the next card that may draw pictures
+    once if it goes away part way."""
+    from .jobs import JobCancelled
+    from .stages import concept, face_detail
+
     others = [c for c in face_detail.image_instances(sc) if c != inst]
     cv = sc.stage_version("concept")
     photo = getattr(sc.asset, "style_preset", None) == "realistic_pbr" or (
@@ -3625,7 +3648,7 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
     except Exception:  # noqa: BLE001  (no card: the local finder or the darkest spots)
         card_tok = None
     try:
-        r = await asyncio.to_thread(apply_files, glb, base, picture, turn, work / "base_color.png", mode=mode, source=source,
+        r = await heavywork.to_thread(apply_files, glb, base, picture, turn, work / "base_color.png", mode=mode, source=source,
                                     front_view=front_view, pic_n=PIC_N_BIG if big else None, keep=keep, head_yaw=head_yaw,
                                     built_from=built_from, front_known=front_known, picture_known=picture_known,
                                     category=getattr(getattr(sc, "asset", None), "category", None), colours=colours)
@@ -3688,7 +3711,7 @@ async def fit_for_glow(sc: Any, glb: Path, current: dict[str, Path], params: dic
     keep["roles"] = {"picture": role}   # the view called "picture" here shows that picture (glow.early_gains)
     try:
         # one picture only (the original, else the model's own): the glow needs one view, and every extra pose search costs
-        r = await asyncio.to_thread(apply_files, glb, base, picture, None, sc.dir / "glow" / "unused.png", mode=mode_of(params),
+        r = await heavywork.to_thread(apply_files, glb, base, picture, None, sc.dir / "glow" / "unused.png", mode=mode_of(params),
                                     keep=keep, head_yaw=head_yaw, built_from=built_from,
                                     # the facing rule is for the picture the model was built from; the original is fitted at
                                     # whatever turn it shows, as the paint fits it as "source"
@@ -3735,7 +3758,7 @@ async def run_again(sc: Any, glb: Path, maps: dict[str, Path], kept: dict[str, A
         return {"applied": r["applied"], "reason": r["reason"]}
 
     try:
-        r = await asyncio.to_thread(work)
+        r = await heavywork.to_thread(work)
     except Exception as e:  # noqa: BLE001
         r = {"applied": False, "reason": f"failed: {str(e)[:200]}"}
     record = {**r, "seconds": round(time.time() - t0, 1)}

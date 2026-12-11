@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import logging
 import os
 import shutil
 import time
@@ -42,6 +43,8 @@ from ..graphs.qwen_edit import compose_graph, edit_graph
 from ..jobs import JobCancelled
 from .base import StageContext, random_seed
 from .picture_loras import LoraCheckBug, LoraCheckFailed, edit_loras
+
+log = logging.getLogger("vgac.face_detail")
 
 CATEGORIES = ("humanoid",)
 TARGET_FRACTION = 0.125  # texels wanted across the face: an eighth of the texture's side (256 at 2048)
@@ -305,6 +308,50 @@ async def borrow_card(sc: StageContext, home: str | None) -> tuple[Any, str]:
         raise
     except Exception as e:  # noqa: BLE001  (never fail the pass because a card could not be asked)
         return None, f"a second card could not be asked ({str(e)[:100]})"
+
+
+async def hold_card(sc: StageContext, step: str, message: str = "Waiting for a free graphics card",
+                    first: str | None = None) -> tuple[str | None, Any]:
+    """(the card to draw on, the queue's lease on it or None) for a step that runs on the host and draws pictures.
+    The cards are the ones that may draw pictures now (image_instances: the person's off switches and allowed kinds
+    apply, so with one card on only that card is used), whose engine answers; `first` is tried first when it is one.
+    The step waits for the first of them to be free and holds it while it draws, so its pictures never queue behind
+    another step's build inside a busy card's engine. A step that cannot wait (no queue), or a wait that runs out,
+    draws on the first card without a lease, as before. (None, None) when no card may draw pictures."""
+    try:
+        found = image_instances(sc)
+    except Exception:  # noqa: BLE001  (no card settings to read: `first` alone)
+        found = []
+    if first is not None and first not in found:
+        found = [first, *found]  # `first` comes from image_instance, which applies the same card settings
+    live = [c for c in found if bool((await sc.client(c).vram_summary()).get("reachable"))]
+    cards = live or found
+    if first in cards:
+        cards = [first] + [c for c in cards if c != first]
+    if not cards:
+        return None, None
+    own = getattr(getattr(sc, "ctx", None), "instance", None)
+    if own in cards:
+        return own, None  # a job running on a card draws there: it holds that card already
+    wait = getattr(getattr(sc, "ctx", None), "wait_card", None)
+    cards_known = getattr(getattr(sc, "settings", None), "instances", None) or {}
+    if wait is None or own in cards_known:
+        return cards[0], None
+
+    def tick(seconds: float) -> None:
+        sc.ctx.progress(None, f"{message}, {int(seconds)} s")
+        sc.ctx.check_cancelled()
+
+    try:
+        lease, why = await wait(kind=LEND_KIND, cards=cards, step=step, on_tick=tick)
+    except (JobCancelled, asyncio.CancelledError):
+        raise
+    except Exception as e:  # noqa: BLE001  (never fail the pass because a card could not be asked)
+        lease, why = None, str(e)[:100]
+    if lease is None:
+        log.info("%s: drawing on %s without holding it (%s)", step, cards[0], why)
+        return cards[0], None
+    return lease.instance, lease
 
 
 async def claim_card(sc: StageContext, home: str | None, step: str = "face redraw") -> Any:
@@ -1677,9 +1724,12 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
 
         tries: list[dict[str, Any]] = []
         # The person's face LoRAs (face_addons), for the close-up only: checked on every card the close-up may use first.
-        face_loras = await edit_loras(sc, "face_addons", params, card=instance)
-        home = await claim_card(sc, instance)
-        lease, why = await borrow_card(sc, instance)
+        # The card the first close-up is drawn on: the first card allowed to draw pictures that comes free, held for the
+        # close-ups so other work does not start on it meanwhile (hold_card).
+        card, home = await hold_card(sc, "face redraw", "Waiting for a free graphics card to draw the face", first=instance)
+        card = card or instance
+        face_loras = await edit_loras(sc, "face_addons", params, card=card)
+        lease, why = await borrow_card(sc, card)
         if lease is not None and spare is not None:
             plan = [*plan, spare]
         closeup["cards"] = {"two": lease is not None,
@@ -1707,7 +1757,7 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         async def two_at_once(a: int, b: int) -> list[dict[str, Any]]:
             """Draw a on the job's card and b on the lent one. The lent card failing or taken back: b is drawn again on the
             job's card once a is done. Either failing otherwise (or a stop) stops the other."""
-            ta = asyncio.ensure_future(one(a, instance, True))
+            ta = asyncio.ensure_future(one(a, card, True))
             tb = asyncio.ensure_future(one(b, lease.instance, True))
             try:
                 await asyncio.wait({ta, tb}, return_when=asyncio.FIRST_EXCEPTION)
@@ -1719,7 +1769,7 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
                     closeup["cards"]["note"] = f"{gone}, so the second close-up was drawn on the job's card"
                     await lease.end()
                     ra = await ta
-                    return [ra, await one(b, instance, False)]
+                    return [ra, await one(b, card, False)]
                 return [await ta, await tb]
             except BaseException:
                 for t in (ta, tb):
@@ -1736,7 +1786,7 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
                 else:
                     if lease is not None and not lease.ended:
                         await lease.end()  # the second card is handed back as soon as it is no longer drawing
-                    got = [await one(n, instance, False)]
+                    got = [await one(n, card, False)]
                 tries.extend(got)
                 n += len(got)
                 if any(t["ok"] for t in got):

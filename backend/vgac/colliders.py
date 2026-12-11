@@ -33,6 +33,8 @@ from typing import Any
 
 import numpy as np
 
+from . import heavywork
+
 MAX_HULL_TRIANGLES = 250   # Unity's convex MeshCollider cap is 255 triangles [S2]; the plan keeps a margin (G35)
 HULL_VERTEX_CAP = 120      # a convex hull with V points has 2V - 4 triangles, so 120 points keeps it at 236
 HOLLOW_RATIO = 0.7
@@ -432,7 +434,14 @@ def decompose(v: np.ndarray, f: np.ndarray, max_hulls: int, seed: int = 0, ctx: 
               **settings: Any) -> list[tuple[np.ndarray, np.ndarray]]:
     """CoACD convex parts, at most `max_hulls`, each decimated to HULL_VERTEX_CAP points. With a job context CoACD runs in
     its own process (coacd_worker.py, files in a scratch folder inside `work`), registered on the job, so a Stop ends it at
-    once instead of leaving it to run on in native code; JobCancelled is raised then."""
+    once instead of leaving it to run on in native code; JobCancelled is raised then. Holds a heavy-work slot
+    (heavywork.py) while CoACD runs."""
+    with heavywork.heavy():
+        return _decompose(v, f, max_hulls, seed, ctx, work, **settings)
+
+
+def _decompose(v: np.ndarray, f: np.ndarray, max_hulls: int, seed: int, ctx: Any, work: Path | str | None,
+               **settings: Any) -> list[tuple[np.ndarray, np.ndarray]]:
     if ctx is None:
         return decompose_here(v, f, max_hulls, seed, **settings)
     import json
