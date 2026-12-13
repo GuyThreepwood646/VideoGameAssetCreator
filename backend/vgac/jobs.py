@@ -69,6 +69,10 @@ MESSAGE_THROTTLE_SECONDS = 5.0
 RAM_RELEASE_MIN_SECONDS = 60.0  # at most this often an idle engine is asked to give back its cached models
 WAIT_PREFIX = "Waiting for "  # the start of the message note_waits writes on a queued job
 IDLE_CHECK_SECONDS = 15.0  # how often the queue checks for idle engines to stop and engines that went away
+# A card with no running, lent or queued work for this long has its engine unload its models (unload_idle), so the
+# card's memory is free for other programs. Long enough that the next step of a build, queued as the last one ends,
+# still finds the models loaded.
+IDLE_UNLOAD_SECONDS = 60.0
 STARTING_PREFIX = "Starting the graphics engine on "
 START_FAILED_PREFIX = "Could not start the graphics engine on "
 
@@ -1292,6 +1296,10 @@ class JobQueue:
         # keep_models_loaded; on by default). Read when the app starts the engine.
         self.keep_loaded: dict[str, bool] = {n: True for n in self.settings.instances}
         self._ram_released_at = -1e9
+        # unload_idle: per card, time.monotonic() since when it has had no work, and the cards already unloaded since
+        # their last work.
+        self._idle_since: dict[str, float] = {}
+        self._unloaded: set[str] = set()
         # Per card, minutes without work before an engine the app started is shut down (prefs.json; 0 = never).
         self.stop_when_idle_minutes: dict[str, int] = {n: 0 for n in self.settings.instances}
         # The card work goes to first (prefs.json default_instance; None: each step's usual card), and whether an idle
@@ -1930,6 +1938,38 @@ class JobQueue:
                 continue
             if await client.free():
                 log.info("free RAM is short: the idle engine on %s let go of the models it kept cached", name)
+
+    async def unload_idle(self, now: float | None = None) -> list[str]:
+        """Each card that is on and has had no running, lent or queued job for IDLE_UNLOAD_SECONDS has its engine
+        unload its models and free its memory, once until it has work again, so other programs can use the card.
+        An engine running or holding prompts of another sender is left alone (tried again on the next check), and so
+        is one that does not answer. Returns the cards unloaded."""
+        now = time.monotonic() if now is None else now
+        st = self.status()
+        done = []
+        for name, client in list(self.clients.items()):
+            s = st.get(name, {})
+            busy = (self.card_in_use(name) or s.get("current_job_id") or s.get("lent_to")
+                    or int(s.get("queued", 0)) > 0
+                    or (self.supervisor is not None and self.supervisor.starting(name)))
+            if busy or name in self.disabled:
+                self._idle_since.pop(name, None)
+                self._unloaded.discard(name)  # a card turned off is freed then (_release)
+                continue
+            since = self._idle_since.setdefault(name, now)
+            if name in self._unloaded or now - since < IDLE_UNLOAD_SECONDS:
+                continue
+            try:
+                q = await client.queue_state()
+            except Exception:  # noqa: BLE001  (the engine is down or not started: nothing loaded to free)
+                continue
+            if not q or q.get("queue_running") or q.get("queue_pending"):
+                continue
+            if await client.free():
+                self._unloaded.add(name)
+                done.append(name)
+                log.info("graphics card %s: no work for %d s; its engine unloaded its models", name, now - since)
+        return done
 
     def keep_loaded_info(self, name: str) -> dict[str, Any]:
         """For the card's row: how the "keep the picture models loaded" setting reaches this engine.
@@ -2593,6 +2633,7 @@ class JobQueue:
             try:
                 await self.refresh_engines()
                 self.idle_check()
+                await self.unload_idle()
                 self.note_waits()
             except asyncio.CancelledError:
                 raise
