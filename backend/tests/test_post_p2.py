@@ -239,6 +239,33 @@ def test_unity_gltfast_direct_copy(tmp_path: Path):
 
 # ---------------------------------------------------------------- FastAPI route registration & provenance policy
 
+def test_soft_tissue_suggest_and_mirror(tmp_path: Path):
+    from vgac import soft_tissue
+
+    # Build a humanoid-proportioned mesh with a protruding belly (+Z around t=0.55)
+    body = trimesh.creation.cylinder(radius=0.14, height=1.8, sections=24)
+    # trimesh cylinder is Z-aligned; rotate to Y-up and ground at Y=0
+    body.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2.0, [1.0, 0.0, 0.0]))
+    body.apply_translation([0.0, 0.9, 0.0])
+    belly = trimesh.creation.icosphere(subdivisions=2, radius=0.18)
+    belly.apply_translation([0.0, 1.0, 0.14])  # +Z front belly bulge
+    combined = trimesh.util.concatenate([body, belly])
+    glb = tmp_path / "char.glb"
+    combined.export(str(glb))
+
+    spots = soft_tissue.suggest_spots(glb)
+    assert len(spots) >= 1
+    assert any(s["name"] == "belly" for s in spots)
+
+    sidecar = soft_tissue.write_spots_sidecar(spots, soft_tissue.sidecar_path_for(glb))
+    loaded = soft_tissue.load_spots_sidecar(sidecar)
+    assert len(loaded) == len(spots)
+
+    m = soft_tissue.mirror_spot({"name": "cheek (L)", "kind": "flesh", "at": [0.12, 1.5, 0.08], "size": 0.08})
+    assert m["name"] == "cheek (R)"
+    assert m["at"][0] == pytest.approx(-0.12)
+
+
 def test_provenance_validate_run_policy():
     from vgac import provenance
 
@@ -261,6 +288,8 @@ def test_new_api_routes_registered():
     paths = {getattr(r, "path", None) for r in app.routes}
     expected = {
         "/api/versions/{vid}/split-props",
+        "/api/versions/{vid}/soft-spots",
+        "/api/versions/{vid}/soft-spots/suggest",
         "/api/versions/{vid}/soft-motion",
         "/api/versions/{vid}/export-3dprint",
         "/api/versions/{vid}/compress-glb",

@@ -390,8 +390,11 @@ function ExtraExportTools({ version }: { version: Version }) {
             onClick={() =>
               void run(
                 'soft',
-                () => api.addSoftMotion(version.id, { preset: 'moderate' }),
-                (r) => `Soft motion saved: ${r.output ?? r.glb ?? 'done'}`,
+                () => api.addSoftMotion(version.id, { preset: 'subtle', auto_suggest: true }),
+                (r) =>
+                  r.applied
+                    ? `Soft motion saved: ${r.glb} (${r.spots} spots, ${r.preset})`
+                    : `Soft motion skipped: ${r.reason ?? 'no spots found'}`,
               )
             }
           >

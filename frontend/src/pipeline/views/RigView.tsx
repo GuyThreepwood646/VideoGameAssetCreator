@@ -10,6 +10,7 @@ import Viewer, { hitShapesOf, type BoneSegment, type BonesSpace, type ClipInfo, 
 import { isMultiPoint, pointTool } from '../../declaredPoints'
 import type { ViewerModel } from '../../viewerTool'
 import { DeclaredPointsPanel, SuggestionBlock, useDeclaredPoints } from './DeclaredPoints'
+import { SoftSpotsPanel } from './SoftSpotsPanel'
 import { askLabel, canAsk, isRunning, pendingSuggestion, suggestionPoints } from '../../suggestion'
 import { useRef } from 'react'
 import type { Vec3 } from '../../movingRegion'
@@ -292,6 +293,7 @@ export function RigView({ version, category }: { version: Version; category?: st
               </ul>
             </Disclosure>
           )}
+          {hasSkeleton && glb && <SoftSpotsPanel version={version} />}
         </div>
       </div>
       {animStrip && (

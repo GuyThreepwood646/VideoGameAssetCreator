@@ -898,6 +898,14 @@ export type BusyAsset = { asset_id: string; asset_name: string; category: string
 export type RunResult = { job: Job; version: Version }
 // The Shape tab (WP-26): the parameters sent to the server, the preview's cut start per arm, and the log a separated
 // version carries (metrics.shape_log).
+export type SoftSpot = {
+  name: string
+  kind: 'flesh' | 'hanging' | string
+  at: [number, number, number]
+  size: number
+  softness?: number
+}
+
 export type ShapeBody = { operation: 'separate'; side: 'L' | 'R' | 'both'; gap: number; start: number }
 export type ShapeArm = { shoulder: number[]; elbow: number[]; upper_arm_m: number; cut_start: number[]; axis: number[]; half_band_m: number; radius_m: number }
 export type ShapePreview = { arms: Partial<Record<'L' | 'R', ShapeArm>>; messages: string[] }
@@ -1221,8 +1229,14 @@ export const api = {
   shape: (vid: string, body: ShapeBody) => post<RunResult>(`/api/versions/${vid}/shape`, body),
   splitProps: (vid: string, body: { names?: string[]; turns?: number[]; straighten?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/split-props`, body),
-  addSoftMotion: (vid: string, body: { preset?: string; strength?: number; settle?: number; wobble?: number } = {}) =>
+  addSoftMotion: (vid: string, body: { preset?: 'off' | 'subtle' | 'bouncy'; spots?: SoftSpot[]; auto_suggest?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/soft-motion`, body),
+  getSoftSpots: (vid: string) =>
+    get<{ spots: SoftSpot[]; saved: boolean; sidecar?: string; solver_available: boolean }>(`/api/versions/${vid}/soft-spots`),
+  suggestSoftSpots: (vid: string) =>
+    post<{ spots: SoftSpot[]; count: number; solver_available: boolean }>(`/api/versions/${vid}/soft-spots/suggest`),
+  saveSoftSpots: (vid: string, spots: SoftSpot[]) =>
+    put<{ saved: boolean; count: number; sidecar: string; spots: SoftSpot[] }>(`/api/versions/${vid}/soft-spots`, { spots }),
   export3dPrint: (vid: string, body: { height_mm?: number; format?: '3mf' | 'stl'; y_up_to_z_up?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/export-3dprint`, body),
   compressGlb: (vid: string, body: { format?: 'jpeg' | 'webp' | 'png'; quality?: number; max_size?: number; drop_surface_maps?: boolean } = {}) =>

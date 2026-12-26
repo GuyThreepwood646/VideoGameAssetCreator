@@ -2309,10 +2309,59 @@ def split_version_props(vid: str, body: SplitPropsIn | None = None, db: Session 
 
 
 class SoftMotionIn(BaseModel):
-    preset: str = "moderate"
-    strength: float | None = Field(default=None, ge=0.0, le=3.0)
-    settle: float | None = Field(default=None, ge=0.1, le=5.0)
-    wobble: float | None = Field(default=None, ge=0.0, le=2.0)
+    preset: Literal["off", "subtle", "bouncy"] = "subtle"
+    spots: list[dict[str, Any]] | None = None
+    auto_suggest: bool = True
+
+
+class SoftSpotsSaveIn(BaseModel):
+    spots: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@app.get("/api/versions/{vid}/soft-spots")
+def get_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Return saved `.soft.json` spots for a version (empty list if none saved yet)."""
+    from . import soft_tissue
+
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        return {"spots": [], "saved": False, "solver_available": soft_tissue.available()}
+    sidecar = soft_tissue.sidecar_path_for(glb)
+    spots = soft_tissue.load_spots_sidecar(sidecar)
+    return {"spots": spots, "saved": sidecar.is_file(), "sidecar": str(sidecar), "solver_available": soft_tissue.available()}
+
+
+@app.post("/api/versions/{vid}/soft-spots/suggest")
+def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Auto-suggest likely soft-tissue spots (belly, chest, seat, hat tip, hair, tail) from the version's GLB."""
+    from . import soft_tissue
+
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to inspect for soft spots")
+    try:
+        spots = soft_tissue.suggest_spots(glb)
+        return {"spots": spots, "count": len(spots), "solver_available": soft_tissue.available()}
+    except Exception as e:
+        raise HTTPException(500, f"soft-spot suggestion failed: {e}") from None
+
+
+@app.put("/api/versions/{vid}/soft-spots")
+def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Save the user's soft-tissue spots to `<glb>.soft.json` sidecar."""
+    from . import soft_tissue
+
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to attach soft spots to")
+    sidecar = soft_tissue.write_spots_sidecar(body.spots, soft_tissue.sidecar_path_for(glb))
+    return {"saved": True, "count": len(body.spots), "sidecar": str(sidecar), "spots": body.spots}
 
 
 @app.post("/api/versions/{vid}/soft-motion")
@@ -2327,14 +2376,18 @@ def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
     glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
     if glb is None or not glb.is_file():
         raise HTTPException(400, "version has no GLB for soft motion")
+    spots = body.spots
+    if spots is None:
+        spots = soft_tissue.load_spots_sidecar(soft_tissue.sidecar_path_for(glb))
+        if not spots and body.auto_suggest:
+            spots = soft_tissue.suggest_spots(glb)
     out_glb = glb.with_name(f"{glb.stem}_soft.glb")
     try:
-        return soft_tissue.apply_soft_motion(
-            glb, out_glb, preset=body.preset, strength=body.strength,
-            settle=body.settle, wobble=body.wobble,
-        )
+        return soft_tissue.apply_soft_motion(glb, out_glb, spots, preset=body.preset)
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     except Exception as e:
         raise HTTPException(500, f"soft motion failed: {e}") from None
 
@@ -2439,6 +2492,7 @@ def export_version_roblox(vid: str, body: RobloxExportIn | None = None,
 
 
 class HeroFaceCropIn(BaseModel):
+    head_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
     upscale: bool = False
 
 
@@ -2456,10 +2510,23 @@ def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
            or library.version_file(v, "image", settings))
     if img is None or not img.is_file():
         raise HTTPException(400, "version has no front/concept picture to crop")
+    if body.head_box is not None:
+        head_box = (int(body.head_box[0]), int(body.head_box[1]), int(body.head_box[2]), int(body.head_box[3]))
+    else:
+        with Image.open(img) as im:
+            rgba = im.convert("RGBA")
+            bbox = rgba.getchannel("A").point(lambda a: 255 if a > 128 else 0).getbbox() or (0, 0, rgba.width, rgba.height)
+            bx0, by0, bx1, by1 = bbox
+            bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+            # Top 28% of subject height, centered horizontally around upper torso/head
+            cx = (bx0 + bx1) // 2
+            hw = max(1, int(round(bw * 0.45)))
+            hh = max(1, int(round(bh * 0.28)))
+            head_box = (max(0, cx - hw // 2), by0, min(rgba.width, cx + hw // 2), min(rgba.height, by0 + hh))
     crop_out = img.with_name(f"{img.stem}_head.png")
     try:
-        box = hero_face.crop_head(img, crop_out)
-        result: dict[str, Any] = {"source": str(img), "crop": str(crop_out), "box": list(box), "upscaled": None}
+        meta = hero_face.crop_head(img, head_box, crop_out)
+        result: dict[str, Any] = {"source": str(img), "crop": meta["path"], "box": meta["box"], "size": meta["size"], "upscaled": None}
         if body.upscale:
             up_out = img.with_name(f"{img.stem}_head_4x.png")
             hero_face.upscale_4x(crop_out, up_out)
