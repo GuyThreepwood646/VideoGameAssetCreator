@@ -747,7 +747,7 @@ function statusLine(asset: Asset, jobs: Job[], ref: RefData | null, suggestion: 
   }
   const sorted = jobs.slice().sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
   const last = sorted[0]
-  const steps = stepsFor(asset.category, asset.make_it_move !== false)
+  const steps = stepsFor(asset.category, asset.make_it_move !== false, asset.build_views)
   const done = steps.filter((s) => asset.selected?.[s]).length
   if (last && last.status === 'error') {
     const s = stageOfJob(last, asset)

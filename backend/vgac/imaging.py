@@ -1002,3 +1002,101 @@ def shrink_image(path: Path | str, size: int, dest: Path | str | None = None) ->
             im = im.resize((size, size), Image.BOX)
         im.save(out)
     return out
+
+
+CUTOUT_SOLID_ALPHA = 250
+CUTOUT_EDGE_REACH = 4
+CUTOUT_HOLE_MAX_SHARE = 0.02
+CUTOUT_BACKDROP_DISTANCE = 40.0
+
+
+def fill_inner_holes(rgba: np.ndarray, rgb: np.ndarray, max_share: float = CUTOUT_HOLE_MAX_SHARE,
+                     backdrop_distance: float = CUTOUT_BACKDROP_DISTANCE) -> tuple[np.ndarray, int]:
+    """Restore closed interior holes that BiRefNet cut out of the subject when their pixels do not match the picture's
+    backdrop colour (median of the four image borders). Real see-through gaps (handles, arches, trigger guards) show
+    the backdrop and stay transparent; holes larger than `max_share` of the subject also stay cut.
+    Returns `(rgba_out, filled_pixel_count)` without mutating the inputs."""
+    import cv2
+
+    solid = rgba[..., 3] > 127
+    if not solid.any():
+        return rgba.copy(), 0
+    empty = (~solid).astype(np.uint8)
+    count, labels = cv2.connectedComponents(empty, connectivity=4)
+    if count <= 1:
+        return rgba.copy(), 0
+    border_labels = set(np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]])))
+    interior = [idx for idx in range(1, count) if idx not in border_labels]
+    if not interior:
+        return rgba.copy(), 0
+
+    picture = np.asarray(rgb, dtype=np.float64)
+    border_rgb = np.concatenate([picture[0], picture[-1], picture[:, 0], picture[:, -1]])
+    backdrop = np.median(border_rgb, axis=0)
+    distance = np.abs(picture - backdrop).max(axis=-1)
+
+    out = rgba.copy()
+    src_u8 = np.asarray(rgb, dtype=np.uint8)
+    limit = max_share * max(int(solid.sum()), 1)
+    filled = 0
+    for idx in interior:
+        hole = labels == idx
+        area = int(hole.sum())
+        if area <= limit and float(np.median(distance[hole])) > backdrop_distance:
+            out[hole, :3] = src_u8[hole]
+            out[hole, 3] = 255
+            filled += area
+    return out, filled
+
+
+def clean_edges(rgba: np.ndarray, solid: int = CUTOUT_SOLID_ALPHA, reach: int = CUTOUT_EDGE_REACH) -> np.ndarray:
+    """Pull RGB outward `reach` pixels from solid subject pixels (`alpha >= solid`) into semi-transparent and
+    neighbouring transparent pixels, leaving the alpha channel untouched. Removes backdrop-coloured fringe halos
+    before 3D reconstruction and picture projection."""
+    rgb = rgba[..., :3].astype(np.float64)
+    known = rgba[..., 3] >= solid
+    if not known.any() or reach <= 0:
+        return rgba.copy()
+    height, width = known.shape
+    for _ in range(reach):
+        padded_rgb = np.pad(rgb, ((1, 1), (1, 1), (0, 0)))
+        padded_known = np.pad(known, 1)
+        total = np.zeros_like(rgb)
+        count = np.zeros(known.shape, dtype=np.float64)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                k = padded_known[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
+                total += padded_rgb[1 + dy:1 + dy + height, 1 + dx:1 + dx + width] * k[..., None]
+                count += k
+        grow = (~known) & (count > 0)
+        if not grow.any():
+            break
+        rgb[grow] = total[grow] / count[grow, None]
+        known = known | grow
+    out = rgba.copy()
+    out[..., :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    return out
+
+
+def polish_cutout(cutout_path: Path | str, source_path: Path | str | None = None, *,
+                  solid: int = CUTOUT_SOLID_ALPHA, reach: int = CUTOUT_EDGE_REACH,
+                  max_hole_share: float = CUTOUT_HOLE_MAX_SHARE,
+                  backdrop_distance: float = CUTOUT_BACKDROP_DISTANCE) -> dict[str, int]:
+    """Post-process a BiRefNet RGBA cut-out in place: restore non-backdrop interior holes (when `source_path` is
+    available and matches dimensions), then bleed solid subject RGB outward into edge pixels. Alpha outside restored
+    holes is preserved."""
+    cut_p = Path(cutout_path)
+    with Image.open(cut_p) as im:
+        rgba = np.array(im.convert("RGBA"))
+    filled = 0
+    if source_path is not None and Path(source_path).is_file():
+        with Image.open(source_path) as src_im:
+            rgb = np.array(src_im.convert("RGB"))
+        if rgb.shape[:2] == rgba.shape[:2]:
+            rgba, filled = fill_inner_holes(rgba, rgb, max_share=max_hole_share, backdrop_distance=backdrop_distance)
+    cleaned = clean_edges(rgba, solid=solid, reach=reach)
+    with atomicfile.atomic_path(cut_p) as tmp:
+        Image.fromarray(cleaned, "RGBA").save(tmp, format="PNG")
+    return {"holes_filled_px": filled, "edge_reach": int(reach)}

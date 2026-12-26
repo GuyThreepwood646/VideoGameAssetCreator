@@ -178,6 +178,7 @@ class UnitySettingsIn(BaseModel):
     by_type: bool = False
     by_folder: bool = False
     preview_scene: bool = True
+    import_format: str = Field(default="fbx", max_length=20)
 
 
 class ProjectIn(BaseModel):
@@ -253,6 +254,8 @@ class AssetIn(BaseModel):
     face_matters: bool | None = None
     # "Make it move" on or off (db.Asset.make_it_move); None = the category's default (off for a solid object or building).
     make_it_move: bool | None = None
+    # "Build views" (reference.BUILD_VIEWS_OPTIONS): "all_sides" (default), "front_back", or "single".
+    build_views: str | None = None
     # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, circle and speed; None = the description
     # decides (declared_parts.default_hover).
     hover: HoverIn | None = None
@@ -290,6 +293,7 @@ class AssetPatch(BaseModel):
     style_preset: str | None = None
     face_matters: bool | None = None
     make_it_move: bool | None = None
+    build_views: str | None = None
     hover: HoverIn | None = None  # the Hover settings; every slider at 0 turns it off
     movement: list[str] | None = Field(default=None, max_length=16)  # empty = not answered; sets parts and hover
     wears_armour: bool | None = None
@@ -462,7 +466,10 @@ def _unity_settings(body: UnitySettingsIn) -> dict[str, Any]:
         folder = export_stage.unity_folder(body.folder)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"folder": folder, "by_type": body.by_type, "by_folder": body.by_folder, "preview_scene": body.preview_scene}
+    if body.import_format not in ("fbx", "glb_gltfast"):
+        raise HTTPException(400, f"unknown import_format {body.import_format!r}; choose 'fbx' or 'glb_gltfast'")
+    return {"folder": folder, "by_type": body.by_type, "by_folder": body.by_folder,
+            "preview_scene": body.preview_scene, "import_format": body.import_format}
 
 
 def _project(db: Session, pid: str) -> Project:
@@ -1019,6 +1026,10 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     typed_moving = body.parts is not None and any(p.get("kind") in declared_parts.MOVING_KINDS for p in a.parts)
     a.make_it_move = body.make_it_move if body.make_it_move is not None else (
         typed_moving or (bool(cat.get("moves_by_default", True)) and movement != ["none"]))
+    if body.build_views is not None:
+        if body.build_views not in reference.BUILD_VIEWS_OPTIONS:
+            raise HTTPException(400, f"unknown build_views {body.build_views!r}; choose from {list(reference.BUILD_VIEWS_OPTIONS)}")
+        a.build_views = body.build_views
     # Hover: the person's slider; else on (the default slider) when the description names something that
     # floats. Hover on turns Make it move on, as a named moving part does.
     if body.hover is not None:
@@ -1145,6 +1156,7 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     a.hair_json = base.hair_json
     a.face_matters = base.face_matters
     a.make_it_move = base.make_it_move
+    a.build_views = base.build_views
     a.wears_armour = base.wears_armour
     a.body_is_metal = base.body_is_metal
     a.build = base.build
@@ -1223,6 +1235,10 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         a.face_matters = body.face_matters
     if body.make_it_move is not None:
         a.make_it_move = body.make_it_move
+    if body.build_views is not None:
+        if body.build_views not in reference.BUILD_VIEWS_OPTIONS:
+            raise HTTPException(400, f"unknown build_views {body.build_views!r}; choose from {list(reference.BUILD_VIEWS_OPTIONS)}")
+        a.build_views = body.build_views
     if body.hover is not None:
         a.hover = _hover_values(body.hover)
         if declared_parts.hover_on(a.hover):
@@ -2262,6 +2278,206 @@ def not_modified(headers: Any, tag: str) -> bool:
     if if_none_match.strip() == "*":
         return True
     return tag in [t.strip().removeprefix("W/") for t in if_none_match.split(",")]
+
+
+class SplitPropsIn(BaseModel):
+    names: list[str] = Field(default_factory=list, max_length=25)
+    turns: dict[str, float] = Field(default_factory=dict)
+    straighten: bool = True
+
+
+@app.post("/api/versions/{vid}/split-props")
+def split_version_props(vid: str, body: SplitPropsIn | None = None, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Split a multi-prop GLB version into separate upright prop GLBs (P2.6 Prop Sheets)."""
+    from . import propsheet
+
+    body = body or SplitPropsIn()
+
+    v = db.get(Version, vid)
+    if v is None:
+        raise HTTPException(404, "version not found")
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to split")
+    out_dir = glb.parent / "props"
+    try:
+        return propsheet.split_sheet(settings, glb, out_dir, names=body.names or None,
+                                     turns=body.turns or None, straighten=body.straighten)
+    except Exception as e:
+        raise HTTPException(500, f"prop split failed: {e}") from None
+
+
+class SoftMotionIn(BaseModel):
+    preset: str = "moderate"
+    strength: float | None = Field(default=None, ge=0.0, le=3.0)
+    settle: float | None = Field(default=None, ge=0.1, le=5.0)
+    wobble: float | None = Field(default=None, ge=0.0, le=2.0)
+
+
+@app.post("/api/versions/{vid}/soft-motion")
+def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
+                            db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Add soft-tissue morph-target follow-through to a rigged/animated GLB."""
+    from . import soft_tissue
+
+    body = body or SoftMotionIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB for soft motion")
+    out_glb = glb.with_name(f"{glb.stem}_soft.glb")
+    try:
+        return soft_tissue.apply_soft_motion(
+            glb, out_glb, preset=body.preset, strength=body.strength,
+            settle=body.settle, wobble=body.wobble,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"soft motion failed: {e}") from None
+
+
+class PrintExportIn(BaseModel):
+    height_mm: float = Field(default=150.0, gt=1.0, le=2000.0)
+    format: Literal["3mf", "stl"] = "3mf"
+    y_up_to_z_up: bool = True
+
+
+@app.post("/api/versions/{vid}/export-3dprint")
+def export_version_3dprint(vid: str, body: PrintExportIn | None = None,
+                           db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Export a version's mesh as a slicer-ready .3MF or .STL."""
+    from . import print_export
+
+    body = body or PrintExportIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to export for 3D printing")
+    out_path = glb.with_name(f"{glb.stem}_print.{body.format}")
+    try:
+        report = print_export.export_for_3dprint(
+            glb, out_path, height_mm=body.height_mm, fmt=body.format,
+            y_up_to_z_up=body.y_up_to_z_up,
+        )
+        return report.to_dict()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"3D print export failed: {e}") from None
+
+
+class CompressGlbIn(BaseModel):
+    format: Literal["jpeg", "webp", "png"] = "jpeg"
+    quality: int = Field(default=90, ge=1, le=100)
+    map_quality: int = Field(default=90, ge=1, le=100)
+    max_size: int | None = Field(default=2048, ge=64, le=8192)
+    map_size: int | None = Field(default=1024, ge=64, le=8192)
+    normal_size: int | None = Field(default=2048, ge=64, le=8192)
+    drop_surface_maps: bool = False
+    roughness: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
+@app.post("/api/versions/{vid}/compress-glb")
+def compress_version_glb(vid: str, body: CompressGlbIn | None = None,
+                         db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Re-encode a version's GLB textures (JPEG/WebP/PNG) without altering geometry or rigs."""
+    from . import glb_compress
+
+    body = body or CompressGlbIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to compress")
+    out_glb = glb.with_name(f"{glb.stem}_compressed.glb")
+    try:
+        return glb_compress.compress_glb(
+            glb, out_glb, fmt=body.format, quality=body.quality,
+            map_quality=body.map_quality, max_size=body.max_size,
+            map_size=body.map_size, normal_size=body.normal_size,
+            drop_surface_maps=body.drop_surface_maps, roughness=body.roughness,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"GLB compression failed: {e}") from None
+
+
+class RobloxExportIn(BaseModel):
+    kind: Literal["prop", "character", "accessory"] | None = None
+    max_texture: int = Field(default=2048, ge=64, le=2048)
+    height_studs: float | None = Field(default=None, ge=0.05, le=2048.0)
+    longest_studs: float | None = Field(default=None, ge=0.05, le=2048.0)
+
+
+@app.post("/api/versions/{vid}/export-roblox")
+def export_version_roblox(vid: str, body: RobloxExportIn | None = None,
+                          db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Export a Roblox Studio-ready folder (studs scale, PNG maps, loose ORM, limit check)."""
+    from . import roblox_export
+
+    body = body or RobloxExportIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to export for Roblox")
+    out_dir = glb.parent / "roblox"
+    try:
+        return roblox_export.export_for_roblox(
+            glb, out_dir, kind=body.kind, max_texture=body.max_texture,
+            height_studs=body.height_studs, longest_studs=body.longest_studs,
+        )
+    except (roblox_export.RobloxExportError, ValueError) as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"Roblox export failed: {e}") from None
+
+
+class HeroFaceCropIn(BaseModel):
+    upscale: bool = False
+
+
+@app.post("/api/versions/{vid}/hero-face-crop")
+def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
+                           db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Crop (and optionally 4x ESRGAN-upscale) the head region of a version's front/concept picture."""
+    from . import hero_face
+
+    body = body or HeroFaceCropIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    img = (library.version_file(v, "front", settings)
+           or library.version_file(v, "cutout", settings)
+           or library.version_file(v, "image", settings))
+    if img is None or not img.is_file():
+        raise HTTPException(400, "version has no front/concept picture to crop")
+    crop_out = img.with_name(f"{img.stem}_head.png")
+    try:
+        box = hero_face.crop_head(img, crop_out)
+        result: dict[str, Any] = {"source": str(img), "crop": str(crop_out), "box": list(box), "upscaled": None}
+        if body.upscale:
+            up_out = img.with_name(f"{img.stem}_head_4x.png")
+            hero_face.upscale_4x(crop_out, up_out)
+            result["upscaled"] = str(up_out)
+        return result
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"hero face crop failed: {e}") from None
+
+
+@app.get("/api/provenance/check")
+def check_provenance_policy(models: str = Query(default=""), commercial_only: bool = Query(default=False)) -> dict[str, Any]:
+    """Pre-run licence policy check across one or more comma-separated model ids (and their companions)."""
+    from . import provenance
+
+    ids = [m.strip() for m in models.split(",") if m.strip()]
+    return provenance.validate_run_policy(ids, commercial_only=commercial_only)
 
 
 @app.get("/api/library/{path:path}")

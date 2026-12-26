@@ -121,7 +121,13 @@ export type AutopilotBody = {
 
 // Where and how assets land in the project's Unity project: the folder under Assets, subfolders by project folder and by
 // asset type, and the preview scene.
-export type UnitySettings = { folder: string; by_type: boolean; by_folder: boolean; preview_scene: boolean }
+export type UnitySettings = {
+  folder: string
+  by_type: boolean
+  by_folder: boolean
+  preview_scene: boolean
+  import_format?: 'fbx' | 'glb_gltfast'
+}
 
 // A folder inside a project (PL-195): one level deep, made, renamed and deleted by the person. asset_count counts the
 // assets in it; deleting a folder keeps its assets (they go back to no folder).
@@ -299,6 +305,8 @@ export type Asset = {
   face_matters?: boolean
   // "Make it move" (the rig step): false skips it, so the clean-up leads straight to Hand off. Absent counts as on.
   make_it_move?: boolean
+  // How many views step 2 draws: "all_sides" (default), "front_back" (2 views), or "single" (skips step 2).
+  build_views?: 'all_sides' | 'front_back' | 'single'
   // Hover: sliders bob_x, bob_y, bob_z (up) and tilt, each 0 to 1, circle, and speed 0 to 1 (0.5 when absent); null or absent, or every slider 0, is off. Any on turns Make it move on.
   hover?: HoverValues | null
   // "How does it move?" (vehicles): the answer, else what the description says; movement_set says which.
@@ -1130,7 +1138,7 @@ export const api = {
     pid: string,
     // image: start from a picture (a data: URL); the prompt may then be empty. features: feature photos; step 1 is
     // then one picture combined from them (compose), and a human's face photo is kept as the face close-up.
-    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize; build?: PictureBuild | null },
+    body: { name: string; category: string; style_preset: string; platform_target?: PlatformId; prompt: string; parts?: DeclaredPart[]; concept_model?: string; image?: string; features?: FeaturePhoto[]; items?: 'separate' | 'keep'; hair?: HairSource; face_matters?: boolean; make_it_move?: boolean; build_views?: 'all_sides' | 'front_back' | 'single'; hover?: HoverValues; movement?: string[]; wears_armour?: boolean; body_is_metal?: boolean; different_look?: boolean; edit_addons?: Record<string, EditChoice>; folder_id?: string | null; size?: AssetSize; build?: PictureBuild | null },
   ) => post<Asset & { upload?: RunResult; compose?: RunResult; face_closeup?: boolean; face_closeup_too_small?: boolean }>(`/api/projects/${pid}/assets`, body),
 
   // The people in a feature photo, for the suggested box (backend vgac/people.py). Never blocks the form: a failure is a status.
@@ -1173,7 +1181,7 @@ export const api = {
   styleFromImage: (pid: string, image: string) => post<StyleFromImage>(`/api/projects/${pid}/style-from-image`, { image }),
   getAsset: (id: string) => get<Asset>(`/api/assets/${id}`),
   createVariant: (aid: string, body: { change: string; name?: string }) => post<VariantResult>(`/api/assets/${aid}/variants`, body),
-  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>> & { size?: AssetSize }) =>
+  updateAsset: (id: string, body: Partial<Pick<Asset, 'name' | 'prompt' | 'category' | 'parts' | 'platform_target' | 'face_matters' | 'make_it_move' | 'build_views' | 'hover' | 'movement' | 'wears_armour' | 'body_is_metal' | 'show_on_project' | 'folder_id'>> & { size?: AssetSize }) =>
     put<Asset>(`/api/assets/${id}`, body),
   deleteAsset: (id: string, stop = false) => del<DeleteResult>(`/api/assets/${id}${stop ? '?stop=true' : ''}`),
 
@@ -1211,6 +1219,18 @@ export const api = {
   // Separate a fused arm (WP-26): the preview computes where each cut starts (no job, no version); the apply is a job.
   shapePreview: (vid: string, body: ShapeBody) => post<ShapePreview>(`/api/versions/${vid}/shape/preview`, body),
   shape: (vid: string, body: ShapeBody) => post<RunResult>(`/api/versions/${vid}/shape`, body),
+  splitProps: (vid: string, body: { names?: string[]; turns?: number[]; straighten?: boolean } = {}) =>
+    post<Record<string, unknown>>(`/api/versions/${vid}/split-props`, body),
+  addSoftMotion: (vid: string, body: { preset?: string; strength?: number; settle?: number; wobble?: number } = {}) =>
+    post<Record<string, unknown>>(`/api/versions/${vid}/soft-motion`, body),
+  export3dPrint: (vid: string, body: { height_mm?: number; format?: '3mf' | 'stl'; y_up_to_z_up?: boolean } = {}) =>
+    post<Record<string, unknown>>(`/api/versions/${vid}/export-3dprint`, body),
+  compressGlb: (vid: string, body: { format?: 'jpeg' | 'webp' | 'png'; quality?: number; max_size?: number; drop_surface_maps?: boolean } = {}) =>
+    post<Record<string, unknown>>(`/api/versions/${vid}/compress-glb`, body),
+  exportRoblox: (vid: string, body: { kind?: 'prop' | 'character' | 'accessory'; max_texture?: number; height_studs?: number; longest_studs?: number } = {}) =>
+    post<Record<string, unknown>>(`/api/versions/${vid}/export-roblox`, body),
+  checkProvenance: (models: string[], commercialOnly = false) =>
+    get<Record<string, unknown>>('/api/provenance/check' + q({ models: models.join(','), commercial_only: commercialOnly ? 'true' : undefined })),
   select: (vid: string) => post<Version>(`/api/versions/${vid}/select`),
   reject: (vid: string) => post<Version>(`/api/versions/${vid}/reject`),
   // Brings back a rejected version whose making finished and whose files are there: done again, not kept (409 otherwise).
@@ -1392,8 +1412,9 @@ export function rememberSkips(list: Category[]): void {
 }
 
 // makeItMove false (the asset's Make it move is off) skips the rig step too, as the backend does (pipeline.skipped_stages).
-export function previousStage(stage: StageId, category?: Pick<Category, 'skips'> | string | null, makeItMove = true): StageId | null {
+export function previousStage(stage: StageId, category?: Pick<Category, 'skips'> | string | null, makeItMove = true, buildViews?: 'all_sides' | 'front_back' | 'single' | null): StageId | null {
   const skips = new Set(typeof category === 'string' ? CATEGORY_SKIPS[category] ?? [] : category?.skips ?? [])
+  if (buildViews === 'single') skips.add('turnaround')
   if (!makeItMove) skips.add('rig')
   let i = STAGES.indexOf(stage) - 1
   while (i > 0 && skips.has(STAGES[i])) i -= 1
@@ -1403,10 +1424,14 @@ export function previousStage(stage: StageId, category?: Pick<Category, 'skips'>
 export type StageState = 'none' | 'running' | 'done' | 'error'
 
 // The steps a category runs. A repeating surface skips "Check all sides" (its category file says skips: turnaround), so
-// it is not counted as a step that did not finish (F13). An asset with Make it move off skips the rig step the same way.
+// it is not counted as a step that did not finish (F13). An asset with Single view skips turnaround, and Make it move off skips rig.
 export const SKIPPED_STEPS: Record<string, StageId[]> = { material: ['turnaround'] }
-export function stepsFor(category: string | undefined | null, makeItMove = true): StageId[] {
-  const skip: StageId[] = [...(SKIPPED_STEPS[category ?? ''] ?? []), ...(makeItMove ? [] : ['rig' as StageId])]
+export function stepsFor(category: string | undefined | null, makeItMove = true, buildViews?: 'all_sides' | 'front_back' | 'single' | null): StageId[] {
+  const skip: StageId[] = [
+    ...(SKIPPED_STEPS[category ?? ''] ?? []),
+    ...(buildViews === 'single' ? ['turnaround' as StageId] : []),
+    ...(makeItMove ? [] : ['rig' as StageId]),
+  ]
   return STAGES.filter((s) => !skip.includes(s))
 }
 

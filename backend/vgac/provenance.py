@@ -54,3 +54,46 @@ def provenance_doc(models: dict[str, dict[str, Any]], asset_name: str, export_na
         rows.append(_row(cid, "companion", {}, c, used_by=[u for u in c.get("used_by") or [] if u in models]))
     licences = sorted({r["licence"] for r in rows})
     return {"asset": asset_name, "export_name": export_name, "models": rows, "licences": licences}
+
+
+_RESTRICTED_TOKENS = ("non-commercial", "noncommercial", "nc", "research", "restricted", "gated", "proprietary", "unknown")
+
+
+def validate_run_policy(model_ids: Iterable[str], *, commercial_only: bool = False) -> dict[str, Any]:
+    """Pre-run licence check for a set of model ids (plus their companions from models.yaml).
+
+    Flags any model or companion whose licence contains non-commercial, research-only, gated, or
+    unknown terms. When ``commercial_only=True``, those entries are placed in ``blocked`` and
+    ``ok`` becomes False; otherwise they are returned in ``warnings`` so the user can proceed
+    with eyes open.
+    """
+    reg = _registry()
+    known_models = reg.get("models") or {}
+    ids = [m for m in dict.fromkeys(str(x).strip() for x in model_ids if str(x).strip())]
+    rows = [_row(mid, "model", {}, known_models.get(mid) or {}) for mid in ids]
+    for cid, c in sorted(companions_for(ids).items()):
+        rows.append(_row(cid, "companion", {}, c, used_by=[u for u in c.get("used_by") or [] if u in ids]))
+
+    warnings: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    for row in rows:
+        lic = str(row.get("licence") or "unknown")
+        low = lic.lower()
+        is_restricted = any(tok in low for tok in _RESTRICTED_TOKENS)
+        if is_restricted:
+            entry = {"id": row["id"], "name": row["name"], "role": row["role"], "licence": lic,
+                     "reason": f"{row['name']} uses licence '{lic}'"}
+            if commercial_only:
+                blocked.append(entry)
+            else:
+                warnings.append(entry)
+
+    licences = sorted({r["licence"] for r in rows})
+    return {
+        "ok": len(blocked) == 0,
+        "commercial_only": commercial_only,
+        "models": rows,
+        "licences": licences,
+        "warnings": warnings,
+        "blocked": blocked,
+    }

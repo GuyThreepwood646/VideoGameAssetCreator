@@ -60,6 +60,13 @@ pose_block: >-
   the feet, centred in frame. Plain flat light grey background. Soft even studio lighting from the
   front with no hard shadows. No text, no logos, no background scenery, no floor shadow, no motion
   blur, no cropping, nothing held in the hands.
+pose_block_palms_down: >-
+  Full body, front view, standing in an A-pose, arms straight and angled down about 45 degrees with
+  a clear gap from the body, hands open, palms facing down, empty hands, feet slightly apart,
+  standing upright with both feet flat on the ground. Eyes open, slightly larger, clearly defined
+  eyes with visible eyelids. The whole figure from the top of the head to the soles of the feet fits
+  inside the middle four fifths of the image height, centred in frame. Plain flat light grey
+  background, soft even studio lighting, no hard shadows, no cropping.
 budgets:
   mobile_low: {triangles: 5000, texture: 1024}
   pc_mid: {triangles: 20000, texture: 2048}

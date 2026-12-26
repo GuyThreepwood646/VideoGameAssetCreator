@@ -18,7 +18,7 @@ from .. import library, redo, reference
 from ..comfy import ComfyClient, ComfyError, ComfyStalled, time_limit_for
 from ..db import Asset, Project, Version
 from ..graphs.birefnet import cutout_graph
-from ..imaging import alpha_bbox, white_composite
+from ..imaging import alpha_bbox, polish_cutout, white_composite
 from ..jobs import JobContext, stalled_message
 from ..tools import run_blender, run_unity
 
@@ -288,14 +288,27 @@ class StageContext:
         entry = await self.comfy(cutout_graph(src_name, self.prefix(name)), instance=instance, message=f"cutout {name}", base=base, span=span)
         dest = self.dir / f"{name}.png"
         await self.download_image(entry, "save", dest, instance)
-        return await self.finish_cutout(dest)
+        return await self.finish_cutout(dest, source=image_path)
 
-    async def finish_cutout(self, dest: Path) -> dict[str, Path]:
-        """The white copy and the outline numbers of a cut-out already written to `dest` (by cutout(), or downloaded from
-        a graph that holds the cut-out nodes itself)."""
+    async def finish_cutout(self, dest: Path, source: Path | None = None) -> dict[str, Path]:
+        """Polish the cut-out (restore non-backdrop interior holes and bleed edge RGB), then write the white copy and
+        measure the outline numbers of a cut-out already written to `dest` (by cutout(), or downloaded from a graph
+        that holds the cut-out nodes itself)."""
         # Pure image work off the event loop; the session stays on this side.
+        await asyncio.to_thread(polish_cutout, dest, source)
         white = await asyncio.to_thread(white_composite, dest)
         stats = await asyncio.to_thread(alpha_bbox, dest)
+        if getattr(self.asset, "category", None) == "quadruped":
+            try:
+                from .. import leg_check
+                lm, probs = await asyncio.to_thread(leg_check.check_cutout, dest)
+                stats = {**stats, "leg_check": {
+                    "subject": lm.get("subject"),
+                    "open_under_body": lm.get("open_under_body"),
+                    "problems": probs,
+                }}
+            except Exception:  # noqa: BLE001
+                pass
         self.use_model("birefnet")
         return {"cutout": dest, "white": white, "stats": stats}
 

@@ -1,4 +1,5 @@
-import { libraryUrl, type Version } from '../../api'
+import { useState } from 'react'
+import { api, libraryUrl, type Version } from '../../api'
 import { Info } from '../../components/Info'
 import { Chip, Disclosure, TrafficDot } from '../../components/ui'
 import { joinAnd } from '../../help'
@@ -93,6 +94,7 @@ export function ExportView({ version, hideReady = false, assetName = '', onChang
       )}
       {!hideReady && (glb ? <Viewer url={glb} height={400} showBonesDefault={false} /> : <div className="placeholder-box">No 3D model in this version.</div>)}
       {!hideReady && <UnityHandoff version={version} assetName={assetName} onChanged={onChanged} />}
+      {(version.files.glb || version.files.anim_glb) && <ExtraExportTools version={version} />}
       <Disclosure label="What is inside">
         <div className="export-grid">
           <div>
@@ -258,5 +260,148 @@ function UnityLines({ report, version }: { report: UnityReport; version: Version
         </li>
       ))}
     </ul>
+  )
+}
+
+function ExtraExportTools({ version }: { version: Version }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [status, setStatus] = useState<string>('')
+  const [error, setError] = useState<string>('')
+  const [printFmt, setPrintFmt] = useState<'3mf' | 'stl'>('3mf')
+  const [printHeightMm, setPrintHeightMm] = useState<number>(150)
+  const [robloxKind, setRobloxKind] = useState<'prop' | 'character' | 'accessory'>('prop')
+  const [compressFmt, setCompressFmt] = useState<'jpeg' | 'webp'>('jpeg')
+  const [dropMaps, setDropMaps] = useState<boolean>(false)
+
+  const run = async (label: string, fn: () => Promise<Record<string, unknown>>, summarize: (r: Record<string, unknown>) => string) => {
+    setBusy(label)
+    setError('')
+    setStatus('')
+    try {
+      const res = await fn()
+      setStatus(summarize(res))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Disclosure label="More exports & tools (3D Print, Roblox, Compress, Split Props, Soft Motion)">
+      <div className="stack-sm">
+        <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <select value={printFmt} onChange={(e) => setPrintFmt(e.target.value as '3mf' | 'stl')} disabled={!!busy}>
+            <option value="3mf">.3MF (indexed)</option>
+            <option value="stl">.STL (binary)</option>
+          </select>
+          <input
+            type="number"
+            min={10}
+            max={1000}
+            value={printHeightMm}
+            onChange={(e) => setPrintHeightMm(Number(e.target.value) || 150)}
+            style={{ width: 80 }}
+            title="Height in mm"
+            disabled={!!busy}
+          />
+          <span className="muted small">mm</span>
+          <button
+            type="button"
+            className="small-btn"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                '3dprint',
+                () => api.export3dPrint(version.id, { format: printFmt, height_mm: printHeightMm }),
+                (r) => `3D print saved: ${r.output} (${r.output_faces} faces, ${r.watertight ? 'watertight' : 'open edges'})`,
+              )
+            }
+          >
+            {busy === '3dprint' ? 'Exporting...' : 'Export 3D Print'}
+          </button>
+        </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <select value={robloxKind} onChange={(e) => setRobloxKind(e.target.value as 'prop' | 'character' | 'accessory')} disabled={!!busy}>
+            <option value="prop">Prop</option>
+            <option value="character">Character</option>
+            <option value="accessory">Accessory</option>
+          </select>
+          <button
+            type="button"
+            className="small-btn"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                'roblox',
+                () => api.exportRoblox(version.id, { kind: robloxKind }),
+                (r) => `Roblox folder saved: ${r.output_dir} (${r.passed ? 'passed checks' : 'see check.json'}, ${r.triangles} tris)`,
+              )
+            }
+          >
+            {busy === 'roblox' ? 'Exporting...' : 'Export for Roblox Studio'}
+          </button>
+        </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <select value={compressFmt} onChange={(e) => setCompressFmt(e.target.value as 'jpeg' | 'webp')} disabled={!!busy}>
+            <option value="jpeg">JPEG (universal)</option>
+            <option value="webp">WebP (web)</option>
+          </select>
+          <label className="small tile-toggle">
+            <input type="checkbox" checked={dropMaps} onChange={(e) => setDropMaps(e.target.checked)} disabled={!!busy} /> Drop surface maps
+          </label>
+          <button
+            type="button"
+            className="small-btn"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                'compress',
+                () => api.compressGlb(version.id, { format: compressFmt, drop_surface_maps: dropMaps }),
+                (r) => `Compressed GLB saved: ${r.output} (${Math.round(Number(r.ratio ?? 1) * 100)}% of original)`,
+              )
+            }
+          >
+            {busy === 'compress' ? 'Compressing...' : 'Compress GLB Textures'}
+          </button>
+        </div>
+
+        <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="small-btn"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                'split',
+                () => api.splitProps(version.id),
+                (r) => `Split into ${Array.isArray(r.parts) ? r.parts.length : '?'} prop GLBs in ${r.output_dir ?? 'props/'}`,
+              )
+            }
+          >
+            {busy === 'split' ? 'Splitting...' : 'Split Prop Sheet'}
+          </button>
+          <button
+            type="button"
+            className="small-btn"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                'soft',
+                () => api.addSoftMotion(version.id, { preset: 'moderate' }),
+                (r) => `Soft motion saved: ${r.output ?? r.glb ?? 'done'}`,
+              )
+            }
+          >
+            {busy === 'soft' ? 'Solving...' : 'Add Soft Motion'}
+          </button>
+        </div>
+
+        {status && <div className="small muted mono" role="status">{status}</div>}
+        {error && <div className="feedback-error small" role="alert">{error}</div>}
+      </div>
+    </Disclosure>
   )
 }

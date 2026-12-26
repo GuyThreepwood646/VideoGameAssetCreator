@@ -16,7 +16,7 @@ models:
   zbase: {name: Z-Image base, file: z_image_base_int8_convrot.safetensors, licence: Apache-2.0, version: "1.0",
     concept: true, label: Z-Image Base, description: "higher quality, slower", default_steps: 30, builder: zbase_graph, save_node: "9", negative: true, source: "https://huggingface.co/Comfy-Org/z_image"}
   klein: {name: FLUX.2 Klein 4B, file: flux-2-klein-4b-fp8.safetensors, licence: Apache-2.0, version: "4B",
-    concept: true, label: FLUX.2 Klein 4B, description: quick drafts, default_steps: 4, builder: klein_graph, save_node: "12", negative: false, source: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8"}
+    concept: true, label: FLUX.2 Klein 4B, description: "fast 4-step photoreal and drafts", default_steps: 4, builder: klein_graph, save_node: "12", negative: false, source: "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8"}
   anima: {name: Anima turbo, file: anima-turbo-v1.1.safetensors, licence: "Non-commercial model, outputs usable commercially", version: "1.1",
     concept: true, label: Anima Turbo, description: anime line art, default_steps: 10, builder: anima_graph, save_node: "9", negative: false, source: "https://huggingface.co/circlestone-labs/Anima"}
   chroma: {name: Chroma1-HD, file: Chroma1-HD-fp8mixed.safetensors, licence: Apache-2.0, version: "1.0",

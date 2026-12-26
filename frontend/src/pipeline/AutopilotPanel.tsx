@@ -595,7 +595,7 @@ export function FinishCard({ asset, byAutopilot, onMakeVariant, onFix, busy = fa
   const glb = libraryUrl(exp?.files.anim_glb ?? exp?.files.glb ?? rig?.files.anim_glb ?? rig?.files.glb)
   // A repeating surface has no model: its tile preview stands in for one (F13).
   const tile = libraryUrl(exp?.files.tile_preview ?? selectedVersion(asset, 'mesh')?.files.tile_preview ?? selectedVersion(asset, 'prep')?.files.tile_preview)
-  const stepCount = stepsFor(asset.category, asset.make_it_move !== false).length
+  const stepCount = stepsFor(asset.category, asset.make_it_move !== false, asset.build_views).length
   const clips = Array.isArray(exp?.metrics.clips) ? (exp!.metrics.clips as string[]) : []
   // The plain walk by its exact name: a looser match used to pick "crouch_walk" once more moves were offered.
   const walk = clips.find((c) => c.toLowerCase() === 'walk') ?? clips.find((c) => c.toLowerCase() === 'idle') ?? clips[0] ?? 'walk'

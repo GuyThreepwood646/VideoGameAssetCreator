@@ -1953,7 +1953,8 @@ async def _deliver(sc: StageContext, name: str, params: dict[str, Any]) -> None:
     sc.set_metrics(delivered_to=str(dest), delivered_files=copied)
     keep_export_name(sc, name)
     sc.progress(0.95, f"delivered to {dest}")
-    if params.get("unity", True) and sc.file("fbx") is not None:
+    _import_fmt = (getattr(sc.project, "unity_settings", None) or {}).get("import_format", "fbx")
+    if params.get("unity", True) and (sc.file("fbx") is not None or _import_fmt == "glb_gltfast"):
         await import_into_project(sc, name, params)
 
 
@@ -1993,6 +1994,23 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
     proj = Path(proj_path)
     if not (proj / "Assets").is_dir():
         sc.set_metrics(unity_project_import={"ok": False, "error": f"not a Unity project: {proj}"})
+        return
+    unity_cfg = getattr(sc.project, "unity_settings", None) or {}
+    if unity_cfg.get("import_format") == "glb_gltfast":
+        glb_src = sc.file("glb")
+        if glb_src is None or not Path(glb_src).is_file():
+            sc.set_metrics(unity_project_import={"ok": False, "state": "failed", "format": "glb_gltfast",
+                                                 "project": str(proj), "error": "no GLB available for glTFast copy"})
+            return
+        root = unity_asset_root(unity_cfg, getattr(sc.asset, "category", None),
+                                _project_folder_name(sc) if unity_cfg.get("by_folder") else None)
+        dest_dir = proj / root / name
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_glb = dest_dir / f"{name}.glb"
+        shutil.copy2(glb_src, dest_glb)
+        sc.set_metrics(unity_project_import={"ok": True, "state": "copied_glb", "format": "glb_gltfast",
+                                             "project": str(proj), "file": str(dest_glb),
+                                             "note": "Copied GLB directly for Unity glTFast (com.unity.cloud.gltfast)."})
         return
     editor_dir = proj / "Assets" / "Editor"
     editor_dir.mkdir(parents=True, exist_ok=True)

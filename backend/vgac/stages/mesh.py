@@ -361,6 +361,11 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     want = sc.category.get("builder_default") or DEFAULT_BUILDER
     if want == DEFAULT_BUILDER:
         return DEFAULT_BUILDER, None
+    bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+    if bv == "single":
+        return DEFAULT_BUILDER, "This asset is set to Single view, so the 3D model was built directly from the step 1 picture."
+    if bv == "front_back":
+        return DEFAULT_BUILDER, "This asset is set to Front + Back, so the 3D model was built from the front view and painted with both front and back."
     if want not in reference.MESH_BUILDERS:
         raise ValueError(f"unknown 3D builder {want!r} in the {sc.asset.category} category data")
     if hairlib.is_library(sc):
@@ -382,8 +387,98 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     return want, None
 
 
+async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
+    """Native C++/GGML Pixal3D single-view build (P2.1). Frees ComfyUI VRAM first so the full GPU is available."""
+    from .. import pixal3d_native
+
+    bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+    mv_views: dict[str, Path] | None = None
+    if bv == "front_back":
+        f_p = sc.lineage_file("front_cutout", ("turnaround",)) or sc.lineage_file("cutout", ("concept",))
+        b_p = sc.lineage_file("back_cutout", ("turnaround",))
+        if f_p is not None and b_p is not None and Path(f_p).is_file() and Path(b_p).is_file():
+            mv_views = {"front": Path(f_p), "back": Path(b_p)}
+    elif bv == "all_sides" and not hairlib.is_library(sc):
+        try:
+            mv_views = four_views(sc)
+        except (FileNotFoundError, ValueError):
+            mv_views = None
+
+    if bv == "single":
+        default_view = "concept"
+    elif bv == "front_back":
+        default_view = "front"
+    else:
+        default_view = sc.category.get("input_view_default") or "concept"
+    by_hand = bool(params.get("input_view")) and params["input_view"] != default_view and params.get("input_view_origin") not in BUILD_VIEW_ORIGINS
+    decided = {"view": params["input_view"], "why": "none", "measures": {}} if by_hand else await choose_build_view(sc, default_view)
+    input_view = "front" if mv_views else decided["view"]
+    src = mv_views["front"] if mv_views else _input_image(sc, input_view)
+    seed = int(params.get("seed") or random_seed())
+    fov_deg = camera_angle_of(params)
+    rec = stage_recipe(sc)
+
+    # Free ComfyUI VRAM on the target card before launching native trellis-cli.exe
+    inst_name = sc.ctx.instance if sc.ctx.instance in sc.ctx.clients else sc.settings.stage_instances.get("mesh", "a")
+    try:
+        await sc.client(inst_name).free(unload=True)
+    except Exception:  # noqa: BLE001
+        pass
+    inst_cfg = sc.settings.instances.get(inst_name)
+    cuda_dev = (inst_cfg.engine or {}).get("cuda_device") if inst_cfg and inst_cfg.engine else None
+
+    sc.set_params(engine="trellis", builder="pixal3d_native", input_view=input_view, seed=seed, upsample=1024)
+    sc.register("input", sc.copy_in(src, "input_image.png"))
+    sc.use_model("pixal3d_mv")
+    out_glb = sc.dir / "model.glb"
+
+    sc.progress(0.05, "Starting Pixal3D native")
+    with steptime.part(sc, "pixal3d_native"):
+        res = await asyncio.to_thread(
+            pixal3d_native.run_native,
+            src,
+            out_glb,
+            views=mv_views,
+            seed=seed,
+            fov_deg=fov_deg,
+            cuda_device=cuda_dev,
+            progress_cb=lambda frac, msg: sc.progress(frac, msg),
+            check_cancelled=sc.ctx.check_cancelled,
+            register_process=sc.ctx.register_process,
+        )
+
+    sc.register("glb", res["glb"])
+    if res.get("base_color") is not None:
+        base_dest = sc.dir / "base_color.png"
+        shutil.copy2(res["base_color"], base_dest)
+        sc.register("base_color", base_dest)
+
+    tris = None
+    try:
+        import trimesh
+
+        loaded = trimesh.load(str(out_glb), force="scene", process=False)
+        tris = int(sum(len(g.faces) for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh)))
+    except Exception:  # noqa: BLE001
+        pass
+
+    sc.set_metrics(
+        builder="pixal3d_native",
+        engine="trellis",
+        triangles=tris,
+        camera_fov_deg=res["fov_deg"],
+        camera_fov_source="chosen",
+        pixal3d_native_seconds=res["elapsed_s"],
+        recipe=recipe_with_builder(rec, "pixal3d_native"),
+    )
+    sc.progress(1.0, "Pixal3D native done")
+
+
 async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
     builder, builder_note = default_builder(sc, params)
+    if builder == "pixal3d_native":
+        await _pixal3d_native(sc, params)
+        return
     if builder_note:
         sc.set_metrics(builder_note=builder_note)
     views: dict[str, Path] | None = None
@@ -399,7 +494,13 @@ async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
         sc.set_metrics(crop_check=cropcheck.spread_check(views))
         decided = {"view": "front", "why": "none", "measures": {}}
     else:
-        default_view = sc.category.get("input_view_default") or "concept"
+        bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+        if bv == "single":
+            default_view = "concept"
+        elif bv == "front_back":
+            default_view = "front"
+        else:
+            default_view = sc.category.get("input_view_default") or "concept"
         # A view the person chose is kept as it is; the default (and a view this step chose itself) is decided again here.
         by_hand = bool(params.get("input_view")) and params["input_view"] != default_view and params.get("input_view_origin") not in BUILD_VIEW_ORIGINS
         decided = {"view": params["input_view"], "why": "none", "measures": {}} if by_hand else await choose_build_view(sc, default_view)

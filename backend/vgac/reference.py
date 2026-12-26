@@ -30,6 +30,12 @@ STAGE_NAMES = {
 }
 STAGE_LABELS = {s: n["plain"] for s, n in STAGE_NAMES.items()}
 TURNAROUND_VIEWS = ("front", "left", "back", "right", "quarter", "quarter2", "top")
+# How many views step 2 draws before step 3 builds the 3D model (db.Asset.build_views):
+# - "all_sides": full turnaround (default; preserves existing behaviour for all assets)
+# - "front_back": step 2 draws front and back only (skips left, right, quarter views)
+# - "single": skips step 2 completely and builds directly from the step 1 picture
+BUILD_VIEWS_OPTIONS = ("all_sides", "front_back", "single")
+DEFAULT_BUILD_VIEWS = "all_sides"
 
 # Knobs that apply to some categories only carry `categories` (docs/GREAT-ASSETS-PLAN.md 2.3). Material has no mesh
 # to size, turn or clean. Environment pieces are sized by the grid (G15, plan 3.8): they get the grid knobs instead
@@ -63,8 +69,8 @@ MAX_EDIT_LORAS = 2
 # The knobs that take the person's LoRAs for a picture-edit use; the schema read adds their catalogue (_schema).
 EDIT_ADDON_KNOBS = ("edit_addons", "view_addons", "pose_addons", "face_addons")
 SHADING_OPTIONS = ("auto", "smooth", "flat")
-# Step 3's builders (stages/mesh.py): TRELLIS.2 from one picture (the default), Pixal3D from four views.
-MESH_BUILDERS = ("trellis2", "pixal3d")
+# Step 3's builders (stages/mesh.py): TRELLIS.2 from one picture (the default), Pixal3D from four views, or native C++/GGML Pixal3D.
+MESH_BUILDERS = ("trellis2", "pixal3d", "pixal3d_native")
 
 
 def _param(name: str, type_: str, default: Any, label: str | None = None, description: str | None = None, **extra: Any) -> dict[str, Any]:
@@ -87,6 +93,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         _param("height", "integer", 1024, min=512, max=2048, step=64),
         _param("steps", "integer", None, min=1, max=60, description="Model default when empty"),
         _param("readiness_block", "boolean", True, description="Append the category pose block to the prompt"),
+        _param("pose_recipe", "select", "standard", label="Pose prompt recipe", options=["standard", "palms_down"],
+               categories=["humanoid"],
+               description="Standard A-pose, or palms-down A-pose with clearly defined eyes"),
         _param("prompt_override", "string", "", description="Replaces the asset prompt for this version"),
         # {add-on id: off | subtle | normal | strong}; ids missing here keep the recipe and style lock choice. The
         # schema read (_schema) adds `catalog`: the concept add-ons with label, help, strengths and base models.
@@ -197,6 +206,12 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         # paints from the front, the sides and the back only.
         _param("quarter_pictures", "boolean", True, categories=["humanoid"], label="Paint from the three-quarter pictures",
                description="Off paints the model from the front, side and back pictures only"),
+        _param("front_face_priority", "boolean", True, categories=["humanoid"], label="Prefer the front picture on the face",
+               description="Keeps the front picture dominant across the eyes, nose and cheeks so three-quarter views stay on the ears and side hair"),
+        _param("surface_calm", "boolean", False, categories=["humanoid"], label="Calm front surface ridges (high detail)",
+               description="Front-weighted Taubin smoothing before painting; applies only at 40,000+ triangles so low-poly details stay sharp"),
+        _param("ultra_detail", "boolean", False, categories=["humanoid", "prop_rigid", "quadruped"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",
+               description="Refines starter geometry with Direct3D-V3 1.1 before baking; experimental high-detail pass"),
         _param("face_sides", "boolean", True, categories=["humanoid"], label="Paint the cheeks from the side views (optional)",
                description="Hides the seam where the front painting ends on the cheek; turn off if it leaves smudges by the ears or neck"),
         # The hair detail pass (stages/hair_detail.py): humanoids; skipped by itself for flat looks.
@@ -536,9 +551,11 @@ def _schema(stage: str) -> list[dict[str, Any]]:
         if entry["name"] in EDIT_ADDON_KNOBS:
             entry = {**entry, "catalog": [addon_public(a) for a in addons() if a.get("stage") == "edit"]}
         if stage == "mesh" and entry["name"] == "builder":
-            from . import pixal3d
+            from . import pixal3d, pixal3d_native
 
-            entry = {**entry, "options": [b for b in entry["options"] if b != "pixal3d" or pixal3d.available()],
+            entry = {**entry, "options": [b for b in entry["options"]
+                                          if (b != "pixal3d" or pixal3d.available())
+                                          and (b != "pixal3d_native" or pixal3d_native.available())],
                      # What each category builds with when none is chosen (the category's builder_default); the knob shows it.
                      "by_category": {cid: {"default": c.get("builder_default") or entry["default"]} for cid, c in _data()["categories"].items()}}
         if stage == "prep" and entry["name"] == "size_m":

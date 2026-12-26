@@ -129,6 +129,9 @@ class Asset(Base):
     # "Make it move" (the rig step, pipeline.skipped_stages): False skips it, so autopilot and export go from Clean up to
     # Hand off. Set at setup from the category (off for a solid object or a building); existing assets are on.
     make_it_move: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # "Build views" (reference.BUILD_VIEWS_OPTIONS): "all_sides" (default / NULL), "front_back" (step 2 draws front + back
+    # only), or "single" (step 2 skipped; step 3 builds directly from the step 1 picture).
+    build_views: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # Hover: the settings from the setup form (declared_parts.HOVER_OFF), NULL = off. The rig step's own settings (the
     # version's parts file) win over these.
     hover_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -400,7 +403,7 @@ _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
                                                                                           "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT", "build_json": "TEXT", "size_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
-                                                                                          "folder_id": "VARCHAR(36)", "export_name": "VARCHAR(40)"},
+                                                                                          "folder_id": "VARCHAR(36)", "export_name": "VARCHAR(40)", "build_views": "VARCHAR(20)"},
                   "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
 
 
@@ -601,6 +604,7 @@ def asset_to_dict(a: Asset, with_stages: bool = True) -> dict[str, Any]:
         "hair": a.hair,
         "face_matters": a.face_matters is not False,
         "make_it_move": bool(a.make_it_move),
+        "build_views": a.build_views or "all_sides",
         "hover": a.hover,
         "size": a.size,
         # The answer, else what the name and description say; movement_set says which.

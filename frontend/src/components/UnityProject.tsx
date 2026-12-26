@@ -4,7 +4,7 @@ import { api, type Project, type UnitySettings } from '../api'
 import { hostPick } from '../desktop'
 import { Info } from './Info'
 
-const UNITY_DEFAULTS: UnitySettings = { folder: 'VGAC', by_type: false, by_folder: false, preview_scene: true }
+const UNITY_DEFAULTS: UnitySettings = { folder: 'VGAC', by_type: false, by_folder: false, preview_scene: true, import_format: 'fbx' }
 
 // The folder an asset lands in, as the person will see it in Unity's Project window.
 function landingPath(s: UnitySettings): string {
@@ -24,7 +24,12 @@ export function UnityProjectPanel({ project, notice, onSaved }: { project: Proje
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
   const host = hostPick()
-  const dirty = settings.folder !== saved.folder || settings.by_type !== saved.by_type || settings.by_folder !== saved.by_folder || settings.preview_scene !== saved.preview_scene
+  const dirty =
+    settings.folder !== saved.folder ||
+    settings.by_type !== saved.by_type ||
+    settings.by_folder !== saved.by_folder ||
+    settings.preview_scene !== saved.preview_scene ||
+    (settings.import_format ?? 'fbx') !== (saved.import_format ?? 'fbx')
 
   const save = async (body: Parameters<typeof api.updateProject>[1], said: string) => {
     setBusy(true)
@@ -123,6 +128,16 @@ export function UnityProjectPanel({ project, notice, onSaved }: { project: Proje
         </label>
         <label className="small tile-toggle unity-check">
           <input type="checkbox" checked={settings.preview_scene} onChange={(e) => setSettings({ ...settings, preview_scene: e.target.checked })} /> Add the preview scene (a lit scene in Assets/VGAC/_Showcase with the last asset)
+        </label>
+        <label className="field">
+          <span className="field-label">Import format</span>
+          <select
+            value={settings.import_format ?? 'fbx'}
+            onChange={(e) => setSettings({ ...settings, import_format: e.target.value as 'fbx' | 'glb_gltfast' })}
+          >
+            <option value="fbx">FBX (Default — Unity Humanoid &amp; URP Prefab)</option>
+            <option value="glb_gltfast">GLB via glTFast (Direct GLB copy for Generic rigs / glTFast projects)</option>
+          </select>
         </label>
         <p className="muted small unity-path">
           An asset lands in <span className="mono">{landingPath(settings)}</span>. Assets already imported stay where they are.

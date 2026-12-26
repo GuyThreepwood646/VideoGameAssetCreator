@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -411,6 +411,31 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     repaired = await repair_normal(sc, mesh_v, src, mesh_maps, keep_normal)
     if repaired:
         src, mesh_maps["normal"] = repaired["glb"], repaired["normal"]
+        args[0] = src
+    with steptime.part(sc, "winding_fix"):
+        wf = await asyncio.to_thread(winding.fix_glb, src, sc.dir / "winding_fixed.glb")
+    if wf.get("written"):
+        src = sc.dir / "winding_fixed.glb"
+        args[0] = src
+    if wf.get("triangles"):
+        sc.set_metrics(winding_fix=wf)
+    if params.get("ultra_detail"):
+        from .. import ultra_detail
+
+        front_pic = sc.lineage_file("cutout", ("concept",)) or sc.lineage_file("input", ("mesh",))
+        if front_pic is not None and ultra_detail.available():
+            inst_name = sc.settings.stage_instances.get("mesh", "a")
+            inst_cfg = sc.settings.instances.get(inst_name)
+            cuda_dev = (inst_cfg.engine or {}).get("cuda_device") if inst_cfg and inst_cfg.engine else None
+            with steptime.part(sc, "ultra_detail"):
+                ud_res = await asyncio.to_thread(
+                    ultra_detail.refine_mesh, src, front_pic, sc.dir / "ultra_detail.glb",
+                    cuda_device=cuda_dev, check_cancelled=sc.ctx.check_cancelled,
+                    register_process=sc.ctx.register_process,
+                )
+            src = ud_res["glb"]
+            args[0] = src
+            sc.set_metrics(ultra_detail={"applied": True, "mode": ud_res["mode"], "elapsed_s": ud_res["elapsed_s"]})
     paint_first = paints_full_first(mesh_v, mesh_maps)
     if paint_first:
         # the paint goes on at the mesh's UV size, at full detail; the budget is applied after the paint (below)
@@ -426,6 +451,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         await sc.blender("prep.py", args, log_name="prep.log")
     report = json.loads((sc.dir / "prep_report.json").read_text())
     steptime.add(sc, "rebake", report.get("rebake_seconds") or None)
+    if params.get("surface_calm") and sc.asset.category == "humanoid":
+        with steptime.part(sc, "surface_calm"):
+            calm_rep = await asyncio.to_thread(surface_calm.calm_glb, out, out,
+                                               head_yaw_deg=face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg")))
+        sc.set_metrics(surface_calm=calm_rep)
     sc.register("glb", out)
     sc.register("report", sc.dir / "prep_report.json")
     rebaked = bool(report.get("rebaked"))

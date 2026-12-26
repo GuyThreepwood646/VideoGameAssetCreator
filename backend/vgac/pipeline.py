@@ -197,19 +197,22 @@ def submit(db: Session, asset: Asset, v: Version, op: str, payload: dict[str, An
     return job
 
 
-def skipped_stages(category: str, make_it_move: bool = True) -> set[str]:
-    """The steps a run of an asset does not make: the category's own `skips` (material skips turnaround), and the rig
-    step (Make it move) when the asset has it turned off (db.Asset.make_it_move)."""
+def skipped_stages(category: str, make_it_move: bool = True, build_views: str | None = None) -> set[str]:
+    """The steps a run of an asset does not make: the category's own `skips` (material skips turnaround), the turnaround
+    step when `build_views == "single"`, and the rig step (Make it move) when the asset has it turned off
+    (db.Asset.make_it_move)."""
     skips = set(reference.category(category).get("skips") or [])
+    if build_views == "single":
+        skips.add("turnaround")
     if not make_it_move:
         skips.add("rig")
     return skips
 
 
-def previous_stage(category: str, stage: str, make_it_move: bool = True) -> str:
+def previous_stage(category: str, stage: str, make_it_move: bool = True, build_views: str | None = None) -> str:
     """The stage a run of `stage` builds on: the one before it, walking back only over the stages `skipped_stages`
     names. Never called for the first stage."""
-    skips = skipped_stages(category, make_it_move)
+    skips = skipped_stages(category, make_it_move, build_views)
     idx = STAGE_ORDER.index(stage) - 1
     while idx > 0 and STAGE_ORDER[idx] in skips:
         idx -= 1
@@ -236,7 +239,7 @@ def run_stage(db: Session, a: Asset, stage: str, count: int = 1, params: dict[st
         else:
             # The parent is the kept version of the previous stage, walking back only over stages this asset skips,
             # never over a stage the person simply has not finished.
-            prev = previous_stage(a.category, stage, a.make_it_move)
+            prev = previous_stage(a.category, stage, a.make_it_move, a.build_views)
             parent = selected(db, a.id, prev)
             if parent is None:
                 raise Conflict(f"no selected {prev} version to build on")
