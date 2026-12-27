@@ -52,6 +52,7 @@ docs/*
 !docs/USING-YOUR-ASSETS.md
 !docs/PHOTOS-OF-PEOPLE.md
 !docs/KNOWN-ISSUES.md
+!docs/PHONE.md
 !docs/images/
 
 # Working logs and reviews stay local

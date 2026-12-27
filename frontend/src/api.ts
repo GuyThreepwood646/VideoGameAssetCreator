@@ -567,6 +567,20 @@ export type RemovedAddon = { removed: string; file_name: string; file_kept: bool
 // The person's LoRA folders (backend lora_folders.py): each folder's state, and what to do about ComfyUI after a change.
 export type LoraFolderState = { path: string; exists: boolean; readable: boolean; lora_files: number; problem: string }
 export type LoraRestartNote = { card: string; state: 'restart' | 'starts_later' | 'not_app' | 'external'; text: string }
+// The app on the owner's phone over NordVPN Meshnet (backend phone.py). `found`: this PC's Meshnet addresses now.
+export type PhoneState = {
+  on: boolean
+  address: string | null
+  phone_ip: string | null
+  port: number
+  found: { address: string; adapter: string }[]
+  listening: boolean
+  error: string | null
+  url: string | null
+  firewall_command: string | null
+  remove_command: string
+  from_phone: boolean
+}
 export type LoraFolders = { folders: LoraFolderState[]; max_folders: number; restart: LoraRestartNote[]; restart_cards: string[]; note: string; message?: string; added?: string; removed?: string }
 
 // Your LoRAs for the picture-edit uses (picture_loras.py). Each use has its own choice; a LoRA is for picture edits when its stage is edit.
@@ -1278,6 +1292,8 @@ export const api = {
   setStartOn: (id: string, body: StartOn) => put<AddonEntry>(`/api/my-addons/${encodeURIComponent(id)}/start-on`, body),
   availableAddons: () => get<AvailableAddon[]>('/api/my-addons/available'),
   loraFolders: () => get<LoraFolders>('/api/lora-folders'),
+  phone: () => get<PhoneState>('/api/phone'),
+  savePhone: (body: { on: boolean; address: string | null; phone_ip: string | null }) => put<PhoneState>('/api/phone', body),
   addLoraFolder: (path: string) => post<LoraFolders>('/api/lora-folders', { path }),
   removeLoraFolder: (path: string) => post<LoraFolders>('/api/lora-folders/remove', { path }),
   pack: (kit: string) => get<PackKit>(`/api/packs/${encodeURIComponent(kit)}`),
