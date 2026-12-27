@@ -93,12 +93,14 @@ def movement_of(sc: StageContext, description: str) -> list[str]:
                                             getattr(asset, "name", None), description)
 
 
-def pose_block_for(category: dict[str, Any], description: str) -> str:
+def pose_block_for(category: dict[str, Any], description: str, pose_recipe: str | None = None) -> str:
     """The category's pose block; its lettered variant (`pose_block_lettered`) when the description puts words in quotes,
     so a sign is lettered with exactly those words. Without quoted words the plain block applies. A long limbless animal
-    (long_body) takes `long_body_pose_block`."""
+    (long_body) takes `long_body_pose_block`. For humanoids, `pose_recipe == 'palms_down'` uses `pose_block_palms_down`."""
     if long_body(category, description):
         return category.get("long_body_pose_block") or category.get("pose_block") or ""
+    if pose_recipe == "palms_down" and category.get("pose_block_palms_down"):
+        return category["pose_block_palms_down"]
     lettered = category.get("pose_block_lettered")
     if lettered and _QUOTED_WORDS.search(description or ""):
         return lettered
@@ -213,7 +215,7 @@ def prompt_and_view(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
         parts.append(held["pose_block"])
     elif params.get("readiness_block", True) and sc.category.get("pose_block"):
         floating = sc.category.get("pose_block_floating") if declared_parts.floats_clear(force) else None
-        parts.append(floating or pose_block_for(sc.category, description))
+        parts.append(floating or pose_block_for(sc.category, description, pose_recipe=params.get("pose_recipe")))
         category_wording = True
     if (held or {}).get("sentence"):
         parts.append(held["sentence"])

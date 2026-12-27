@@ -610,6 +610,11 @@ def _input_glb(sc: StageContext) -> tuple[Path, str]:
     for key, stages in (("anim_glb", ("rig",)), ("glb", ("rig",)), ("glb", ("prep",)), ("glb", ("mesh",))):
         p = sc.lineage_file(key, stages)
         if p is not None:
+            if key == "anim_glb" and getattr(getattr(sc, "asset", None), "soft_motion", None) is not False:
+                # the copy with soft motion baked in (vgac/softgate.py), when there is one
+                soft = p.with_name(f"{p.stem}_soft.glb")
+                if soft.is_file():
+                    return soft, f"{stages[0]}.{key}"
             return p, f"{stages[0]}.{key}"
     raise FileNotFoundError("no mesh to export in lineage")
 
@@ -925,6 +930,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     stale = sc.dir / "sockets.json"
     if stale.is_file():
         stale.unlink()
+    (sc.dir / "soft_curves.json").unlink(missing_ok=True)
     lib_hair = library_hair(sc) if hair_in.get("hair_mesh") else None
     hair_arg = None
     if hair_in:
@@ -942,6 +948,8 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     if no_rig_hair:
         src.unlink(missing_ok=True)  # a working file: the packed files carry the hair
     report = json.loads((sc.dir / "report.json").read_text())
+    if src.name.endswith("_soft.glb"):
+        await in_thread(_soft_curves, sc, src)
     hr = report.get("hair_material") or None
     if hair_in:
         glbs = [sc.dir / f"{name}.glb", sc.dir / f"{name}_godot.glb"] + [Path(p) for p in (report.get("glb_lods") or {}).values()]
@@ -978,6 +986,20 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
                    collider_triangles_max=report.get("collider_triangles_max"), collider_seconds=col_plan.get("seconds"),
                    openings=col_plan.get("openings"), collider_error=col_plan.get("error"))
     return report
+
+
+def _soft_curves(sc: StageContext, soft_glb: Path) -> None:
+    """soft_curves.json for the Unity importer, and the exact curves in every packed GLB (vgac/softexport.py)."""
+    from .. import softexport
+
+    curves = softexport.read_curves(soft_glb)
+    if not curves["clips"]:
+        return
+    path = sc.dir / "soft_curves.json"
+    path.write_text(json.dumps(curves), encoding="utf-8")
+    sc.register("soft_curves", path)
+    for glb in sc.dir.glob("*.glb"):
+        softexport.write_into(glb, curves)
 
 
 def _speed_scale(sc: StageContext, humanoid: bool) -> float | None:
@@ -1050,6 +1072,9 @@ def _unity_args(sc: StageContext, params: dict[str, Any], name: str) -> tuple[di
     ci = Path(sc.dir) / "anim_clips.json"
     if ci.is_file():
         args["-vgacClipInfo"] = ci
+    sm = Path(sc.dir) / "soft_curves.json"
+    if sm.is_file():
+        args["-vgacSoft"] = sm  # soft motion: the importer adds the curves to the clips the prefab plays (Version 34)
     sj = Path(sc.dir) / "sockets.json"
     if sj.is_file():
         args["-vgacSockets"] = sj
@@ -1847,6 +1872,11 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     pack_report = await steptime.run(sc, "pack", _pack(sc, params, name))
     if not items.is_held_item(sc):
         await steptime.run(sc, "equip", items.equip(sc, name))  # attachments.json, the item files and <name>_equipped.glb
+        curves, worn = sc.dir / "soft_curves.json", sc.dir / f"{name}_equipped.glb"
+        if curves.is_file() and worn.is_file():
+            from .. import softexport
+
+            softexport.write_into(worn, json.loads(curves.read_text(encoding="utf-8")))
     unity_report = await steptime.run(sc, "unity", _unity(sc, params, name))
     if unity_report and unity_report.get("ok"):
         howto = unity_howto(unity_report.get("prefab", ""), unity_report.get("controller"))
@@ -1915,7 +1945,7 @@ def write_provenance(sc: StageContext, name: str) -> Path:
     return path
 
 
-DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
+DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "soft_curves", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
                 "hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_metallic_smoothness", "hair_orm", "readme",
                 "height", "tile_preview", "sprite_atlas", "zip")
 
@@ -1953,7 +1983,8 @@ async def _deliver(sc: StageContext, name: str, params: dict[str, Any]) -> None:
     sc.set_metrics(delivered_to=str(dest), delivered_files=copied)
     keep_export_name(sc, name)
     sc.progress(0.95, f"delivered to {dest}")
-    if params.get("unity", True) and sc.file("fbx") is not None:
+    _import_fmt = (getattr(sc.project, "unity_settings", None) or {}).get("import_format", "fbx")
+    if params.get("unity", True) and (sc.file("fbx") is not None or _import_fmt == "glb_gltfast"):
         await import_into_project(sc, name, params)
 
 
@@ -1993,6 +2024,36 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
     proj = Path(proj_path)
     if not (proj / "Assets").is_dir():
         sc.set_metrics(unity_project_import={"ok": False, "error": f"not a Unity project: {proj}"})
+        return
+    unity_cfg = getattr(sc.project, "unity_settings", None) or {}
+    if unity_cfg.get("import_format") == "glb_gltfast":
+        glb_src = sc.file("glb")
+        if glb_src is None or not Path(glb_src).is_file():
+            sc.set_metrics(unity_project_import={"ok": False, "state": "failed", "format": "glb_gltfast",
+                                                 "project": str(proj), "error": "no GLB available for glTFast copy"})
+            return
+        package = gltfast_package(proj)
+        if package is None:
+            # without the package Unity ignores a .glb, so nothing would import: say so instead of copying
+            sc.set_metrics(unity_project_import={"ok": False, "state": "failed", "format": "glb_gltfast", "project": str(proj),
+                                                 "error": "The Unity project does not have the glTFast package "
+                                                          f"({GLTFAST_PACKAGES[0]}). Add it in Unity's Package Manager, "
+                                                          "or switch the import format back to FBX."})
+            return
+        root = unity_asset_root(unity_cfg, getattr(sc.asset, "category", None),
+                                _project_folder_name(sc) if unity_cfg.get("by_folder") else None)
+        dest_dir = proj / root / name
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_glb = dest_dir / f"{name}.glb"
+        shutil.copy2(glb_src, dest_glb)
+        left_over = sorted(p.name for p in dest_dir.iterdir() if p.suffix.lower() in (".fbx", ".prefab"))
+        sc.set_metrics(unity_project_import={
+            "ok": True, "state": "copied_glb", "format": "glb_gltfast", "package": package,
+            "project": str(proj), "file": str(dest_glb), "left_over": left_over,
+            "note": ("Copied the GLB for glTFast to import. The FBX route's prefab, colliders, LOD group, sockets, spring "
+                     "and drive scripts and preview scene are not made in this mode."
+                     + (f" An earlier FBX import stays beside it ({', '.join(left_over)}); delete it in Unity if it is no "
+                        "longer wanted." if left_over else ""))})
         return
     editor_dir = proj / "Assets" / "Editor"
     editor_dir.mkdir(parents=True, exist_ok=True)
@@ -2046,11 +2107,26 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
         sc.set_metrics(unity_project_import={"ok": False, "project": str(proj), "error": str(e)[-500:], "importer": importer})
 
 
+GLTFAST_PACKAGES = ("com.unity.cloud.gltfast", "com.atteneder.gltfast")  # Unity's package, and its earlier name
+
+
+def gltfast_package(proj: Path) -> str | None:
+    """The glTFast package the Unity project at `proj` lists in Packages/manifest.json, else None."""
+    try:
+        deps = (json.loads((proj / "Packages" / "manifest.json").read_text(encoding="utf-8")).get("dependencies") or {})
+    except (OSError, ValueError, AttributeError):
+        return None
+    return next((p for p in GLTFAST_PACKAGES if p in deps), None)
+
+
 async def send_to_unity(sc: StageContext) -> None:
     """"Export to Unity" on a finished Hand off version: the same import as the step's own, from the version's files."""
     if not getattr(sc.project, "unity_project_path", None):
         raise RuntimeError("This project has no Unity project.")
-    if sc.file("fbx") is None:
+    gltfast = (getattr(sc.project, "unity_settings", None) or {}).get("import_format") == "glb_gltfast"
+    if gltfast and sc.file("glb") is None:
+        raise RuntimeError("This version has no GLB file to send to Unity.")
+    if not gltfast and sc.file("fbx") is None:
         raise RuntimeError("This version has no FBX file to send to Unity.")
     params = dict(redo.used(sc.version))
     kept = kept_export_name(sc)

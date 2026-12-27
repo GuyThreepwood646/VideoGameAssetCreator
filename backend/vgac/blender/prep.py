@@ -3,6 +3,7 @@
 Run: blender -b --python prep.py -- <in.glb> <out.glb> <asset_name> [--size 1.8] [--size-axis height|horizontal|longest]
      [--yaw 0] [--symmetric] [--pivot base|center|corner] [--smooth-angle 60] [--shading smooth|flat] [--budget N]
      [--maps maps.json] [--tex 2048] [--padding 8] [--margin 16] [--rebake auto|always|never] [--category id]
+     [--detail-source sculpt.glb]
      [--grid 1] [--grid-footprint auto|1x1|2x1|2x2|4x1|4x4] [--grid-height auto|0.5|1|3|4] [--tiling out.png]
      [--protect-head 0.13 --head-gain 2 [--hand-gain 2]]
      (--height H is the old form of --size H --size-axis height)
@@ -20,6 +21,11 @@ symmetrized. When the surface then changes (symmetrize, or the budget decimation
 baked again from that copy onto the final mesh and written next to <out> as <key>.png; after symmetrize the texture
 layout is first re-packed so the half of the atlas symmetrize leaves empty is used again. The report records
 rebaked, rebake_reason and rebake_seconds.
+
+Detail source (vgac/ultra_detail.py): with --detail-source (a dense sculpt of the same model, in the input GLB's own
+coordinates) and --maps, the sculpt is imported beside the model, given every turn, scale and move the model gets, and
+the re-bake always runs (reason "ultra_detail"): the normal map is baked from the sculpt's surface onto the final mesh,
+and the other maps from the mesh stage's copy as before. The sculpt is removed before the export.
 
 Weighted decimation (vgac/headtris.py, headweight.py): with --protect-head SHARE, the budget decimation keeps the head
 (the top SHARE of the height) at about --head-gain times the triangles an even decimation would leave it. If that
@@ -79,6 +85,7 @@ padding_px = int(_common.opt("--padding", max(4, tex_size // 256)))
 margin_px = int(_common.opt("--margin", max(8, tex_size // 128)))
 rebake_mode = _common.opt("--rebake", "auto")
 asset_category = _common.opt("--category", "")
+detail_path = _common.opt("--detail-source", None)
 maps = {}
 if maps_json and os.path.isfile(maps_json):
     with open(maps_json) as f:
@@ -115,6 +122,48 @@ root.select_set(True)
 mesh.select_set(True)
 bpy.context.view_layer.objects.active = root
 bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+
+
+def import_detail(path):
+    """The detail sculpt as one mesh object with its transforms applied, or None when it cannot be read. Imported after
+    the model's own transforms are applied, so both start in the same (glTF-converted) coordinates."""
+    before = set(bpy.data.objects)
+    try:
+        _common.import_glb(path)
+    except Exception as exc:  # the bake then takes the normal map from the mesh stage's copy, as without the sculpt
+        print("DETAIL import failed:", exc)
+        return None
+    new = [o for o in bpy.data.objects if o not in before]
+    parts = [o for o in new if o.type == "MESH"]
+    for o in new:
+        if o.type != "MESH":
+            bpy.data.objects.remove(o, do_unlink=True)
+    if not parts:
+        return None
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in parts:
+        o.parent = None
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = parts[0]
+    if len(parts) > 1:
+        bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    obj.name = "vgac_detail_source"
+    obj.data.materials.clear()
+    bpy.ops.object.shade_smooth()  # the sculpt's own surface, not its facets, is what the normal bake should read
+    bpy.ops.object.select_all(action="DESELECT")
+    return obj
+
+
+detail_obj = import_detail(detail_path) if (detail_path and maps and rebake_mode != "never" and os.path.isfile(detail_path)) else None
+
+
+def detail_follow(matrix):
+    """Give the detail sculpt the same change the model just got (its mesh data, directly)."""
+    if detail_obj is not None:
+        detail_obj.data.transform(matrix)
+        detail_obj.data.update()
 
 
 def bounds():
@@ -306,11 +355,13 @@ if yaw:
     root.rotation_mode = "XYZ"  # glTF imports use quaternions, which ignore rotation_euler
     root.rotation_euler = (0.0, 0.0, math.radians(yaw))
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
+    detail_follow(Matrix.Rotation(math.radians(yaw), 4, "Z"))
 
 lo, hi = bounds()
 s = size_m / max(1e-6, extent(lo, hi))
 root.scale = (s, s, s)
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+detail_follow(Matrix.Scale(s, 4))
 grid_plan = None
 if grid_m is not None:
     lo, hi = bounds()
@@ -318,6 +369,7 @@ if grid_m is not None:
     grid_plan = gridfit.plan_fit(grid_dims_before, grid_m, grid_footprint, grid_height)
     root.scale = tuple(grid_plan["scale"])
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    detail_follow(Matrix.Diagonal((*[float(v) for v in grid_plan["scale"]], 1.0)))
 
 
 def corner(lo, hi):
@@ -336,6 +388,7 @@ root.location -= base
 if arm is not None and mesh.parent is None:
     mesh.location -= base
 bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
+detail_follow(Matrix.Translation(-base))
 lo, hi = bounds()
 
 mesh.name = name
@@ -440,7 +493,8 @@ bpy.ops.mesh.select_all(action="SELECT")
 normals_outward()
 bpy.ops.object.mode_set(mode="OBJECT")
 
-reasons = [r for r, on in (("symmetrize", symmetric), ("decimate", decimated), ("asked", rebake_mode == "always")) if on]
+reasons = [r for r, on in (("symmetrize", symmetric), ("decimate", decimated), ("asked", rebake_mode == "always"),
+                            ("ultra_detail", detail_obj is not None)) if on]
 if bake_source is not None and reasons:
     rebake.triangulate(mesh)  # before the auto-smooth modifier, so the bake and the export see the same triangles
 
@@ -465,10 +519,13 @@ else:
 bake_report = {"rebaked": False, "rebake_reason": None, "rebake_seconds": 0.0}
 if bake_source is not None and reasons:
     bake_report = rebake.rebake(bake_source, mesh, maps, os.path.dirname(dst), tex_size, padding_px, margin_px,
-                                repack=symmetric, category=asset_category)
+                                repack=symmetric, category=asset_category, normal_source=detail_obj)
     bake_report["rebake_reason"] = ", ".join(reasons)
 elif bake_source is not None:
     bpy.data.objects.remove(bake_source, do_unlink=True)
+if detail_obj is not None:
+    bake_report["detail_source_faces"] = len(detail_obj.data.polygons)
+    drop_object(detail_obj)  # never exported
 
 grid_report = None
 if grid_plan is not None:

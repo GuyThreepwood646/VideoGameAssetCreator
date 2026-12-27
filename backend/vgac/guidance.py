@@ -263,6 +263,9 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "quarter_pictures": {"simple": False, "help": {"meaning": "Whether the two three-quarter pictures from step 2 are painted onto the model, the head included.",
                                                     "why": "They fill in the cheeks and the sides of the head. If the head shows a second ear or a seam on the cheek, try it off: the front, side and back pictures still paint the model.",
                                                     "technical": "Leaves the quarter and quarter2 cut-outs out of the picture projection and the face pass's side views"}},
+    "hero_face_upscaler": {"simple": False, "help": {"meaning": "Which upscale model enlarges the painted head for Hero Face on a photo look: photo or art.",
+                                                     "why": "The photo model keeps skin and fine detail of a photograph; the art model keeps the flat, painted edges of a stylised face. Choose by the picture of the finished face.",
+                                                     "technical": "photo: 4xRealWebPhoto_v4_dat2 (UPSCALE_PHOTO_MODEL); art: RealESRGAN_x2plus (UPSCALE_ART_MODEL). Only used with Hero Face on a photo look."}},
     "face_sides": {"simple": False, "help": {"meaning": "Paints the sides of the face from the side views of step 2, where the front picture cannot reach.",
                                              "why": "It hides the seam where the front painting ends on the cheek. Turn it off if it leaves smudges by the ears or the neck; the front of the face is unchanged either way.",
                                              "technical": "Second projections from the quarter and side cut-outs, only where the front painted little"}},
@@ -563,6 +566,27 @@ EYES_SKIPPED_OTHER = "Setting separate eyes did not work on this head, so the pa
 
 def eyes_skipped(reason: str) -> str:
     return EYES_SKIPPED.get(reason, EYES_SKIPPED_OTHER)
+
+
+# Why Ultra Detail did not run (vgac/ultra_detail.py skip): the warning the person reads, from metrics.ultra_detail.
+ULTRA_DETAIL_SKIPPED = {
+    "not_installed": "Ultra Detail was not run: its model files are not installed (System, extra downloads). The normal map "
+                     "comes from the 3D model as before.",
+    "no_normal_map": "Ultra Detail was not run: this look ships no normal map, so the extra detail has nowhere to go.",
+    "no_maps": "Ultra Detail was not run: the 3D model has no texture maps to bake onto.",
+    "no_picture": "Ultra Detail was not run: there is no front picture to guide it.",
+    "no_card": "Ultra Detail was not run: no graphics card with 12 GB or more was free to run it. The normal map comes from "
+               "the 3D model as before.",
+    "no_node": "Ultra Detail was not run: the graphics card's ComfyUI has not loaded its node. Update the node pack (System) "
+               "and restart ComfyUI.",
+    "failed": "Ultra Detail failed, so the normal map comes from the 3D model as before.",
+    "no_output": "Ultra Detail finished without a sculpt, so the normal map comes from the 3D model as before.",
+}
+ULTRA_DETAIL_SKIPPED_OTHER = "Ultra Detail was not run, so the normal map comes from the 3D model as before."
+
+
+def ultra_detail_skipped(reason: str) -> str:
+    return ULTRA_DETAIL_SKIPPED.get(reason, ULTRA_DETAIL_SKIPPED_OTHER)
 
 
 
@@ -1559,6 +1583,13 @@ CHECK_GUIDE.update({
         "vars": lambda c: {"why": _var(c, "why") or "something went wrong while the light was evened out"},
         "fix": lambda c: {"stage": "prep", "params": {"even_finish": True}},
         "fix_label": "Try again with the light evened out",
+    },
+    # A note, never a fault (quality.NOTE_CHECKS): Ultra Detail was asked for and did not run (vgac/ultra_detail.py checks).
+    "ultra_detail": {
+        "severity": "warn",
+        "ok": "Ultra Detail ran: the normal map carries its extra detail.",
+        "fail": "{why}",
+        "vars": lambda c: {"why": _var(c, "why") or ULTRA_DETAIL_SKIPPED_OTHER},
     },
     "uv_transfer_offset": {
         "severity": "warn",

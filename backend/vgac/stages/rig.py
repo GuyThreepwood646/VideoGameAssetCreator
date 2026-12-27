@@ -2692,7 +2692,57 @@ def link_textures(sc: StageContext) -> None:
     _lt(sc, stages=("prep",) if sc.stage_version("prep") is not None else ("mesh",))
 
 
+def _carry_soft_spots(sc: StageContext) -> None:
+    """Carry over any saved `.soft.json` sidecar from the asset's most recent prior rig version."""
+    from .. import soft_tissue, softgate
+    from ..db import Version
+    from sqlalchemy import select
+
+    target_glb = sc.file("anim_glb") or sc.file("glb")
+    if target_glb is None or not Path(target_glb).is_file():
+        return
+    dest = soft_tissue.sidecar_path_for(target_glb)
+    if dest.is_file():
+        return
+    db = getattr(sc, "db", None)
+    if db is None:
+        return
+    prior = db.scalars(
+        select(Version)
+        .where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.id != sc.version.id)
+        .order_by(Version.created_at.desc())
+    ).all()
+    for prev in prior:
+        for key in ("anim_glb", "glb"):
+            p = library.version_file(prev, key, sc.settings)
+            if p is None:
+                continue
+            saved = softgate.read_sidecar(p)
+            if saved["source"] is None:
+                continue
+            if saved["source"] == "person":  # an emptied list too: the person removed every spot
+                softgate.write(target_glb, saved["spots"], "person", saved["preset"])
+                sc.set_metrics(soft_spots_carried=len(saved["spots"]))
+            return
+
+
+async def _soft_motion(sc: StageContext) -> None:
+    """Soft motion by default (vgac/softgate.py): a person's saved spots are carried over, else the spots the asset's
+    materials and parts allow are applied, and baked into the copy of the animated model that export takes."""
+    from .. import softgate
+
+    anim = sc.file("anim_glb")
+    db = getattr(sc, "db", None)
+    if anim is None or db is None or not Path(anim).is_file():
+        return
+    _carry_soft_spots(sc)
+    sc.progress(0.97, "soft motion")
+    record = await asyncio.to_thread(softgate.run, db, sc.version, sc.asset, sc.category, sc.settings, Path(anim))
+    sc.set_metrics(soft_motion=record)
+
+
 async def judge(sc: StageContext) -> None:
+    await _soft_motion(sc)
     info_path = sc.file("rig_info")
     if sc.version.metrics.get("rigid"):
         checks = quality.rig_checks({"bones": sc.version.metrics.get("bones", 0)}, rig_expected=False,

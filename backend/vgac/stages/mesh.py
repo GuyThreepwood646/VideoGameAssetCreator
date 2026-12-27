@@ -361,6 +361,11 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     want = sc.category.get("builder_default") or DEFAULT_BUILDER
     if want == DEFAULT_BUILDER:
         return DEFAULT_BUILDER, None
+    bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+    if bv == "single":
+        return DEFAULT_BUILDER, "This asset is set to Single view, so the 3D model was built directly from the step 1 picture."
+    if bv == "front_back":
+        return DEFAULT_BUILDER, "This asset is set to Front + Back, so the 3D model was built from the front view and painted with both front and back."
     if want not in reference.MESH_BUILDERS:
         raise ValueError(f"unknown 3D builder {want!r} in the {sc.asset.category} category data")
     if hairlib.is_library(sc):
@@ -382,8 +387,116 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
     return want, None
 
 
+async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
+    """Native C++/GGML Pixal3D build (P2.1, vgac/pixal3d_native.py): single view, front + back, or four views by the
+    asset's build views. Frees ComfyUI VRAM first so the full GPU is available. Aims at the same triangle target and
+    texture size as the ComfyUI builders (resolve_targets) through post-replay; when that cannot run, the full model is
+    kept and metrics.native_decimation says the clean-up step decimates it. Provenance names the native weight set
+    used (pixal3d_native_sv or pixal3d_native_mv)."""
+    from .. import pixal3d_native
+
+    bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+    mv_views: dict[str, Path] | None = None
+    if bv == "front_back":
+        f_p = sc.lineage_file("front_cutout", ("turnaround",)) or sc.lineage_file("cutout", ("concept",))
+        b_p = sc.lineage_file("back_cutout", ("turnaround",))
+        if f_p is not None and b_p is not None and Path(f_p).is_file() and Path(b_p).is_file():
+            mv_views = {"front": Path(f_p), "back": Path(b_p)}
+    elif bv == "all_sides" and not hairlib.is_library(sc):
+        try:
+            mv_views = four_views(sc)
+        except (FileNotFoundError, ValueError):
+            mv_views = None
+
+    if bv == "single":
+        default_view = "concept"
+    elif bv == "front_back":
+        default_view = "front"
+    else:
+        default_view = sc.category.get("input_view_default") or "concept"
+    by_hand = bool(params.get("input_view")) and params["input_view"] != default_view and params.get("input_view_origin") not in BUILD_VIEW_ORIGINS
+    decided = {"view": params["input_view"], "why": "none", "measures": {}} if by_hand else await choose_build_view(sc, default_view)
+    input_view = "front" if mv_views else decided["view"]
+    src = mv_views["front"] if mv_views else _input_image(sc, input_view)
+    seed = int(params.get("seed") or random_seed())
+    fov_deg = camera_angle_of(params)
+    rec = stage_recipe(sc)
+    targets = resolve_targets(rec, params, sc.budget, sc.asset.category)
+    target_faces, tex = targets["target_faces"], targets["texture_size"]
+
+    # Free ComfyUI VRAM on the target card before launching native trellis-cli.exe
+    inst_name = sc.ctx.instance if sc.ctx.instance in sc.ctx.clients else sc.settings.stage_instances.get("mesh", "a")
+    try:
+        await sc.client(inst_name).free(unload=True)
+    except Exception:  # noqa: BLE001
+        pass
+    inst_cfg = sc.settings.instances.get(inst_name)
+    cuda_dev = getattr(inst_cfg.engine, "cuda_device", None) if inst_cfg and inst_cfg.engine else None
+
+    sc.set_params(engine="trellis", builder="pixal3d_native", input_view=input_view, seed=seed, upsample=1024,
+                  target_faces=target_faces, texture_size=tex, target_faces_source=targets["target_faces_source"],
+                  texture_source=targets["texture_source"], head_room=targets.get("head_room"))
+    if targets.get("full_budget"):
+        sc.set_params(full_budget=True)
+    sc.register("input", sc.copy_in(src, "input_image.png"))
+    out_glb = sc.dir / "model.glb"
+
+    sc.progress(0.05, "Starting Pixal3D native")
+    with steptime.part(sc, "pixal3d_native"):
+        res = await asyncio.to_thread(
+            pixal3d_native.run_native,
+            src,
+            out_glb,
+            views=mv_views,
+            seed=seed,
+            fov_deg=fov_deg,
+            cuda_device=cuda_dev,
+            target_faces=target_faces,
+            atlas=tex,
+            progress_cb=lambda frac, msg: sc.progress(frac, msg),
+            check_cancelled=sc.ctx.check_cancelled,
+            register_process=sc.ctx.register_process,
+        )
+
+    sc.use_model("pixal3d_native_mv" if res.get("mode") == "mv" else "pixal3d_native_sv")
+    sc.register("glb", res["glb"])
+    if res.get("base_color") is not None:
+        base_dest = sc.dir / "base_color.png"
+        shutil.copy2(res["base_color"], base_dest)
+        sc.register("base_color", base_dest)
+
+    tris = None
+    try:
+        from .. import glb_turn
+
+        tris = glb_turn.triangle_count(out_glb.read_bytes())
+    except Exception:  # noqa: BLE001
+        pass
+
+    sc.set_metrics(
+        builder="pixal3d_native",
+        engine="trellis",
+        triangles=tris,
+        target_faces=target_faces,
+        texture_size=tex,
+        target_faces_source=targets["target_faces_source"],
+        texture_source=targets["texture_source"],
+        native_mode=res.get("mode"),
+        native_decimation=res.get("decimation"),
+        facing=res.get("facing"),
+        camera_fov_deg=res["fov_deg"],
+        camera_fov_source="chosen",
+        pixal3d_native_seconds=res["elapsed_s"],
+        recipe=recipe_with_builder(rec, "pixal3d_native"),
+    )
+    sc.progress(1.0, "Pixal3D native done")
+
+
 async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
     builder, builder_note = default_builder(sc, params)
+    if builder == "pixal3d_native":
+        await _pixal3d_native(sc, params)
+        return
     if builder_note:
         sc.set_metrics(builder_note=builder_note)
     views: dict[str, Path] | None = None
@@ -399,7 +512,13 @@ async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
         sc.set_metrics(crop_check=cropcheck.spread_check(views))
         decided = {"view": "front", "why": "none", "measures": {}}
     else:
-        default_view = sc.category.get("input_view_default") or "concept"
+        bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
+        if bv == "single":
+            default_view = "concept"
+        elif bv == "front_back":
+            default_view = "front"
+        else:
+            default_view = sc.category.get("input_view_default") or "concept"
         # A view the person chose is kept as it is; the default (and a view this step chose itself) is decided again here.
         by_hand = bool(params.get("input_view")) and params["input_view"] != default_view and params.get("input_view_origin") not in BUILD_VIEW_ORIGINS
         decided = {"view": params["input_view"], "why": "none", "measures": {}} if by_hand else await choose_build_view(sc, default_view)
@@ -755,14 +874,12 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
         metrics["dilate_error"] = str(e)[:300]
     if match_to is not None and maps.get("base_color") is not None:
         try:
-            sc.progress(0.77, "Matching the lightness and colour to the picture")
+            sc.progress(0.77, "Matching the lightness to the picture")
             view = "front" if views else redo.used(sc.version).get("input_view")
-            four_view = bool(views) and sc.category.get("builder_default") == "pixal3d"  # chroma and region passes: four-view humanoid only
             step1 = lightness_step1(sc)
             metrics["lightness_match"] = await heavywork.to_thread(colourmatch.match_base_colour, Path(glb), Path(match_to),
                                                               Path(maps["base_color"]), view=view, step1=step1,
-                                                              route=meshgeom.route_of(sc.asset.category),
-                                                              chroma=four_view, regions=four_view)
+                                                              route=meshgeom.route_of(sc.asset.category))
         except Exception as e:  # noqa: BLE001  (not matched: the base colour stays as built)
             metrics["lightness_match"] = {"applied": False, "reason": "error", "error": str(e)[:300]}
     match = None

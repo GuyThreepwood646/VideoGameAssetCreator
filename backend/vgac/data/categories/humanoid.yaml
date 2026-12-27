@@ -23,6 +23,8 @@ builder_default: pixal3d
 # Hair-friendly pictures (vgac/hairpic.py): head means the concept prompt gets the look's hair sentence.
 hair: head
 motion: legs
+# Soft motion applied by default at the end of step 5 (vgac/softgate.py), where the materials and bones allow it.
+soft_spots: [belly, chest, seat, hair, hat tip, tail]
 clips: [idle, walk, run, turn_left, turn_right, attack, hit, death]
 # Hand-made clips moved onto the character from the CC0 clip library (rig stage, clips_source auto or library).
 # name: the clip name in anim.glb; from: library actions to try in order (UAL1 names first, UAL2 names after);
@@ -60,6 +62,13 @@ pose_block: >-
   the feet, centred in frame. Plain flat light grey background. Soft even studio lighting from the
   front with no hard shadows. No text, no logos, no background scenery, no floor shadow, no motion
   blur, no cropping, nothing held in the hands.
+pose_block_palms_down: >-
+  Full body, front view, standing in an A-pose, arms straight and angled down about 45 degrees with
+  a clear gap from the body, hands open, palms facing down, empty hands, feet slightly apart,
+  standing upright with both feet flat on the ground. Eyes open, slightly larger, clearly defined
+  eyes with visible eyelids. The whole figure from the top of the head to the soles of the feet fits
+  inside the middle four fifths of the image height, centred in frame. Plain flat light grey
+  background, soft even studio lighting, no hard shadows, no cropping.
 budgets:
   mobile_low: {triangles: 5000, texture: 1024}
   pc_mid: {triangles: 20000, texture: 2048}

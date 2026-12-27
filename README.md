@@ -107,6 +107,8 @@ Right-click the VGAC tray icon, choose **Services**, then **Update VGAC...**, an
 
 More detail, every model file and licence: [docs/FIRST-TIME-SETUP.md](docs/FIRST-TIME-SETUP.md). Prefer to run the setup scripts yourself? See [Advanced or manual setup](docs/FIRST-TIME-SETUP.md#advanced-or-manual-setup).
 
+Want to use the app from your phone while away from the PC? See [Use the app from your phone](docs/PHONE.md).
+
 ---
 
 ## Make your first asset

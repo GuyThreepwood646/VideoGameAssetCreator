@@ -399,3 +399,82 @@ def test_resume_puts_both_picture_seeds_back_in_the_job(client, monkeypatch):  #
 def test_the_unity_metrics_carry_the_texture_sizes():
     m = export.unity_metrics({"ok": True, "textureSizes": ["base_color.png:4096:4096"]})
     assert m["textureSizes"] == ["base_color.png:4096:4096"]
+
+
+# --- Hero Face (hero_face_esrgan): the upscaled head is the merged close-up the eyes read (PL-362) ----------------
+
+
+class _HeroSC(_SC):
+    def __init__(self, tmp: Path, budget: int, photo: bool):
+        super().__init__(tmp, budget)
+        self.asset = SimpleNamespace(category="humanoid", style_preset="realistic_pbr" if photo else None)
+        self.comfy_calls: list = []
+
+    def prefix(self, name):
+        return name
+
+    async def stage_input(self, path, name, card):
+        return name
+
+    async def comfy(self, graph, instance=None, **kw):
+        self.comfy_calls.append(graph)
+        return {"outputs": {}}
+
+    async def download_image(self, entry, node, dest, card):
+        Image.new("RGB", (8, 8)).save(dest)
+        return dest
+
+
+def _run_hero(tmp_path, stubbed, monkeypatch, *, photo: bool, params: dict):
+    calls, glb, maps = stubbed
+
+    async def hold(sc, step, message="", first=None):
+        return "b", None
+
+    monkeypatch.setattr(fd, "hold_card", hold)
+    guards: list = []
+
+    def guard(*a):
+        guards.append(Path(a[3]).name)
+        return {"ok": True, "reason": None, "likeness": 0.98, "source_face_px": 459.0}
+
+    monkeypatch.setattr(fd, "closeup_guard", guard)
+    sc = _HeroSC(tmp_path, 2048, photo)
+    res = asyncio.run(fd.run(sc, glb, maps, REC, {"face_density": "standard", "hero_face_esrgan": True, **params}))
+    return res["metrics"]["face_detail"], sc, calls, guards
+
+
+def test_hero_face_writes_the_merged_close_up_and_registers_the_guard(tmp_path, stubbed, monkeypatch):
+    r, sc, calls, guards = _run_hero(tmp_path, stubbed, monkeypatch, photo=True, params={})
+    assert r["source"] == "closeup" and r["closeup"]["used"] is True
+    assert r["closeup"]["file"] == "painted_head_closeup_merged.png"
+    assert (tmp_path / "face" / "painted_head_closeup_merged.png").is_file()  # where prep.add_eyes reads it
+    assert calls["paint"][0]["colour"] == "painted_head_closeup_merged.png"
+    assert guards == ["painted_head_closeup_merged.png"]  # the same guard the drawn close-up runs
+    assert r["closeup"]["likeness"] == 0.98
+
+
+def test_hero_face_records_the_photo_upscaler_it_ran(tmp_path, stubbed, monkeypatch):
+    r, sc, _calls, _g = _run_hero(tmp_path, stubbed, monkeypatch, photo=True, params={})
+    assert r["closeup"]["hero_upscale"]["model"] == "4xRealWebPhoto_v4_dat2.pth"
+    assert "upscale_photo" in sc.models
+
+
+def test_hero_face_can_use_the_art_upscaler_on_a_photo_look(tmp_path, stubbed, monkeypatch):
+    r, sc, _calls, _g = _run_hero(tmp_path, stubbed, monkeypatch, photo=True, params={"hero_face_upscaler": "art"})
+    assert r["closeup"]["hero_upscale"]["model"] == "RealESRGAN_x2plus.pth"
+    assert "upscale_art" in sc.models and "upscale_photo" not in sc.models
+
+
+def test_hero_face_default_on_a_painted_look_is_the_art_upscaler(tmp_path, stubbed, monkeypatch):
+    r, sc, _calls, _g = _run_hero(tmp_path, stubbed, monkeypatch, photo=False, params={})
+    assert r["closeup"]["hero_upscale"]["model"] == "RealESRGAN_x2plus.pth"
+    assert "upscale_art" in sc.models
+
+
+def test_the_hero_upscaler_knob_is_declared_for_humanoids_with_its_help():
+    from vgac import reference
+
+    knob = next(p for p in reference._schema("prep") if p["name"] == "hero_face_upscaler")
+    assert knob["default"] == "photo" and knob["options"] == ["photo", "art"] and knob["categories"] == ["humanoid"]
+    assert "hero_face_upscaler" in guidance.PARAM_HELP

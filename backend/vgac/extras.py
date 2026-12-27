@@ -4,8 +4,13 @@
                        rest of it (models_setup.start_set on that set, limited to them)
     animation_<id>     an animation pack (`animation_packs`): itch.io hands the file over only after a click, so the person
                        downloads the zip and gives it to the app, which takes out the pinned files only
+    pixal3d_native     the native Pixal3D builder: pixal3d.cpp's Windows CUDA program (out of its release zip by pin)
+                       and its GGUF weights, into local/pixal3d-native (setup/pixal3d-native-lock.json)
     item_finder        the item finder: its Python packages (setup/finder-lock.json) and model files (finder_setup.py)
     creature_clips     the animal clips (`creature_clip_packs`), by direct link
+    ultra_detail       the clean-up's Ultra Detail sculpt pass (vgac/ultra_detail.py): the Direct3D-V3 1.1 refine weights
+                       by direct link into local/models/ultra-detail; its DINOv3 encoder is gated on Hugging Face, so the
+                       person accepts Meta's licence there and places those files themselves
 
 Routes:
 
@@ -32,9 +37,9 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, safepath
+from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, pixal3d_native, safepath, ultra_detail
 from .config import get_settings
 from .downloader import DownloadError, Spec
 
@@ -133,6 +138,48 @@ def clips_row() -> dict[str, Any]:
                 f"{pack.get('licence', '')}, by {pack.get('author', '')}", str(pack.get("page", "")),
                 sum(s.size for s in (missing or specs)), bool(specs) and not missing, "extra-creature_clips",
                 blocked="" if specs else "The download list has no animal clips.")
+
+
+# --- the Ultra Detail sculpt pass -----------------------------------------------------------------------------------
+
+ULTRA_DETAIL_LICENCE = ("MIT (Direct3D-V3 1.1, refine stage only). The image encoder is under Meta's DINOv3 License, "
+                        "gated on Hugging Face.")
+ULTRA_DETAIL_DINO_SENTENCE = (
+    "Its picture encoder (DINOv3 ViT-H/16+) comes under Meta's DINOv3 License and is gated: sign in on Hugging Face, accept "
+    f"the licence at {ultra_detail.DINO_PAGE}, download LICENSE.md, config.json, preprocessor_config.json and "
+    "model.safetensors from there, and put them in {folder}. The app then finds them by itself.")
+
+
+def ultra_detail_specs() -> list[Spec]:
+    """The refine weights of the mode the clean-up uses, each with its pinned size and SHA-256."""
+    root = ultra_detail.weights_dir()
+    out = []
+    for rel, (size, sha, need) in ultra_detail.D3D_FILES.items():
+        if need != ultra_detail.MODE:
+            continue
+        out.append(Spec(id=f"ultra_detail:{rel}", name=f"Ultra Detail {rel}", urls=[ultra_detail.d3d_url(rel)],
+                        dest=safepath.inside(root, rel), size=size, sha256=sha, page=ultra_detail.D3D_PAGE,
+                        licence=ultra_detail.D3D_LICENCE, kind="project_file"))
+    return out
+
+
+def ultra_detail_row() -> dict[str, Any]:
+    specs = ultra_detail_specs()
+    missing = [s for s in specs if s.id.partition(":")[2] in ultra_detail.missing_d3d()]
+    dino = ultra_detail.dino_variant()
+    installed = not missing and dino is not None
+    folder = ultra_detail.weights_dir() / ultra_detail.DINO_DIR
+    dino_sentence = ULTRA_DETAIL_DINO_SENTENCE.format(folder=folder)
+    # What the button fetches; with only the encoder left, the size of the files the person gets by hand
+    size = sum(s.size for s in missing) if missing else (ultra_detail.DINO_VARIANTS["official"]["model.safetensors"][0] if dino is None else 0)
+    what = ("Installed: the clean-up can bake a dense sculpt's fine detail into the normal map (the Ultra Detail switch)."
+            if installed else
+            "Not installed. An optional clean-up pass: a dense sculpt of the model (Direct3D-V3 1.1) whose fine detail is "
+            "baked into the normal map. The shape and colours stay as built.")
+    blocked = dino_sentence if (not missing and dino is None) else ""
+    note = dino_sentence if (missing and dino is None) else ""
+    return _row("ultra_detail", "Add Ultra Detail (sculpt detail in the normal map)", what, ULTRA_DETAIL_LICENCE,
+                ultra_detail.D3D_PAGE, size, installed, "extra-ultra_detail", blocked=blocked, note=note)
 
 
 # --- the animation packs ---------------------------------------------------------------------------------------------
@@ -367,12 +414,206 @@ def start_finder(opener: Any = None, run: Any = None, wait: bool = False) -> dow
                                 after=lambda job: finish_finder(job, make["env"], run))
 
 
+# --- native Pixal3D (pixal3d.cpp) ------------------------------------------------------------------------------------
+# The step 3 builder "pixal3d_native" (pixal3d_native.py): pixal3d.cpp's Windows CUDA 12 build (trellis-cli, post-replay
+# and their DLLs, taken out of the release zip by pin) and its single-view and multi-view GGUF weights, all under
+# local/pixal3d-native. Every file is pinned in setup/pixal3d-native-lock.json. The multi-view set's encoder and decoders
+# are the single-view set's files, linked rather than fetched twice.
+
+NATIVE_ID = "pixal3d_native"
+NATIVE_JOB = "extra-" + NATIVE_ID
+NATIVE_LOCK = "setup/pixal3d-native-lock.json"
+NATIVE_SENTENCE = ("Its picture encoder (dinov3.gguf) comes under Meta's DINOv3 licence, which you accept by typing the "
+                   "sentence \"I accept the DINOv3 terms myself\". This box has no sentence box for it yet.")
+
+
+def native_lock() -> dict[str, Any]:
+    try:
+        d = json.loads((downloader.project_dir() / NATIVE_LOCK).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def native_zip_spec(lock: dict[str, Any]) -> Spec:
+    z = lock["program"]["zip"]
+    root = pixal3d_native.install_root()
+    return Spec(id=f"{NATIVE_ID}:zip", name=str(z["file"]), urls=[str(z["url"])], dest=safepath.inside(root / "download", str(z["file"])),
+                size=int(z["size"]), sha256=str(z["sha256"]), page=str(lock["program"].get("page", "")),
+                licence=str(lock.get("licence", "")), kind="project_file")
+
+
+def native_model_specs(lock: dict[str, Any]) -> list[Spec]:
+    """The weight files to fetch: the whole single-view set and the multi-view set's own files."""
+    out = []
+    for mode, ms in (lock.get("models") or {}).items():
+        folder = pixal3d_native.models_dir(mode)
+        for f in ms.get("files") or []:
+            out.append(Spec(id=f"{NATIVE_ID}:{mode}/{f['path']}", name=f"Pixal3D native {mode} {f['path']}", urls=[str(f["url"])],
+                            dest=safepath.inside(folder, str(f["path"])), size=int(f["size"]), sha256=str(f["sha256"]),
+                            page=str(ms.get("page", "")), licence=str(lock.get("licence", "")),
+                            licence_page=str(lock.get("licence_page", "")), optin=bool(f.get("optin")), kind="project_file"))
+    return out
+
+
+def native_program_targets(lock: dict[str, Any]) -> list[tuple[Path, dict[str, Any]]]:
+    folder = pixal3d_native.bin_dir()
+    return [(safepath.inside(folder, str(f["path"])), f) for f in lock["program"]["files"]]
+
+
+def native_shared_targets(lock: dict[str, Any]) -> list[tuple[Path, Path, int]]:
+    """(single-view file, multi-view place, pinned size) for each file the two sets share."""
+    sizes = {f["path"]: int(f["size"]) for f in lock["models"]["sv"]["files"]}
+    sv, mv = pixal3d_native.models_dir("sv"), pixal3d_native.models_dir("mv")
+    return [(sv / n, mv / n, sizes[n]) for n in lock["models"]["mv"].get("shared_with_sv") or []]
+
+
+def _has(path: Path, size: int) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size == size
+    except OSError:
+        return False
+
+
+def native_program_installed(lock: dict[str, Any]) -> bool:
+    return all(_has(p, int(f["size"])) for p, f in native_program_targets(lock))
+
+
+def native_installed(lock: dict[str, Any] | None = None) -> bool:
+    """Every pinned file at its pinned size (sizes only, so the box stays quick; the install checked the hashes)."""
+    lock = lock if lock is not None else native_lock()
+    if not lock:
+        return False
+    return (native_program_installed(lock) and all(_has(s.dest, s.size) for s in native_model_specs(lock))
+            and all(_has(m, n) for _s, m, n in native_shared_targets(lock)))
+
+
+def native_blocked(lock: dict[str, Any]) -> str:
+    if not lock:
+        return f"The pin list {NATIVE_LOCK} is missing."
+    if os.environ.get("VGAC_PIXAL3D_CLI") or os.environ.get("VGAC_PIXAL3D_MODELS"):
+        return "This computer's settings point native Pixal3D somewhere else, so the app leaves it alone."
+    if sys.platform != "win32" or platform.machine().upper() not in ("AMD64", "X86_64"):
+        return "The app installs native Pixal3D only on 64-bit Windows with an NVIDIA card."
+    return ""
+
+
+def native_row() -> dict[str, Any]:
+    lock = native_lock()
+    installed = native_installed(lock)
+    size, blocked = 0, native_blocked(lock)
+    if lock:
+        todo = [s for s in native_model_specs(lock) if not s.present()]
+        size = sum(s.size for s in todo) + (0 if native_program_installed(lock) else int(lock["program"]["zip"]["size"]))
+        job = downloader.job_status(NATIVE_JOB)
+        if not blocked and any(s.optin for s in todo) and not (job and job["state"] == "working"):
+            blocked = NATIVE_SENTENCE
+    what = ("Installed: the Pixal3D native 3D builder can be chosen in the 3D step." if installed else
+            "A 3D builder that runs Pixal3D directly on the graphics card, without ComfyUI, from one picture, the front and "
+            "back, or all four sides. Needs an NVIDIA card with driver 575 or newer (CUDA 12.9). The program comes from "
+            f"release {lock.get('program', {}).get('release', '')}; the weights are the Q8_0 single-view and multi-view sets.")
+    return _row(NATIVE_ID, "Pixal3D native 3D builder", what, str(lock.get("licence", "")), str(lock.get("page", "")),
+                size, installed, NATIVE_JOB, blocked=blocked)
+
+
+def unpack_native(zip_path: Path, lock: dict[str, Any], cancel: threading.Event | None = None) -> list[Path]:
+    """Write the pinned program files out of the release zip into bin/. Nothing is written unless every pinned file is in
+    the zip; a file already there with other contents is left as it is."""
+    targets = native_program_targets(lock)
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            plan = []
+            for target, f in targets:
+                if cancel is not None and cancel.is_set():
+                    raise downloader.Stopped()
+                info = _matching_entry(z, str(f["path"]), int(f["size"]), str(f["sha256"]))
+                if info is None:
+                    raise DownloadError("bad_checksum", f"The Pixal3D native zip has no {f['path']} matching its pin.",
+                                        "Press Try again. If it happens again, the release has changed.")
+                if target.is_file():
+                    if downloader.sha256_of(target, cancel).lower() == str(f["sha256"]).lower():
+                        continue
+                    raise DownloadError("in_the_way", f"Another file is already at {target}.", "Move it aside yourself, then press Try again.")
+                plan.append((info, target))
+            written = []
+            for info, target in plan:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                part = target.with_name(target.name + ".part")
+                with z.open(info) as r, part.open("wb") as w:
+                    shutil.copyfileobj(r, w, MB)
+                os.replace(part, target)
+                written.append(target)
+    except zipfile.BadZipFile as e:
+        raise DownloadError("damaged", "The Pixal3D native zip is damaged or unfinished.", "Press Try again.") from e
+    return written
+
+
+def link_native_shared(lock: dict[str, Any]) -> None:
+    """Hard-link the shared encoder and decoders from the single-view set into the multi-view set (a copy where links
+    cannot be made). A different file already in the multi-view folder is left alone and reported."""
+    for src, dest, size in native_shared_targets(lock):
+        if _has(dest, size):
+            continue
+        if dest.exists():
+            raise DownloadError("in_the_way", f"Another file is already at {dest}.", "Move it aside yourself, then press Try again.")
+        if not _has(src, size):
+            raise DownloadError("missing", f"{src} is missing.", "Press Try again.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(src, dest)
+        except OSError:
+            shutil.copyfile(src, dest)
+
+
+def finish_native(job: downloader.Job, lock: dict[str, Any]) -> None:
+    zspec = native_zip_spec(lock)
+    if zspec.dest.is_file():
+        job.text = "Taking the program out of its zip"
+        unpack_native(zspec.dest, lock, job.cancel)
+        zspec.dest.unlink(missing_ok=True)
+        shutil.rmtree(zspec.dest.parent, ignore_errors=True)
+    link_native_shared(lock)
+    if not native_installed(lock):
+        raise DownloadError("incomplete", "Some Pixal3D native files are still missing.", "Press Try again.")
+    downloader.record("Pixal3D native (pixal3d.cpp)", pixal3d_native.install_root())
+
+
+def start_native(typed: dict[str, str] | None = None, opener: Any = None, wait: bool = False) -> downloader.Job:
+    lock = native_lock()
+    why = native_blocked(lock)
+    if why:
+        raise DownloadError("blocked", why)
+    accepted_gates = models_setup.accepted_for(typed or {})
+
+    def prepare(job: downloader.Job) -> list[Spec]:
+        models = native_model_specs(lock)
+        for s in models:
+            if s.optin and not s.present() and str(lock.get("gate", "")) not in accepted_gates:
+                raise DownloadError("licence", f"{s.name} comes with a licence that has to be accepted first.", NATIVE_SENTENCE)
+        job.accepted = {s.id for s in models if s.optin}
+        return ([] if native_program_installed(lock) else [native_zip_spec(lock)]) + models
+
+    return downloader.start_job(NATIVE_JOB, [], opener=opener, wait=wait, prepare=prepare, after=lambda job: finish_native(job, lock))
+
+
+# Registered before the shared start route so this item can take the typed licence sentence ({"typed": {"dinov3": ...}}).
+@router.post("/api/extras/" + NATIVE_ID + "/start")
+def post_start_native(body: dict[str, Any] | None = Body(None)) -> dict[str, Any]:
+    typed = (body or {}).get("typed") if isinstance(body, dict) else None
+    try:
+        start_native(typed if isinstance(typed, dict) else None)
+    except DownloadError as e:
+        raise HTTPException(400, f"{e.message} {e.fix}".strip()) from None
+    return {"items": rows()}
+
+
 # --- routes ----------------------------------------------------------------------------------------------------------
 
 
 def rows() -> list[dict[str, Any]]:
     out = []
-    makers = [pixal3d_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row, clips_row]
+    makers = [pixal3d_row, native_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row,
+              clips_row, ultra_detail_row]
     for make in makers:
         try:
             out.append(make())
@@ -395,6 +636,8 @@ def post_start(item_id: str) -> dict[str, Any]:
             start_finder()
         elif item_id == "creature_clips":
             downloader.start_job("extra-creature_clips", clip_specs())
+        elif item_id == "ultra_detail":
+            downloader.start_job("extra-ultra_detail", ultra_detail_specs())
         else:
             raise HTTPException(404, "There is no such download.")
     except DownloadError as e:

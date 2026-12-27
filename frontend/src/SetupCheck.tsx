@@ -9,6 +9,7 @@ import ExtraDownloads from './components/ExtraDownloads'
 import ComfyPanel from './components/ComfyPanel'
 import HardwarePanel from './components/HardwarePanel'
 import LoraFolders from './components/LoraFolders'
+import PhonePanel from './components/PhonePanel'
 import ModelFileChoice from './components/ModelFileChoice'
 import ModelsPanel from './components/ModelsPanel'
 import ToolPanel from './components/ToolPanel'
@@ -252,6 +253,7 @@ export default function SetupCheck() {
   const [comfyOpen, setComfyOpen] = useState(false)
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
+  const [phoneOpen, setPhoneOpen] = useState(false)
   const hash = useLocation().hash
   useEffect(() => {
     if (hash.startsWith('#get-')) setOpenKit(hash.slice(5))
@@ -318,6 +320,17 @@ export default function SetupCheck() {
         <div className="setup-extras">
           <div className="field-label">LoRA folders</div>
           <LoraFolders onChanged={() => void reload(true)} />
+        </div>
+      )}
+      {report && (
+        <div className="setup-extras">
+          <div className="field-label">Your phone (NordVPN Meshnet)</div>
+          {!phoneOpen && (
+            <button type="button" className="disclosure-btn" onClick={() => setPhoneOpen(true)}>
+              Use the app from my phone
+            </button>
+          )}
+          {phoneOpen && <PhonePanel />}
         </div>
       )}
       {report && (

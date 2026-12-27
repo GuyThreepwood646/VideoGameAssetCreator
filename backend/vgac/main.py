@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 from contextlib import asynccontextmanager
 from email.utils import formatdate
@@ -21,13 +22,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
-from . import serverlog
+from . import phone, serverlog
 from . import report as bug_report_mod
 from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, declared_parts, describe, estimates, fixes, guidance, handwork, library, lora_defaults, move_gate, own_images, paintsave, partial, people, pipeline, read_change, redo, reference, reshape, shape, safepath, tint
 from .comfy import ComfyClient
@@ -73,9 +73,11 @@ async def lifespan(app: FastAPI):
             log.warning("could not start the graphics engine %s again after the restart: %s", name, e)
     log.info("library at %s, db at %s", settings.library_path, settings.db_path)
     loop_watch = asyncio.create_task(serverlog.watch_loop())  # writes a vgac.loop line when the loop is held
+    await phone.listener.start(app)  # also listen on the Meshnet address for the owner's phone, when turned on (phone.py)
     try:
         yield
     finally:
+        await phone.listener.stop()
         try:
             loop_watch.cancel()
             await loop_watch
@@ -106,6 +108,7 @@ app.include_router(comfy_find.router)  # find and link the person's own ComfyUI;
 app.include_router(comfy_install.router)  # VGAC's own ComfyUI: install, stop, continue, remove, start its engines (comfy_install.py)
 app.include_router(hardware_setup.router)  # read the cards and memory, propose and save the engines and step layout (hardware_setup.py)
 app.include_router(tools_setup.router)  # find, link or get Blender; find or guide Unity (tools_setup.py)
+app.include_router(phone.router)  # the app on the owner's phone over Meshnet (phone.py)
 app.include_router(setup_settings.router)  # write this machine's settings from the setup card (setup_settings.py)
 app.include_router(__import__("vgac.packs", fromlist=["router"]).router)  # get the hair library (and later the animation packs) from inside the app (packs.py)
 
@@ -119,7 +122,8 @@ ALLOWED_ORIGINS = frozenset(
 
 
 def is_allowed_origin(origin: str) -> bool:
-    return origin.lower() in ALLOWED_ORIGINS
+    origin = origin.lower()
+    return origin in ALLOWED_ORIGINS or origin in phone.allowed_origins()  # the phone's page, while it is served
 
 
 app.add_middleware(
@@ -129,9 +133,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# The server only ever listens on loopback; these two close the one remote route left, a web page in the
-# user's browser (DNS rebinding and cross-site requests).
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
+# The server listens on loopback, and on this PC's Meshnet address for the owner's phone only when that is turned on
+# (phone.py). The gate keeps loopback calls to loopback host names (DNS rebinding) and lets only the saved phone use the
+# Meshnet address; the origin check below closes cross-site requests from a page in the user's browser.
+app.add_middleware(phone.Gate)
 app.add_middleware(serverlog.AccessLog)  # outermost: every HTTP request gets a timed vgac.access line
 
 
@@ -178,6 +183,7 @@ class UnitySettingsIn(BaseModel):
     by_type: bool = False
     by_folder: bool = False
     preview_scene: bool = True
+    import_format: str = Field(default="fbx", max_length=20)
 
 
 class ProjectIn(BaseModel):
@@ -253,6 +259,8 @@ class AssetIn(BaseModel):
     face_matters: bool | None = None
     # "Make it move" on or off (db.Asset.make_it_move); None = the category's default (off for a solid object or building).
     make_it_move: bool | None = None
+    # "Build views" (reference.BUILD_VIEWS_OPTIONS): "all_sides" (default), "front_back", or "single".
+    build_views: str | None = None
     # Hover (db.Asset.hover): the sliders (bob_x, bob_y, bob_z, tilt), each 0 to 1, circle and speed; None = the description
     # decides (declared_parts.default_hover).
     hover: HoverIn | None = None
@@ -290,6 +298,7 @@ class AssetPatch(BaseModel):
     style_preset: str | None = None
     face_matters: bool | None = None
     make_it_move: bool | None = None
+    build_views: str | None = None
     hover: HoverIn | None = None  # the Hover settings; every slider at 0 turns it off
     movement: list[str] | None = Field(default=None, max_length=16)  # empty = not answered; sets parts and hover
     wears_armour: bool | None = None
@@ -462,7 +471,10 @@ def _unity_settings(body: UnitySettingsIn) -> dict[str, Any]:
         folder = export_stage.unity_folder(body.folder)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"folder": folder, "by_type": body.by_type, "by_folder": body.by_folder, "preview_scene": body.preview_scene}
+    if body.import_format not in ("fbx", "glb_gltfast"):
+        raise HTTPException(400, f"unknown import_format {body.import_format!r}; choose 'fbx' or 'glb_gltfast'")
+    return {"folder": folder, "by_type": body.by_type, "by_folder": body.by_folder,
+            "preview_scene": body.preview_scene, "import_format": body.import_format}
 
 
 def _project(db: Session, pid: str) -> Project:
@@ -1019,6 +1031,10 @@ def create_asset(pid: str, body: AssetIn, db: Session = Depends(get_session)) ->
     typed_moving = body.parts is not None and any(p.get("kind") in declared_parts.MOVING_KINDS for p in a.parts)
     a.make_it_move = body.make_it_move if body.make_it_move is not None else (
         typed_moving or (bool(cat.get("moves_by_default", True)) and movement != ["none"]))
+    if body.build_views is not None:
+        if body.build_views not in reference.BUILD_VIEWS_OPTIONS:
+            raise HTTPException(400, f"unknown build_views {body.build_views!r}; choose from {list(reference.BUILD_VIEWS_OPTIONS)}")
+        a.build_views = body.build_views
     # Hover: the person's slider; else on (the default slider) when the description names something that
     # floats. Hover on turns Make it move on, as a named moving part does.
     if body.hover is not None:
@@ -1145,8 +1161,10 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     a.hair_json = base.hair_json
     a.face_matters = base.face_matters
     a.make_it_move = base.make_it_move
+    a.build_views = base.build_views
     a.wears_armour = base.wears_armour
     a.body_is_metal = base.body_is_metal
+    a.soft_motion = base.soft_motion
     a.build = base.build
     db.add(a)
     db.commit()
@@ -1223,6 +1241,10 @@ def update_asset(aid: str, body: AssetPatch, db: Session = Depends(get_session))
         a.face_matters = body.face_matters
     if body.make_it_move is not None:
         a.make_it_move = body.make_it_move
+    if body.build_views is not None:
+        if body.build_views not in reference.BUILD_VIEWS_OPTIONS:
+            raise HTTPException(400, f"unknown build_views {body.build_views!r}; choose from {list(reference.BUILD_VIEWS_OPTIONS)}")
+        a.build_views = body.build_views
     if body.hover is not None:
         a.hover = _hover_values(body.hover)
         if declared_parts.hover_on(a.hover):
@@ -2262,6 +2284,328 @@ def not_modified(headers: Any, tag: str) -> bool:
     if if_none_match.strip() == "*":
         return True
     return tag in [t.strip().removeprefix("W/") for t in if_none_match.split(",")]
+
+
+_PROP_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,39}$")  # becomes a file name (blender/split_props.py NAME_RE)
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+
+
+def _prop_name_ok(n: str) -> bool:
+    return bool(_PROP_NAME.match(n)) and n.casefold() not in _RESERVED_NAMES
+
+
+class SplitPropsIn(BaseModel):
+    names: list[str] = Field(default_factory=list, max_length=25)
+    turns: dict[str, float] = Field(default_factory=dict, max_length=25)
+    straighten: bool = True
+
+    @field_validator("names")
+    @classmethod
+    def _names_are_file_names(cls, v: list[str]) -> list[str]:
+        for n in v:
+            if not _prop_name_ok(n):
+                raise ValueError(f"prop name {n!r}: letters, digits, _ and - only, up to 40")
+        return v
+
+    @field_validator("turns")
+    @classmethod
+    def _turns_name_props(cls, v: dict[str, float]) -> dict[str, float]:
+        for n, deg in v.items():
+            if not _prop_name_ok(n) or not -360.0 <= float(deg) <= 360.0:
+                raise ValueError(f"turn {n!r}={deg}: a prop name and -360 to 360 degrees")
+        return v
+
+
+@app.post("/api/versions/{vid}/split-props")
+def split_version_props(vid: str, body: SplitPropsIn | None = None, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Split a multi-prop GLB version into separate upright prop GLBs (P2.6 Prop Sheets)."""
+    from . import propsheet
+
+    body = body or SplitPropsIn()
+
+    v = db.get(Version, vid)
+    if v is None:
+        raise HTTPException(404, "version not found")
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to split")
+    out_dir = glb.parent / "props"
+    try:
+        return propsheet.split_sheet(settings, glb, out_dir, names=body.names or None,
+                                     turns=body.turns or None, straighten=body.straighten)
+    except Exception as e:
+        raise HTTPException(500, f"prop split failed: {e}") from None
+
+
+class SoftMotionIn(BaseModel):
+    preset: Literal["off", "subtle", "bouncy"] = "subtle"
+    spots: list[dict[str, Any]] | None = None
+    auto_suggest: bool = True
+
+
+class SoftSpotsSaveIn(BaseModel):
+    spots: list[dict[str, Any]] | None = None
+    enabled: bool | None = None  # the asset's soft motion switch
+    preset: Literal["subtle", "bouncy"] | None = None
+
+
+def _soft_glb_source(db: Session, vid: str) -> tuple[Any, Path | None]:
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    return v, glb if glb is not None and glb.is_file() else None
+
+
+@app.get("/api/versions/{vid}/soft-spots")
+def get_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """The version's soft spots (applied and left off), whether soft motion is on and whether it is baked in."""
+    from . import soft_tissue, softgate
+
+    v, glb = _soft_glb_source(db, vid)
+    out = {"spots": [], "saved": False, "enabled": v.asset.soft_motion is not False, "baked": False, "preset": "subtle",
+           "solver_available": soft_tissue.available()}
+    if glb is None:
+        return out
+    saved = softgate.read_sidecar(glb)
+    return {**out, "spots": saved["spots"], "saved": saved["source"] == "person", "preset": saved["preset"],
+            "baked": softgate.soft_glb_of(glb).is_file()}
+
+
+@app.post("/api/versions/{vid}/soft-spots/suggest")
+def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Suggest soft spots and say which of them the asset's materials and parts allow."""
+    from . import soft_tissue, softgate
+
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
+        raise HTTPException(400, "version has no GLB to inspect for soft spots")
+    try:
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+        return {"spots": spots, "count": len(spots), "solver_available": soft_tissue.available()}
+    except Exception as e:
+        raise HTTPException(500, f"soft-spot suggestion failed: {e}") from None
+
+
+def _bake_soft(glb: Path, spots: list[dict[str, Any]], preset: str, source: str = "person") -> dict[str, Any]:
+    """Bake and then save the list: a person's list the solver refuses changes nothing on disk."""
+    from . import softgate
+
+    try:
+        record = softgate.bake(glb, spots, preset=preset, drop_refused=source != "person")
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"soft motion failed: {e}") from None
+    softgate.write(glb, spots, source, preset)
+    return record
+
+
+@app.put("/api/versions/{vid}/soft-spots")
+def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Save the person's own spot list and or the asset's soft motion switch; the baked copy follows at once."""
+    from . import soft_tissue, softgate
+
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
+        raise HTTPException(400, "version has no GLB to attach soft spots to")
+    enabled = body.enabled if body.enabled is not None else v.asset.soft_motion is not False
+    saved = softgate.read_sidecar(glb)
+    spots, preset = saved["spots"] if body.spots is None else body.spots, body.preset or saved["preset"]
+    source = "person" if body.spots is not None else saved["source"]
+    reason, baked = None, False
+    try:
+        if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
+            spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+            source = "auto" if spots else None
+        if enabled and soft_tissue.available() and source:
+            _bake_soft(glb, spots, preset, source)
+            baked = True
+    except (HTTPException, ValueError) as e:
+        if body.spots is not None or getattr(e, "status_code", 400) != 400:
+            raise
+        reason = str(getattr(e, "detail", e))      # the switch and softness are still saved
+    if not baked:
+        if not enabled:
+            softgate.soft_glb_of(glb).unlink(missing_ok=True)
+        if source and (body.spots is not None or body.preset or saved["source"] is None):
+            softgate.write(glb, spots, source, preset)
+    if body.enabled is not None:
+        v.asset.soft_motion = body.enabled
+        db.commit()
+    return {"saved": True, "count": len(spots), "spots": spots, "enabled": enabled,
+            "baked": softgate.soft_glb_of(glb).is_file(), **({"reason": reason} if reason else {})}
+
+
+@app.post("/api/versions/{vid}/soft-motion")
+def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
+                            db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Bake soft motion into the animated model's `_soft.glb` copy, from the given or saved spots."""
+    from . import soft_tissue, softgate
+
+    body = body or SoftMotionIn()
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
+        raise HTTPException(400, "version has no GLB for soft motion")
+    if body.preset == "off":
+        return {"applied": False, "reason": "softness off"}
+    saved = softgate.read_sidecar(glb)
+    spots, source = (saved["spots"], saved["source"]) if body.spots is None else (body.spots, "person")
+    if not spots and body.auto_suggest and saved["source"] is None:      # a saved empty list means none
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+        source = "auto"
+    return _bake_soft(glb, spots, body.preset, source or "auto")
+
+
+class PrintExportIn(BaseModel):
+    height_mm: float = Field(default=150.0, gt=1.0, le=2000.0)
+    format: Literal["3mf", "stl"] = "3mf"
+    y_up_to_z_up: bool = True
+
+
+@app.post("/api/versions/{vid}/export-3dprint")
+def export_version_3dprint(vid: str, body: PrintExportIn | None = None,
+                           db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Export a version's mesh as a slicer-ready .3MF or .STL."""
+    from . import print_export
+
+    body = body or PrintExportIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to export for 3D printing")
+    out_path = glb.with_name(f"{glb.stem}_print.{body.format}")
+    try:
+        report = print_export.export_for_3dprint(
+            glb, out_path, height_mm=body.height_mm, fmt=body.format,
+            y_up_to_z_up=body.y_up_to_z_up,
+        )
+        return report.to_dict()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"3D print export failed: {e}") from None
+
+
+class CompressGlbIn(BaseModel):
+    format: Literal["jpeg", "webp", "png"] = "jpeg"
+    quality: int = Field(default=90, ge=1, le=100)
+    map_quality: int = Field(default=90, ge=1, le=100)
+    max_size: int | None = Field(default=2048, ge=64, le=8192)
+    map_size: int | None = Field(default=1024, ge=64, le=8192)
+    normal_size: int | None = Field(default=2048, ge=64, le=8192)
+    drop_surface_maps: bool = False
+    roughness: float = Field(default=0.65, ge=0.0, le=1.0)
+
+
+@app.post("/api/versions/{vid}/compress-glb")
+def compress_version_glb(vid: str, body: CompressGlbIn | None = None,
+                         db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Re-encode a version's GLB textures (JPEG/WebP/PNG) without altering geometry or rigs."""
+    from . import glb_compress
+
+    body = body or CompressGlbIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to compress")
+    out_glb = glb.with_name(f"{glb.stem}_compressed.glb")
+    try:
+        return glb_compress.compress_glb(
+            glb, out_glb, fmt=body.format, quality=body.quality,
+            map_quality=body.map_quality, max_size=body.max_size,
+            map_size=body.map_size, normal_size=body.normal_size,
+            drop_surface_maps=body.drop_surface_maps, roughness=body.roughness,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"GLB compression failed: {e}") from None
+
+
+class RobloxExportIn(BaseModel):
+    kind: Literal["prop", "character", "accessory"] | None = None
+    max_texture: int = Field(default=2048, ge=64, le=2048)
+    height_studs: float | None = Field(default=None, ge=0.05, le=2048.0)
+    longest_studs: float | None = Field(default=None, ge=0.05, le=2048.0)
+
+
+@app.post("/api/versions/{vid}/export-roblox")
+def export_version_roblox(vid: str, body: RobloxExportIn | None = None,
+                          db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Export a Roblox Studio-ready folder (studs scale, PNG maps, loose ORM, limit check)."""
+    from . import roblox_export
+
+    body = body or RobloxExportIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "glb", settings) or library.version_file(v, "anim_glb", settings)
+    if glb is None or not glb.is_file():
+        raise HTTPException(400, "version has no GLB to export for Roblox")
+    out_dir = glb.parent / "roblox"
+    try:
+        return roblox_export.export_for_roblox(
+            glb, out_dir, kind=body.kind, max_texture=body.max_texture,
+            height_studs=body.height_studs, longest_studs=body.longest_studs,
+        )
+    except (roblox_export.RobloxExportError, ValueError) as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"Roblox export failed: {e}") from None
+
+
+class HeroFaceCropIn(BaseModel):
+    head_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
+
+
+@app.post("/api/versions/{vid}/hero-face-crop")
+def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
+                           db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Crop the head region of a version's front/concept picture. The 4x upscale runs in the face pass (hero_face_esrgan)."""
+    from . import hero_face
+
+    body = body or HeroFaceCropIn()
+    v = _version(db, vid)
+    settings = get_settings()
+    img = (library.version_file(v, "front", settings)
+           or library.version_file(v, "cutout", settings)
+           or library.version_file(v, "image", settings))
+    if img is None or not img.is_file():
+        raise HTTPException(400, "version has no front/concept picture to crop")
+    if body.head_box is not None:
+        head_box = (int(body.head_box[0]), int(body.head_box[1]), int(body.head_box[2]), int(body.head_box[3]))
+    else:
+        with Image.open(img) as im:
+            rgba = im.convert("RGBA")
+            bbox = rgba.getchannel("A").point(lambda a: 255 if a > 128 else 0).getbbox() or (0, 0, rgba.width, rgba.height)
+            bx0, by0, bx1, by1 = bbox
+            bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+            # Top 28% of subject height, centered horizontally around upper torso/head
+            cx = (bx0 + bx1) // 2
+            hw = max(1, int(round(bw * 0.45)))
+            hh = max(1, int(round(bh * 0.28)))
+            head_box = (max(0, cx - hw // 2), by0, min(rgba.width, cx + hw // 2), min(rgba.height, by0 + hh))
+    crop_out = img.with_name(f"{img.stem}_head.png")
+    try:
+        meta = hero_face.crop_head(img, head_box, crop_out)
+        return {"source": str(img), "crop": meta["path"], "box": meta["box"], "size": meta["size"]}
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from None
+    except Exception as e:
+        raise HTTPException(500, f"hero face crop failed: {e}") from None
+
+
+@app.get("/api/provenance/check")
+def check_provenance_policy(models: str = Query(default=""), commercial_only: bool = Query(default=False)) -> dict[str, Any]:
+    """Pre-run licence policy check across one or more comma-separated model ids (and their companions)."""
+    from . import provenance
+
+    ids = [m.strip() for m in models.split(",") if m.strip()]
+    return provenance.validate_run_policy(ids, commercial_only=commercial_only)
 
 
 @app.get("/api/library/{path:path}")

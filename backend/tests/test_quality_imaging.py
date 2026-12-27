@@ -163,3 +163,100 @@ def test_dilate_takes_number_masks_and_leaves_them_alone():
     kept = mask.copy()
     assert (imaging.dilate(img, mask, 2) == _dilate_texel_by_texel(img, mask > 0, 2)).all()
     assert (mask == kept).all()
+
+
+def test_fill_inner_holes_restores_subject_holes_and_keeps_backdrop_gaps():
+    h, w = 64, 64
+    backdrop = (220, 220, 220)
+    rgb = np.full((h, w, 3), backdrop, dtype=np.uint8)
+    rgb[10:54, 10:54] = (40, 60, 80)  # solid dark subject
+    rgb[20:24, 20:24] = (255, 220, 40)  # glowing eye (non-backdrop, 16 px <= 2% of 1936)
+    rgb[35:39, 35:39] = backdrop  # real see-through gap showing backdrop (16 px)
+
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[10:54, 10:54, :3] = rgb[10:54, 10:54]
+    rgba[10:54, 10:54, 3] = 255
+    rgba[20:24, 20:24, 3] = 0  # wrongly cut out eye
+    rgba[35:39, 35:39, 3] = 0  # genuine backdrop gap
+
+    out, filled = imaging.fill_inner_holes(rgba, rgb)
+    assert filled == 16
+    assert (out[20:24, 20:24, 3] == 255).all()
+    assert (out[20:24, 20:24, :3] == (255, 220, 40)).all()
+    assert (out[35:39, 35:39, 3] == 0).all()  # backdrop gap stays cut
+    assert (out[0, :, 3] == 0).all()  # border stays transparent
+
+
+def test_fill_inner_holes_respects_max_share():
+    rgb = np.full((64, 64, 3), 230, dtype=np.uint8)
+    rgb[8:56, 8:56] = (30, 30, 120)
+    rgb[20:36, 20:36] = (200, 30, 30)  # big interior hole (256 px > 2% of ~2048)
+    rgba = np.zeros((64, 64, 4), dtype=np.uint8)
+    rgba[8:56, 8:56, :3] = rgb[8:56, 8:56]
+    rgba[8:56, 8:56, 3] = 255
+    rgba[20:36, 20:36, 3] = 0
+
+    out, filled = imaging.fill_inner_holes(rgba, rgb, max_share=0.02)
+    assert filled == 0
+    assert (out[20:36, 20:36, 3] == 0).all()
+
+
+def test_clean_edges_bleeds_subject_colour_without_touching_alpha():
+    rgba = np.zeros((20, 20, 4), dtype=np.uint8)
+    rgba[6:14, 6:14] = (200, 40, 40, 255)  # solid red subject
+    # 1-pixel semi-transparent fringe contaminated with grey backdrop colour
+    rgba[5, 6:14] = (180, 180, 180, 120)
+    rgba[14, 6:14] = (180, 180, 180, 120)
+    alpha_before = rgba[..., 3].copy()
+
+    out = imaging.clean_edges(rgba, solid=250, reach=3)
+    assert np.array_equal(out[..., 3], alpha_before)
+    assert (out[5, 6:14, :3] == (200, 40, 40)).all()
+    assert (out[14, 6:14, :3] == (200, 40, 40)).all()
+    assert (out[3, 6:14, :3] == (200, 40, 40)).all()  # 3 px reach
+    assert (out[0, 6:14, :3] == (0, 0, 0)).all()  # beyond reach untouched
+
+
+def test_polish_cutout_end_to_end(tmp_path):
+    rgb = np.full((32, 32, 3), 240, dtype=np.uint8)
+    rgb[6:26, 6:26] = (20, 160, 60)
+    rgb[14:16, 14:16] = (20, 40, 240)  # small non-backdrop eye
+    src = tmp_path / "src.png"
+    Image.fromarray(rgb, "RGB").save(src)
+
+    rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+    rgba[6:26, 6:26, :3] = rgb[6:26, 6:26]
+    rgba[6:26, 6:26, 3] = 255
+    rgba[14:16, 14:16, 3] = 0
+    rgba[5, 6:26] = (240, 240, 240, 100)  # white halo fringe
+    cut = tmp_path / "cutout.png"
+    Image.fromarray(rgba, "RGBA").save(cut)
+
+    info = imaging.polish_cutout(cut, src)
+    assert info["holes_filled_px"] == 4
+    out = np.array(Image.open(cut).convert("RGBA"))
+    assert (out[14:16, 14:16, 3] == 255).all()
+    assert (out[14:16, 14:16, :3] == (20, 40, 240)).all()
+    assert (out[5, 6:26, :3] == (20, 160, 60)).all()
+    assert (out[5, 6:26, 3] == 100).all()
+
+
+def test_cutout_polish_is_an_off_by_default_trial():
+    from types import SimpleNamespace
+
+    from vgac import reference
+    from vgac.stages.base import StageContext
+
+    assert reference.validate_params("concept", {}, "humanoid").get("cutout_polish") is not True
+
+    def ctx(own: dict, concept: dict | None):
+        c = SimpleNamespace(version=SimpleNamespace(stage="turnaround", params=own),
+                            stage_version=lambda s: SimpleNamespace(params=concept) if concept is not None else None)
+        c.params = own
+        return c
+
+    on = StageContext._cutout_polish_on
+    assert on(ctx({}, {})) is False
+    assert on(ctx({}, None)) is False
+    assert on(ctx({}, {"cutout_polish": True})) is True
+    assert on(ctx({"cutout_polish": True}, None)) is True

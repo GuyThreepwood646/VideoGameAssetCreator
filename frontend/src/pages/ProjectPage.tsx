@@ -375,7 +375,7 @@ export type AssetFilter = 'all' | 'progress' | 'needs' | 'ready'
 const FILTER_LABEL: Record<AssetFilter, string> = { all: 'All', progress: 'In progress', needs: 'Needs a look', ready: 'Ready' }
 
 function assetStatus(a: AssetSummary): Exclude<AssetFilter, 'all'> {
-  const sts = stepsFor(a.category, a.make_it_move !== false).map((x) => stageState(a, x))
+  const sts = stepsFor(a.category, a.make_it_move !== false, a.build_views).map((x) => stageState(a, x))
   if (sts.includes('error')) return 'needs'
   if (sts.every((x) => x === 'done')) {
     // Finished, but a check the app counts against it (likely to show, or worth a look) means it needs a look.
@@ -421,7 +421,7 @@ function AssetCard({ asset, categoryName, onChanged, onExportToUnity, badge, fol
   const thumb = libraryUrl(concept?.files.cutout ?? concept?.files.image)
   // The checkerboard shows through a picture that has not arrived yet; a placeholder shimmer stands in until it does.
   const [thumbLoaded, setThumbLoaded] = useState(false)
-  const steps = stepsFor(asset.category, asset.make_it_move !== false)
+  const steps = stepsFor(asset.category, asset.make_it_move !== false, asset.build_views)
   const { ref: refData } = useRefData()
   const movesByDefaultOff = refData?.categories.find((c) => c.id === asset.category)?.moves_by_default === false
   const doneSteps = steps.filter((x) => stageState(asset, x) === 'done').length
@@ -629,6 +629,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
   const [faceMatters, setFaceMatters] = useState(true)
   // "Make it move" (the skeleton and moves): asked only for a solid object or building, where it is off by default.
   const [moveOn, setMoveOn] = useState(false)
+  const [buildViews, setBuildViews] = useState<'all_sides' | 'front_back' | 'single'>('all_sides')
   // Hover: the tick is null until the person ticks it (the name and description decide, hoverDefault); the
   // sliders start from the description's values until the person moves one.
   const [hoverTick, setHoverTick] = useState<boolean | null>(null)
@@ -801,6 +802,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
         ...(category === 'humanoid' && !faceMatters ? { face_matters: false } : {}),
         ...(size ? { size } : {}),
         ...(cat?.moves_by_default === false && moveOn ? { make_it_move: true } : {}),
+        ...(category !== 'material' && buildViews !== 'all_sides' ? { build_views: buildViews } : {}),
         // Hover: sent whenever the category can float, so a tick off is an explicit none.
         ...(hoverCategory(category) && !asksMovement ? { hover: hoverShown ? hoverValues : HOVER_OFF } : {}),
         ...(asksMovement && movement.length ? { movement } : {}),
@@ -1016,6 +1018,15 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
       ))}
       {hairRow && <HairFormRow value={hairChoice} onChange={setHairChoice} state={hairState} platform={platform} />}
       {category === 'humanoid' && !partShown && <FaceMattersTick checked={faceMatters} onChange={setFaceMatters} />}
+      {category !== 'material' && !fromModel && (
+        <Field label="Views for 3D">
+          <select value={buildViews} onChange={(e) => setBuildViews(e.target.value as 'all_sides' | 'front_back' | 'single')}>
+            <option value="all_sides">All sides (4 views — full turnaround)</option>
+            <option value="front_back">Front + Back (2 views — faster)</option>
+            <option value="single">Single view (skip step 2 — fastest)</option>
+          </select>
+        </Field>
+      )}
       {cat?.moves_by_default === false && (
         <label className="check-item" title="Off for most objects: they need no skeleton. On adds a skeleton and moves in step 5">
           <input type="checkbox" checked={moveOn} onChange={(e) => setMoveOn(e.target.checked)} />

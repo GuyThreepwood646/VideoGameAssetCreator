@@ -80,6 +80,8 @@ BLEND_POW = 2.0          # the dominant view of a texel counts as weight squared
 FRONT_PRIORITY = 0.4     # where a priority picture's own weight reaches this, the views after it are switched off. At 0.15
                          # the original photo kept painting round the cheek to about 52 degrees off its line of sight and
                          # laid its own cheek outline there as a crease; at 0.4 it hands over at about 37 degrees.
+FACE_FRONT_PRIORITY = 0.15  # P1.3: inside the feathered face zone (atlas.zone["face"]), the front head view holds priority
+                            # further around the nose/eyes/front cheeks so 3/4 views stay on ears, temples and side hair.
 ALPHA_RAMP = (0.004, 0.06)
 GUTTER_PX = 3
 # A gutter texel's surface position continues the border triangle's plane outward. For a triangle that is a sliver in the
@@ -1055,7 +1057,8 @@ def blend(atlas: Atlas, projs: list[dict[str, np.ndarray]], images: list[np.ndar
           parts: dict[str, Any] | None = None,
           shifts: list["HeadTone | None"] | None = None,
           layers: list[dict[str, np.ndarray]] | None = None,
-          colours: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+          colours: list[np.ndarray] | None = None,
+          front_face_priority: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Weighted blend of the views (the dominant one counts as weight^BLEND_POW). The first n_primary views are in order
     of priority: each one, and every view after them, fades out where the ones before it see well. Head views (heads[i],
     first among them) hand over to one another the same way, and every other view stays off as far as a head view covers
@@ -1075,7 +1078,12 @@ def blend(atlas: Atlas, projs: list[dict[str, np.ndarray]], images: list[np.ndar
             w = w * head_chain[sel]
             seen = np.zeros(N)
             seen[sel] = w
-            head_chain = head_chain * (1.0 - np.clip(seen / FRONT_PRIORITY, 0.0, 1.0))
+            zt_ = getattr(atlas, "zone", None)
+            if i == 0 and front_face_priority and zt_ is not None and zt_.get("face") is not None:
+                thresh = FRONT_PRIORITY + (FACE_FRONT_PRIORITY - FRONT_PRIORITY) * np.clip(zt_["face"], 0.0, 1.0)
+            else:
+                thresh = FRONT_PRIORITY
+            head_chain = head_chain * (1.0 - np.clip(seen / thresh, 0.0, 1.0))
             if "cover" in p:  # by where the head view can paint (project_view), so the hand-over follows the neck fade
                 cov = np.zeros(N)
                 cov[p["cover_sel"]] = p["cover"]
@@ -2368,7 +2376,7 @@ def recolour(v: View, picture: np.ndarray, alpha: np.ndarray) -> None:
 
 
 def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary: int, tex: np.ndarray,
-            zone: dict[str, Any] | None = None) -> dict[str, Any]:
+            zone: dict[str, Any] | None = None, front_face_priority: bool = False) -> dict[str, Any]:
     """Project the fitted views onto this layout, blend them and finish the atlas, with the face region when there is
     one. Returns {projs, paint, alpha, dom, base_color, zone (zone_texels), fill}."""
     atlas.zone = zone_texels(atlas, zone)
@@ -2380,12 +2388,14 @@ def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary
         shifts, tone_rec = head_tone_offsets(atlas, views, projs, images)
         heads_ = [v.name.startswith(HEAD_VIEW) for v in views]
         layers: list[dict[str, np.ndarray]] | None = [] if JOIN_BLEND else None
-        paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, layers=layers)
+        paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, layers=layers,
+                                    front_face_priority=front_face_priority)
         join_rec = None
         if layers is not None:  # the views' colours matched where they meet, then blended again with the same weights
             cols, join_rec = tone_adjust(atlas, views, projs, layers)
             parts = {}
-            paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, colours=cols)
+            paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, colours=cols,
+                                        front_face_priority=front_face_priority)
         handover = neck_handover(atlas, parts, zone) if zone and zone.get("found") else None
         if "head" in parts and "body" in parts and zone and zone.get("neck") and zone.get("chin"):
             paint_ = neck_tone_match(atlas, parts, zone, paint_)
@@ -2937,7 +2947,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
           pic_n: int | None = None, log: Callable[[str], None] | None = None,
           keep: dict[str, Any] | None = None, head_yaw: float = 0.0, built_from: str | None = None,
           front_known: bool = False, category: str | None = None, picture_known: bool = True,
-          glow_only: bool = False, colours: dict[str, Any] | None = None) -> dict[str, Any]:
+          glow_only: bool = False, colours: dict[str, Any] | None = None,
+          camera_fov_deg: float | None = None, front_face_priority: bool = False) -> dict[str, Any]:
     """Paint the picture (and the turnaround views, mode "full" or "detail"; "off" leaves them out) into tex (T,T,3) through
     the mesh's UVs. Returns {applied, base_color (T,T,3), reason, metrics}. Nothing is applied when the picture does not
     fit the model, or when the result is no closer to the picture than what the model had. `picture` is the one the 3D
@@ -2962,6 +2973,12 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
         # as three-quarter pictures with content of their own, so they put features and tone on the wrong side
         turnaround = None
     res: dict[str, Any] = {"applied": False, "base_color": tex, "reason": None, "metrics": {}}
+    from . import posesearch as ps
+
+    seed_lenses = ps.seeded_lenses(camera_fov_deg)
+    if seed_lenses is not None:
+        res["metrics"]["camera_fov_deg"] = float(camera_fov_deg)
+        res["metrics"]["seeded_lens_mm"] = seed_lenses[0]
     # which finder reads the eyes and mouth for the head views: without one the front head view can only be fitted by
     # the darkest spots and the three-quarter head views are refused, which the record has to say
     finder = facemarks.finder()
@@ -2983,7 +3000,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                      float(prec["turn"]) - picture_prior if ptop is not None and pwhy is None and prec.get("turn") is not None
                      else 0.0)
             pv, _ = _pose_fit(mesh, tex, prepared, src, pic_n, name, centre, scale, size, bar, atlas_job, log,
-                              turns=wide if front_known else None, prior=prior,
+                              turns=wide if front_known else None, lenses=None, prior=prior,  # the person's photo: own lens
                               breadth=_breadth(wide if front_known else ps_turns()) if objects else 1,
                               half_turn_ref=float(head_yaw) if objects else None, outline_cache=pose_outlines)
             if pv is not None and (pv.ok or not _silhouette_refused(pv)):
@@ -3054,7 +3071,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
         picture_limit = (None if picture_yaws or (wide_pic and not front_known) else (float(head_yaw), FRONT_HALF) if wide_pic
                          else (picture_prior, PICTURE_SEARCH_DEG))
         picture_pick_job = pool.submit(contextvars.copy_context().run, _pose_pick, mesh, tex, prepared, picture, pic_n,
-                                       "picture", centre, scale, min_iou, atlas_job, log, None, picture_turns, None, None,
+                                       "picture", centre, scale, min_iou, atlas_job, log, None, picture_turns, None, seed_lenses,
                                        None if wide_pic else picture_prior, PRIOR_DEG, 3, picture_limit,
                                        _breadth(picture_turns) if wide_pic else 1,
                                        float(head_yaw) + picture_prior if wide_pic else None, pose_outlines)
@@ -3239,9 +3256,10 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             infos.setdefault(v.name, v.info)
         res.update(reason="fitted for the glow map only", metrics={"srcproject_views": infos, "srcproject_seconds": round(time.time() - t0, 1)})
         if keep is not None:
-            keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category)
+            keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category,
+                        front_face_priority=front_face_priority)
         return res
-    c = compose(atlas, views, images, n_primary, tex, zone)
+    c = compose(atlas, views, images, n_primary, tex, zone, front_face_priority=front_face_priority)
     paint_, alpha_, dom, new = c["paint"], c["alpha"], c["dom"], c["base_color"]
     for v in views:
         infos.setdefault(v.name, v.info)["gates"] = {**v.stats, **v.info.get("gate_pixels", {})}
@@ -3265,7 +3283,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
         return res
     res.update(applied=True, base_color=new)
     if keep is not None:  # the fitted views, to paint again on another layout of the same model (repaint)
-        keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category)
+        keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category,
+                        front_face_priority=front_face_priority)
         if category == "humanoid":
             keep["cheek"] = cheekfill.measure(atlas, tex, c)
     return res
@@ -3280,7 +3299,8 @@ def repaint(mesh: dict[str, np.ndarray], tex: np.ndarray, kept: dict[str, Any]) 
     atlas.surface_reach = surface_reach(kept.get("category"))
     if atlas.shared > MAX_SHARED:
         return {"applied": False, "base_color": tex, "reason": "the new layout is mirrored"}
-    c = compose(atlas, kept["views"], kept["images"], kept["n_primary"], tex, kept.get("zone"))
+    c = compose(atlas, kept["views"], kept["images"], kept["n_primary"], tex, kept.get("zone"),
+                front_face_priority=bool(kept.get("front_face_priority", False)))
     if kept.get("category") == "humanoid":
         kept["cheek"] = cheekfill.measure(atlas, tex, c)
     return {"applied": True, "base_color": c["base_color"], "reason": None}
@@ -3292,7 +3312,8 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
                 log: Callable[[str], None] | None = None, keep: dict[str, Any] | None = None,
                 head_yaw: float = 0.0, built_from: str | None = None, front_known: bool = False,
                 category: str | None = None, picture_known: bool = True, glow_only: bool = False,
-                colours: dict[str, Any] | None = None) -> dict[str, Any]:
+                colours: dict[str, Any] | None = None, camera_fov_deg: float | None = None,
+                front_face_priority: bool = False) -> dict[str, Any]:
     """paint() on files: reads the model and its base colour, writes the new base colour to out_png when it applies.
     Returns {applied, reason, base_color (the path to use), metrics}."""
     mesh = face.load_mesh(glb)
@@ -3310,7 +3331,8 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
     r = paint(mesh, tex, picture, {k: p for k, p in (turnaround or {}).items() if p is not None and Path(p).is_file()},
               mode=mode, size=size, yaw_hint=hint, source=source, front_view=front_view, pic_n=pic_n, log=log, keep=keep,
               head_yaw=head_yaw, built_from=built_from, front_known=front_known, category=category,
-              picture_known=picture_known, glow_only=glow_only, colours=colours)
+              picture_known=picture_known, glow_only=glow_only, colours=colours, camera_fov_deg=camera_fov_deg,
+              front_face_priority=front_face_priority)
     path = Path(base_color)
     if r["applied"]:
         path = face.save_rgb(r["base_color"], out_png)
@@ -3596,8 +3618,11 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
     try:
         mv = sc.stage_version("mesh")
         built_from = redo.used(mv).get("input_view")
+        camera_fov_deg = ((mv.metrics or {}).get("camera_fov_deg") if mv is not None and params.get("camera_seed") is True
+                          else None)  # trial setting, off by default (reference "camera_seed")
     except Exception:  # noqa: BLE001  (no lineage to read: the first three-quarter view, as before)
         built_from = None
+        camera_fov_deg = None
     try:
         cv = sc.stage_version("concept")
         picture_known = picture_known_of(cv.params if cv is not None else None)
@@ -3651,7 +3676,9 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
         r = await heavywork.to_thread(apply_files, glb, base, picture, turn, work / "base_color.png", mode=mode, source=source,
                                     front_view=front_view, pic_n=PIC_N_BIG if big else None, keep=keep, head_yaw=head_yaw,
                                     built_from=built_from, front_known=front_known, picture_known=picture_known,
-                                    category=getattr(getattr(sc, "asset", None), "category", None), colours=colours)
+                                    category=getattr(getattr(sc, "asset", None), "category", None), colours=colours,
+                                    camera_fov_deg=camera_fov_deg,
+                                    front_face_priority=params.get("front_face_priority") is True)
     except Exception as e:  # noqa: BLE001  (the pass never fails a run: the colour stays as it was)
         sc.set_metrics(srcproject_applied=False, srcproject_reason=f"failed: {str(e)[:200]}")
         return current

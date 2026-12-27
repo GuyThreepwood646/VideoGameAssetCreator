@@ -234,7 +234,7 @@ function JumpBackIn({ projects }: { projects: Project[] }) {
         {latest.map((a) => {
           const concept = selectedVersion(a, 'concept')
           const thumb = libraryUrl(concept?.files.cutout ?? concept?.files.image)
-          const steps = stepsFor(a.category, a.make_it_move !== false)
+          const steps = stepsFor(a.category, a.make_it_move !== false, a.build_views)
           const states = steps.map((s) => stageState(a, s))
           const working = states.indexOf('running')
           const failed = states.indexOf('error')

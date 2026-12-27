@@ -14,6 +14,10 @@ turned, scaled and moved like the target) onto the final mesh with Cycles "selec
 - normal as a tangent-space normal bake of the source's shading normal, which includes the source's normal map, so
   the fine detail baked from the dense mesh carries over and the result matches the final triangles and tangents.
 
+With `normal_source` (a dense sculpt of the same model, prep.py --detail-source), the normal map is baked from that
+object's surface instead of the source's shading normal: the high-to-low bake that carries the sculpt's detail onto the
+game mesh. It is baked even when the mesh stage gave no normal map. The other maps still come from the source.
+
 When the target was symmetrized, its texture layout is first re-packed with the stacked mirrored halves kept together,
 so the space the removed half used is reclaimed and the whole atlas is used (repack_mirrored).
 """
@@ -250,10 +254,11 @@ def _final_material(images):
     return mat
 
 
-def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=False, samples=None, category=None):
+def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=False, samples=None, category=None,
+           normal_source=None):
     """Bake every map in `maps` ({key: png path}) from `source` onto `target`, write <out_dir>/<key>.png, and give the
     target a material using the new images. `category` (the asset's category id) sets the cage distance (rebake_cage).
-    Returns a report dict."""
+    `normal_source`: another object the normal map is baked from (see the module notes). Returns a report dict."""
     t0 = time.time()
     opts = options()
     if samples is not None:
@@ -303,11 +308,11 @@ def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=Fal
 
     written, new_images, timings = {}, {}, {}
     for key in ("base_color", "metallic", "roughness", "ao", "normal"):
-        if key not in src_images:
+        from_detail = key == "normal" and normal_source is not None
+        if key not in src_images and not from_detail:
             continue
         colorspace, kind = MAPS[key]
-        w, h = src_images[key].size[:]
-        size = int(tex) * over if key != "ao" else int(max(w, h))
+        size = int(tex) * over if key != "ao" else int(max(src_images[key].size[:]))
         img = bpy.data.images.new(f"baked_{key}", size, size, alpha=False, float_buffer=False)
         img.colorspace_settings.name = colorspace
         if key == "normal":
@@ -320,7 +325,7 @@ def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=Fal
         tnt.nodes.active = node
         _wire(mat, out, emit, bsdf, tex_nodes, key)
         bpy.ops.object.select_all(action="DESELECT")
-        source.select_set(True)
+        (normal_source if from_detail else source).select_set(True)
         target.select_set(True)
         bpy.context.view_layer.objects.active = target
         t = time.time()
@@ -341,6 +346,13 @@ def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=Fal
         unreached = measure_unreached(source, target, int(tex))
     except Exception as e:  # a metric, never a reason to fail the bake
         print("REBAKE unreached count failed:", e)
+    unreached_detail = None
+    if normal_source is not None:
+        # The same count against the sculpt: high when the sculpt does not lie on the model, so its normal map is mostly flat.
+        try:
+            unreached_detail = measure_unreached(normal_source, target, int(tex))
+        except Exception as e:  # a metric, never a reason to fail the bake
+            print("REBAKE detail unreached count failed:", e)
     target.data.materials.clear()
     target.data.materials.append(_final_material(new_images))
     bpy.data.objects.remove(source, do_unlink=True)
@@ -348,4 +360,5 @@ def rebake(source, target, maps, out_dir, tex, padding_px, margin_px, repack=Fal
             "rebake_unreached_by_map": ({k: unreached["share"] for k in written} if unreached else None), "rebake_seconds": round(time.time() - t0, 2), "rebake_map_seconds": timings,
             "rebake_maps": written, "repacked": bool(repacked),
             "rebake_margin_px": int(margin_px), "rebake_options": opts, "rebake_padding_px": int(padding_px),
-            "cage_extrusion_m": round(cage, 5), "max_ray_distance_m": round(0.02 * diag, 5)}
+            "cage_extrusion_m": round(cage, 5), "max_ray_distance_m": round(0.02 * diag, 5),
+            "normal_from_detail": normal_source is not None, "rebake_unreached_detail": unreached_detail}

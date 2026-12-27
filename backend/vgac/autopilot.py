@@ -471,7 +471,7 @@ def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
     """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
     a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
     over from the description. frontend/src/pipeline/startOver.ts redoStart says the same on the page."""
-    order = [s for s in STAGE_ORDER if s not in pipeline.skipped_stages(a.category)]
+    order = [s for s in STAGE_ORDER if s not in pipeline.skipped_stages(a.category, a.make_it_move, a.build_views)]
     model = _current(a, "mesh")
     if model is not None and (model.params or {}).get("source") == "upload" and STAGE_ORDER.index(stage) <= STAGE_ORDER.index("mesh"):
         return order[order.index("mesh") + 1], model
@@ -561,7 +561,7 @@ async def _run(aid: str) -> None:
                 target: str | None = None
                 # Steps the asset skips (material skips turnaround; a solid object or building skips Make it move unless
                 # the person turned it on) are never run, kept or asked about.
-                skips = pipeline.skipped_stages(a.category, a.make_it_move)
+                skips = pipeline.skipped_stages(a.category, a.make_it_move, a.build_views)
                 for s in STAGE_ORDER:
                     if s in skips:
                         if s == until:

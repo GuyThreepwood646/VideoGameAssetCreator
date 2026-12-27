@@ -395,7 +395,7 @@ async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, 
         entry = await sc.comfy(graph, message=f"view {name}", base=base, span=span, **on)
         raw = await sc.download_image(entry, "save", sc.dir / f"{name}_raw.png", **on)
         await sc.download_image(entry, CUT_NODE, sc.dir / f"{name}.png", **on)
-        res = await sc.finish_cutout(sc.dir / f"{name}.png")
+        res = await sc.finish_cutout(sc.dir / f"{name}.png", source=raw)
         return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats")}
     graph = angle_graph(src_name, view_prompt(view, extra, _category(sc)), seed, sc.prefix(f"{name}_{seed}"), lora_strength=lora_strength,
                         zero_negative=zero_negative_on(sc), references=references, loras=loras)
@@ -1378,7 +1378,12 @@ def _drawing_card(sc: StageContext) -> str | None:
     return cards[0] if cards else None
 
 async def run(sc: StageContext, params: dict[str, Any]) -> None:
-    views = with_second_quarter(list(params.get("views") or sc.category.get("views") or DEFAULT_VIEWS), _category(sc), params)
+    if params.get("views"):
+        views = with_second_quarter(list(params["views"]), _category(sc), params)
+    elif getattr(sc.asset, "build_views", None) == "front_back":
+        views = ["front", "back"]
+    else:
+        views = with_second_quarter(list(sc.category.get("views") or DEFAULT_VIEWS), _category(sc), params)
     supplied = supplied_files(sc)
     views += [v for v in supplied if v not in views]
     if params.get(handwork.VIEWS_LEFT_OUT):

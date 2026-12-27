@@ -26,6 +26,7 @@ unity-sandbox/Assets/VGAC.meta
 
 # Local tool settings (AI assistant and editor configuration)
 /.claude/
+/.gemini/
 
 # Local experiments and scratch: test results, renders, models, scratch libraries and throwaway scripts.
 /bakeoff/
@@ -51,6 +52,7 @@ docs/*
 !docs/USING-YOUR-ASSETS.md
 !docs/PHOTOS-OF-PEOPLE.md
 !docs/KNOWN-ISSUES.md
+!docs/PHONE.md
 !docs/images/
 
 # Working logs and reviews stay local

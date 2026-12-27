@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, texcolour, tint, trifloor
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -411,6 +411,28 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     repaired = await repair_normal(sc, mesh_v, src, mesh_maps, keep_normal)
     if repaired:
         src, mesh_maps["normal"] = repaired["glb"], repaired["normal"]
+        args[0] = src
+    if params.get("winding_fix") is True:  # trial, off by default (reference "winding_fix"); never fails the clean-up
+        try:
+            with steptime.part(sc, "winding_fix"):
+                wf = await asyncio.to_thread(winding.fix_glb, src, sc.dir / "winding_fixed.glb")
+        except Exception as e:  # noqa: BLE001
+            wf = {"written": False, "error": str(e)[:200]}
+        if wf.get("written"):
+            src = sc.dir / "winding_fixed.glb"
+            args[0] = src
+        if wf.get("triangles") or wf.get("error"):
+            sc.set_metrics(winding_fix=wf)
+    # Ultra Detail (vgac/ultra_detail.py, trial, off by default): a dense sculpt of this mesh, made on a held 3D card. It
+    # has no texture layout, so it is never the game mesh: it is only the source the normal map is baked from below
+    # (blender/prep.py --detail-source), while the other maps still come from the mesh step's own.
+    detail_src = None
+    if params.get("ultra_detail"):
+        from .. import ultra_detail
+
+        with steptime.part(sc, "ultra_detail"):
+            detail_src = await ultra_detail.refine_for_prep(sc, src, ships_normal=keep_normal,
+                                                            has_maps=bool(mesh_maps) or paints_full_first(mesh_v, mesh_maps))
     paint_first = paints_full_first(mesh_v, mesh_maps)
     if paint_first:
         # the paint goes on at the mesh's UV size, at full detail; the budget is applied after the paint (below)
@@ -421,11 +443,23 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         maps_json.write_text(json.dumps({k: str(p) for k, p in mesh_maps.items()}), encoding="utf-8")
         args += ["--maps", maps_json, "--tex", tex, "--padding", imaging.unwrap_padding(tex), "--margin", imaging.dilation_px(tex),
                  "--rebake", "always" if params.get("rebake") else "auto", "--category", sc.asset.category]
+        if detail_src is not None:
+            args += ["--detail-source", detail_src]
     sc.progress(0.1, "Blender prep")
     with steptime.part(sc, "blender_prep"):   # waits for the host's Blender; the re-bake below is inside it
         await sc.blender("prep.py", args, log_name="prep.log")
     report = json.loads((sc.dir / "prep_report.json").read_text())
     steptime.add(sc, "rebake", report.get("rebake_seconds") or None)
+    if detail_src is not None:
+        # Whether the sculpt's detail reached the normal map (a sculpt off the model leaves most texels flat).
+        ud_m = {**((sc.version.metrics or {}).get("ultra_detail") or {}), "normal_baked": bool(report.get("normal_from_detail")),
+                "unreached": (report.get("rebake_unreached_detail") or {}).get("share")}
+        sc.set_metrics(ultra_detail=ud_m)
+    if params.get("surface_calm") and sc.asset.category == "humanoid":
+        with steptime.part(sc, "surface_calm"):
+            calm_rep = await asyncio.to_thread(surface_calm.calm_glb, out, out,
+                                               head_yaw_deg=face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg")))
+        sc.set_metrics(surface_calm=calm_rep)
     sc.register("glb", out)
     sc.register("report", sc.dir / "prep_report.json")
     rebaked = bool(report.get("rebaked"))
@@ -1882,6 +1916,7 @@ async def judge(sc: StageContext) -> None:
     checks += eyehair.check(m.get("eye_hair"))
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
+    checks += ultra_detail.checks(m)
     checks += facedrift.check(m.get("face_after_light"))
     from .mesh import fidelity_checks
 

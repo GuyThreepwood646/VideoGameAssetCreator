@@ -83,7 +83,7 @@ class RecordingSC:
         im.save(dest)
         return Path(dest)
 
-    async def finish_cutout(self, dest):
+    async def finish_cutout(self, dest, source=None):
         return {"cutout": dest, "white": imaging.white_composite(dest), "stats": None}
 
     async def cutout(self, raw, name, instance=None, base=0.0, span=0.1):

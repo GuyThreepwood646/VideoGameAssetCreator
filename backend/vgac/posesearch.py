@@ -15,6 +15,7 @@ The term weights (W_EDGE, W_COLOUR) were chosen on the WP-61 Part A synthetic se
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import numpy as np
 
@@ -24,6 +25,30 @@ from vgac import srcproject as sp
 TURNS = list(range(0, 360, 10))
 TILTS = list(range(-20, 61, 10))  # pictures taken from slightly below are real (WP-61 part C)
 LENSES: list[float | None] = [None, 85.0, 50.0, 35.0]
+
+
+def lens_from_fov(fov_deg: float | None) -> float | None:
+    """Convert a horizontal field of view in degrees (e.g. Pixal3D's metrics.camera_fov_deg) to the equivalent 35 mm
+    full-frame focal length in mm (36 mm sensor width), matching face.Camera.distance (`half_fov = atan(18 / lens_mm)`).
+    Returns None when fov_deg is missing or out of range (1..170 deg)."""
+    if fov_deg is None:
+        return None
+    try:
+        fov = float(fov_deg)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fov) or fov <= 1.0 or fov >= 170.0:
+        return None
+    return round(18.0 / math.tan(math.radians(fov / 2.0)), 2)
+
+
+def seeded_lenses(fov_deg: float | None) -> list[float | None] | None:
+    """The lens search list with the recorded 3D build camera's focal length tried first, ahead of the usual LENSES
+    (which stay, so a picture drawn at another lens still fits). None when no valid build FOV was recorded."""
+    lens = lens_from_fov(fov_deg)
+    if lens is None:
+        return None
+    return [lens] + [x for x in LENSES if x is None or abs(x - lens) > 0.5]
 COARSE_N = 128
 REFINE_N = 192       # WP-61: 192 against 256 keeps the synthetic gate and cuts the refine time
 KEEP_FULL = 24        # coarse poses (best outline first) that get the edge and colour terms

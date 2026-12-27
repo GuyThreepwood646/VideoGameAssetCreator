@@ -19,6 +19,9 @@ VGACTrellisShapeDecode, VGACTrellisTextureDecode: the TRELLIS.2 shape and textur
 on (trellis_decode.py).
 
 VGACThinMesh: a vertex-clustered copy of a mesh, the texture bake's reference (mesh_thin.py).
+
+VGACUltraDetailRefine: the clean-up's optional Ultra Detail pass, a dense sculpt of the starter mesh from Direct3D-V3 1.1
+(ultra_detail_node.py; ported from AssetFurnace, Apache-2.0). Its torch code loads only when the node runs.
 """
 import os
 
@@ -86,13 +89,16 @@ class VGACSaveTrimesh:
 NODE_CLASS_MAPPINGS = {"VGACLoadTrimesh": VGACLoadTrimesh, "VGACSaveTrimesh": VGACSaveTrimesh}
 NODE_DISPLAY_NAME_MAPPINGS = {"VGACLoadTrimesh": "VGAC Load Trimesh", "VGACSaveTrimesh": "VGAC Save Trimesh"}
 
-from . import mesh_thin, trellis_decode  # noqa: E402
+from . import mesh_thin, trellis_decode, ultra_detail_node  # noqa: E402
 
 NODE_CLASS_MAPPINGS.update(trellis_decode.NODE_CLASS_MAPPINGS)
 NODE_DISPLAY_NAME_MAPPINGS.update(trellis_decode.NODE_DISPLAY_NAME_MAPPINGS)
 
 NODE_CLASS_MAPPINGS.update(mesh_thin.NODE_CLASS_MAPPINGS)
 NODE_DISPLAY_NAME_MAPPINGS.update(mesh_thin.NODE_DISPLAY_NAME_MAPPINGS)
+
+NODE_CLASS_MAPPINGS.update(ultra_detail_node.NODE_CLASS_MAPPINGS)
+NODE_DISPLAY_NAME_MAPPINGS.update(ultra_detail_node.NODE_DISPLAY_NAME_MAPPINGS)
 
 # Refuse foreign Host names (host_guard.py). Node packs load after the server is made and before it starts, so the
 # app's middleware list can still be extended here.

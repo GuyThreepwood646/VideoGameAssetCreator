@@ -74,6 +74,9 @@ NOTES: dict[str, tuple[str, str]] = {
     # step 3 (3D model)
     "silhouette_iou": ("by_hand", "Building the model again repeats this. Try another 3D builder under Fine tune in the Build the 3D model step, "
                                   "or go back to the first step and redraw the character in a simpler pose."),
+    # step 4 note: Ultra Detail was asked for and did not run (vgac/ultra_detail.py)
+    "ultra_detail": ("by_hand", "Ultra Detail needs a graphics card with 12 GB or more and its model files (System, extra downloads). "
+                                "Check those and clean the model up again, or turn Ultra Detail off: the normal map then comes from the 3D model."),
     "wheels_left": ("by_hand", "Look at the model. If it has wheels, draw step 1 again, or change the picture there in words, then build the "
                                "3D model again. If it has none, leave it: round lamps and engines can be counted too."),
     "texture_sharp": ("by_hand", "Build the 3D model again with a larger texture size under Fine tune in the 3D model step, "

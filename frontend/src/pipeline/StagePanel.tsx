@@ -113,7 +113,7 @@ export function StagePanel({ asset, stage, jobs, suggestion, baseName, autopilot
     () => versions.find((v) => v.id === activeId) ?? (followLatest ? versions[versions.length - 1] : undefined) ?? selected ?? versions[versions.length - 1],
     [versions, activeId, selected, followLatest],
   )
-  const prev = previousStage(stage, asset.category, asset.make_it_move !== false)
+  const prev = previousStage(stage, asset.category, asset.make_it_move !== false, asset.build_views)
   const prevSelected = prev ? selectedVersion(asset, prev) : undefined
   // The earlier version this step's shown version was really built from (its parent), not the one kept now (F23).
   const builtVersion = selected ?? active
