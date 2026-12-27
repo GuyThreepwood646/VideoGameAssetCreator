@@ -218,8 +218,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Adds the lens the 3D model was built with to the lenses the picture paint tries"),
         _param("surface_calm", "boolean", False, categories=["humanoid"], label="Calm front surface ridges (high detail)",
                description="Front-weighted Taubin smoothing before painting; applies only at 40,000+ triangles so low-poly details stay sharp"),
+        # Ultra Detail (vgac/ultra_detail.py): hidden by _schema until its weights are installed.
         _param("ultra_detail", "boolean", False, categories=["humanoid", "prop_rigid", "quadruped"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",
-               description="Refines starter geometry with Direct3D-V3 1.1 before baking; experimental high-detail pass"),
+               description="Makes a dense sculpt of the model and bakes its fine detail into the normal map; the shape and colours stay as built. Trial, slow (several minutes on a graphics card)"),
         _param("hero_face_esrgan", "boolean", False, categories=["humanoid"], label="Hero Face: upscale the painted head (no redraw)",
                description="Enlarges the painted head up to 4 times with VGAC's upscale model instead of redrawing a close-up, so the face cannot drift"),
         _param("face_sides", "boolean", True, categories=["humanoid"], label="Paint the cheeks from the side views (optional)",
@@ -568,6 +569,11 @@ def _schema(stage: str) -> list[dict[str, Any]]:
                                           and (b != "pixal3d_native" or pixal3d_native.available())],
                      # What each category builds with when none is chosen (the category's builder_default); the knob shows it.
                      "by_category": {cid: {"default": c.get("builder_default") or entry["default"]} for cid, c in _data()["categories"].items()}}
+        if stage == "prep" and entry["name"] == "ultra_detail":
+            from . import ultra_detail
+
+            if not ultra_detail.available():
+                continue  # the Ultra Detail weights are an extra download: the switch shows only once they are in place
         if stage == "prep" and entry["name"] == "size_m":
             entry = {**entry, "by_category": {cid: size_spec(cid) for cid in entry.get("categories") or []}}
         out.append(entry)

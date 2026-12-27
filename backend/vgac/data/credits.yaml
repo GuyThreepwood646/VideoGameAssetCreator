@@ -62,6 +62,8 @@ models:
   ual2: {skip: true}
   mesh2motion: {skip: true}
   hair_library: {skip: true}
+  ultra_detail_d3d: {author: "Direct3D-V3 authors (wushuang98 on Hugging Face); MLX-layout weights by dgrauet", link: "https://huggingface.co/wushuang98/Direct3D-V3-1.1", does: "Optional clean-up pass: makes a dense sculpt of the 3D model whose fine detail is baked into the normal map.", note: "Offered only when its files are installed. Refine stage only. Runs in the app's own ComfyUI node, ported from AssetFurnace (Apache-2.0). It reads pictures through Meta's DINOv3 encoder, under Meta's own DINOv3 licence.", confirmed: records}
+  ultra_detail_dino: {author: "Meta (DINOv3)", link: "https://huggingface.co/facebook/dinov3-vith16plus-pretrain-lvd1689m", does: "Reads the front picture for the optional Ultra Detail sculpt pass.", note: "DINOv3 License (Meta), gated on Hugging Face: each person accepts it there before getting the files.", confirmed: records}
   trellis2_dino: {author: "Meta (DINOv3)", link: "https://github.com/facebookresearch/dinov3", does: "Reads the picture for the TRELLIS.2 3D builder.", note: "DINOv3 License (Meta). The Comfy-Org copy says MIT for its own files; Meta's terms still apply. Read 2026-11-24.", confirmed: records}
   pixal3d_dino: {author: "Meta (DINOv3); NAF weights from Tencent ARC", link: "https://github.com/TencentARC/Pixal3D", does: "Reads the four pictures for the Pixal3D 3D builder.", note: "DINOv3 License (Meta); NAF code Apache-2.0.", confirmed: records}
   gemma3_12b: {author: "Google", link: "https://huggingface.co/Comfy-Org/ltx-2", does: "Optional: lets the app judge its own pictures.", note: "Gemma Terms of Use. You accept them yourself; the app never accepts for you.", confirmed: records}
@@ -102,6 +104,7 @@ tools:
 # notices must travel with the app if it is passed on.
 libraries:
   - {name: MediaPipe (Python package), does: "Reads the eyes and mouth on a face picture, on the computer's processor, for placing the face on the 3D head.", author: "Google", licence: "Apache-2.0", link: "https://github.com/google-ai-edge/mediapipe", confirmed: lookup}
+  - {name: "scikit-image (marching cubes case table)", does: "The lookup table the Ultra Detail pass uses to turn its sculpt into triangles, copied into the node pack.", author: "the scikit-image team", licence: "BSD-3-Clause", link: "https://github.com/scikit-image/scikit-image", confirmed: records}
   - {name: FastAPI, does: "The web server framework behind the app's backend.", author: "Sebastian Ramirez", licence: MIT, link: "https://fastapi.tiangolo.com", confirmed: records}
   - {name: Uvicorn, does: "Runs the backend and serves it to the browser.", author: "Encode", licence: BSD-3-Clause, link: "https://www.uvicorn.org", confirmed: records}
   - {name: SQLAlchemy, does: "Keeps your projects, assets and versions in the local database.", author: "Mike Bayer and contributors", licence: MIT, link: "https://www.sqlalchemy.org", confirmed: records}

@@ -8,6 +8,9 @@
                        and its GGUF weights, into local/pixal3d-native (setup/pixal3d-native-lock.json)
     item_finder        the item finder: its Python packages (setup/finder-lock.json) and model files (finder_setup.py)
     creature_clips     the animal clips (`creature_clip_packs`), by direct link
+    ultra_detail       the clean-up's Ultra Detail sculpt pass (vgac/ultra_detail.py): the Direct3D-V3 1.1 refine weights
+                       by direct link into local/models/ultra-detail; its DINOv3 encoder is gated on Hugging Face, so the
+                       person accepts Meta's licence there and places those files themselves
 
 Routes:
 
@@ -36,7 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, pixal3d_native, safepath
+from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, pixal3d_native, safepath, ultra_detail
 from .config import get_settings
 from .downloader import DownloadError, Spec
 
@@ -135,6 +138,48 @@ def clips_row() -> dict[str, Any]:
                 f"{pack.get('licence', '')}, by {pack.get('author', '')}", str(pack.get("page", "")),
                 sum(s.size for s in (missing or specs)), bool(specs) and not missing, "extra-creature_clips",
                 blocked="" if specs else "The download list has no animal clips.")
+
+
+# --- the Ultra Detail sculpt pass -----------------------------------------------------------------------------------
+
+ULTRA_DETAIL_LICENCE = ("MIT (Direct3D-V3 1.1, refine stage only). The image encoder is under Meta's DINOv3 License, "
+                        "gated on Hugging Face.")
+ULTRA_DETAIL_DINO_SENTENCE = (
+    "Its picture encoder (DINOv3 ViT-H/16+) comes under Meta's DINOv3 License and is gated: sign in on Hugging Face, accept "
+    f"the licence at {ultra_detail.DINO_PAGE}, download LICENSE.md, config.json, preprocessor_config.json and "
+    "model.safetensors from there, and put them in {folder}. The app then finds them by itself.")
+
+
+def ultra_detail_specs() -> list[Spec]:
+    """The refine weights of the mode the clean-up uses, each with its pinned size and SHA-256."""
+    root = ultra_detail.weights_dir()
+    out = []
+    for rel, (size, sha, need) in ultra_detail.D3D_FILES.items():
+        if need != ultra_detail.MODE:
+            continue
+        out.append(Spec(id=f"ultra_detail:{rel}", name=f"Ultra Detail {rel}", urls=[ultra_detail.d3d_url(rel)],
+                        dest=safepath.inside(root, rel), size=size, sha256=sha, page=ultra_detail.D3D_PAGE,
+                        licence=ultra_detail.D3D_LICENCE, kind="project_file"))
+    return out
+
+
+def ultra_detail_row() -> dict[str, Any]:
+    specs = ultra_detail_specs()
+    missing = [s for s in specs if s.id.partition(":")[2] in ultra_detail.missing_d3d()]
+    dino = ultra_detail.dino_variant()
+    installed = not missing and dino is not None
+    folder = ultra_detail.weights_dir() / ultra_detail.DINO_DIR
+    dino_sentence = ULTRA_DETAIL_DINO_SENTENCE.format(folder=folder)
+    # What the button fetches; with only the encoder left, the size of the files the person gets by hand
+    size = sum(s.size for s in missing) if missing else (ultra_detail.DINO_VARIANTS["official"]["model.safetensors"][0] if dino is None else 0)
+    what = ("Installed: the clean-up can bake a dense sculpt's fine detail into the normal map (the Ultra Detail switch)."
+            if installed else
+            "Not installed. An optional clean-up pass: a dense sculpt of the model (Direct3D-V3 1.1) whose fine detail is "
+            "baked into the normal map. The shape and colours stay as built.")
+    blocked = dino_sentence if (not missing and dino is None) else ""
+    note = dino_sentence if (missing and dino is None) else ""
+    return _row("ultra_detail", "Add Ultra Detail (sculpt detail in the normal map)", what, ULTRA_DETAIL_LICENCE,
+                ultra_detail.D3D_PAGE, size, installed, "extra-ultra_detail", blocked=blocked, note=note)
 
 
 # --- the animation packs ---------------------------------------------------------------------------------------------
@@ -567,7 +612,8 @@ def post_start_native(body: dict[str, Any] | None = Body(None)) -> dict[str, Any
 
 def rows() -> list[dict[str, Any]]:
     out = []
-    makers = [pixal3d_row, native_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row, clips_row]
+    makers = [pixal3d_row, native_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row,
+              clips_row, ultra_detail_row]
     for make in makers:
         try:
             out.append(make())
@@ -590,6 +636,8 @@ def post_start(item_id: str) -> dict[str, Any]:
             start_finder()
         elif item_id == "creature_clips":
             downloader.start_job("extra-creature_clips", clip_specs())
+        elif item_id == "ultra_detail":
+            downloader.start_job("extra-ultra_detail", ultra_detail_specs())
         else:
             raise HTTPException(404, "There is no such download.")
     except DownloadError as e:

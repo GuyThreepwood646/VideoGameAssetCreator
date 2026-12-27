@@ -84,6 +84,8 @@ GRAPH_USES: dict[str, dict[str, tuple[str, bool, str]]] = {
     "trellis": {"convert_graph": ("mesh", True, "building and baking the 3D model (TRELLIS.2)")},
     "hy3d": {"hy3d_graph": ("mesh", False, "the Hunyuan3D model builder")},
     "pixal3d": {"pixal3d_graph": ("mesh", False, "the Pixal3D four-view model builder")},
+    # Ultra Detail (vgac/ultra_detail.py): the clean-up's optional sculpt pass, run on a 3D card; the node is vgac-nodes' own.
+    "ultra_detail": {"ultra_detail_graph": ("mesh", False, "the Ultra Detail sculpt pass of the clean-up")},
     "skintoken": {"rig_graph": ("rig", True, "rigging (SkinToken)")},
     "judge": {"judge_graph": ("judge", False, "the picture review")},
     # Evening out the light (vgac/evenlight.py, vgac/evenfinish.py): a card call of the clean-up too, but Setup asks the
