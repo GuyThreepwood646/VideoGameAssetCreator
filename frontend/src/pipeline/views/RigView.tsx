@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, libraryUrl, type ItemSuggestionState, type SuggestionAnswer, type Version, settingsOf } from '../../api'
+import { api, libraryUrl, type ItemSuggestionState, type SoftSpot, type SuggestionAnswer, type Version, settingsOf } from '../../api'
 import { Info } from '../../components/Info'
 import { Disclosure } from '../../components/ui'
 import { CellSheet } from '../../components/CellSheet'
@@ -170,20 +170,30 @@ export function RigView({ version, category }: { version: Version; category?: st
   const { setPoint, addStiffPoint, pending } = dp
   const [viewerModel, setViewerModel] = useState<ViewerModel | null>(null)
   const [markName, setMarkName] = useState<string | null>(null)
+  const [softSpots, setSoftSpots] = useState<SoftSpot[]>([])
+  const [placingSoft, setPlacingSoft] = useState(false)
+  const [showSoftOverlay, setShowSoftOverlay] = useState(true)
   // A stiff or moving part takes one point per click and stays in placing mode; a sway part takes its one point and leaves it.
   const markKind = dp.parts?.find((p) => p.name === markName)?.kind ?? null
   const markTool = useMemo(
     () =>
-      markName && viewerModel
+      placingSoft && viewerModel
         ? pointTool((p) => {
-            if (markKind && isMultiPoint(markKind)) addStiffPoint(markName, p)
-            else {
-              setPoint(markName, p)
-              setMarkName(null)
-            }
+            setSoftSpots((prev) => [
+              ...prev,
+              { name: `spot ${prev.length + 1}`, kind: 'flesh', at: [Number(p[0].toFixed(4)), Number(p[1].toFixed(4)), Number(p[2].toFixed(4))], size: 0.12, softness: 0.6 },
+            ])
           })
-        : null,
-    [markName, markKind, viewerModel, setPoint, addStiffPoint],
+        : markName && viewerModel
+          ? pointTool((p) => {
+              if (markKind && isMultiPoint(markKind)) addStiffPoint(markName, p)
+              else {
+                setPoint(markName, p)
+                setMarkName(null)
+              }
+            })
+          : null,
+    [placingSoft, markName, markKind, viewerModel, setPoint, addStiffPoint],
   )
   // The stiff regions (WP-69) grown from every stiff point, saved or still pending, drawn over the model before keeping.
   const pointsOf = useCallback(
@@ -202,7 +212,11 @@ export function RigView({ version, category }: { version: Version; category?: st
     [dp.parts, pending],
   )
   const cutRows = useMemo(() => cutRowsOf(version), [version])
-  const regionHighlight = useMemo(() => highlightOf(viewerModel, stiffPoints, movingGroups, cutRows), [viewerModel, stiffPoints, movingGroups, cutRows])
+  const regionHighlight = useMemo(() => {
+    const base = highlightOf(viewerModel, stiffPoints, movingGroups, cutRows)
+    if (!showSoftOverlay || !softSpots.length) return base
+    return [...base, ...softSpotHighlightOf(viewerModel, softSpots)]
+  }, [viewerModel, stiffPoints, movingGroups, cutRows, showSoftOverlay, softSpots])
   const clipInfo = useMemo(() => (Array.isArray(clipData?.clips) ? clipData.clips.filter((c) => c && typeof c.name === 'string') : null), [clipData])
 
   return (
@@ -263,7 +277,7 @@ export function RigView({ version, category }: { version: Version; category?: st
           )}
         </div>
       )}
-      {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} tool={markTool} onToolExit={() => setMarkName(null)} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
+      {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} tool={markTool} onToolExit={() => { setMarkName(null); setPlacingSoft(false) }} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
       <SuggestionBlock suggestion={sugg?.state ?? null} running={isRunning(sugg)} done={version.status === 'done'} busy={dp.busy} canAsk={canAsk(sugg)} askText={askLabel(sugg)} onAsk={askSuggestion} onKeep={keepSuggestion} onDismiss={dismissSuggestion} />
       <DeclaredPointsPanel dp={dp} done={version.status === 'done'} markName={markName} onMark={setMarkName} />
       <MovesPanel version={version} previewClips={clipInfo ? clipInfo.map((c) => c.name) : null} onPlay={(name) => setClipReq((r) => ({ name, n: (r?.n ?? 0) + 1 }))} playOff={markTool && viewerModel?.meshes.some((m) => (m as THREE.SkinnedMesh).isSkinnedMesh) ? PLACING_STILL : undefined} />
@@ -293,7 +307,20 @@ export function RigView({ version, category }: { version: Version; category?: st
               </ul>
             </Disclosure>
           )}
-          {hasSkeleton && glb && <SoftSpotsPanel version={version} />}
+          {hasSkeleton && glb && (
+            <SoftSpotsPanel
+              version={version}
+              spots={softSpots}
+              onSpotsChange={setSoftSpots}
+              placing={placingSoft}
+              onTogglePlacing={() => {
+                setMarkName(null)
+                setPlacingSoft((p) => !p)
+              }}
+              showOverlay={showSoftOverlay}
+              onToggleOverlay={() => setShowSoftOverlay((s) => !s)}
+            />
+          )}
         </div>
       </div>
       {animStrip && (
@@ -351,4 +378,49 @@ function highlightOf(model: ViewerModel | null, stiffPoints: number[][], groups:
   }
   const stiff = stiffPoints.filter((p) => p.length === 3).map((p) => [p[0], p[1], p[2]] as Vec3)
   return growHighlight(parts, stiff, groups, cut)
+}
+
+// Live spherical vertex-influence preview for soft-tissue spots on the 3D viewer.
+function softSpotHighlightOf(model: ViewerModel | null, spots: SoftSpot[]): RegionHighlight[] {
+  if (!model || !spots.length) return []
+  let yMin = Infinity
+  let yMax = -Infinity
+  for (const m of model.meshes) {
+    const pos = m.geometry?.getAttribute('position') as THREE.BufferAttribute | undefined
+    if (!pos) continue
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i)
+      if (y < yMin) yMin = y
+      if (y > yMax) yMax = y
+    }
+  }
+  const height = Number.isFinite(yMin) && yMax > yMin ? yMax - yMin : 1.8
+  const out: RegionHighlight[] = []
+  for (const m of model.meshes) {
+    const pos = m.geometry?.getAttribute('position') as THREE.BufferAttribute | undefined
+    if (!pos || pos.count === 0) continue
+    const idx = m.geometry.index
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3)
+    const picked: number[] = []
+    for (let t = 0; t < triCount; t++) {
+      const a = idx ? idx.getX(t * 3) : t * 3
+      const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1
+      const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2
+      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3
+      const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3
+      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3
+      for (const s of spots) {
+        const r = Math.max(0.02, s.size * height)
+        const dx = cx - s.at[0]
+        const dy = cy - s.at[1]
+        const dz = cz - s.at[2]
+        if (dx * dx + dy * dy + dz * dz <= r * r) {
+          picked.push(a, b, c)
+          break
+        }
+      }
+    }
+    if (picked.length) out.push({ mesh: m, triangles: new Uint32Array(picked) })
+  }
+  return out
 }

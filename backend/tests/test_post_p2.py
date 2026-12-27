@@ -298,3 +298,66 @@ def test_new_api_routes_registered():
         "/api/provenance/check",
     }
     assert expected <= paths
+
+
+# ---------------------------------------------------------------- P1.4 strands & outline gauges
+
+def test_gauges_strands_and_outline(tmp_path: Path):
+    from vgac import gauges
+
+    # RGBA front cutout with a tall upright silhouette and skin-coloured head region
+    img = np.zeros((256, 256, 4), dtype=np.uint8)
+    img[20:236, 96:160, :3] = [100, 120, 180]  # body
+    img[20:66, 108:148, :3] = [215, 170, 145]  # skin-coloured face in top fifth
+    img[20:236, 96:160, 3] = 255
+    cutout = tmp_path / "front.png"
+    Image.fromarray(img, "RGBA").save(cutout)
+
+    # Matching upright box (fits cleanly inside silhouette)
+    box = trimesh.creation.box(extents=(0.4, 1.8, 0.3))
+    box.apply_translation([0.0, 0.9, 0.0])
+    clean_glb = tmp_path / "clean.glb"
+    box.export(str(clean_glb))
+
+    out_clean = gauges.measure_outline(clean_glb, cutout, view="front")
+    assert out_clean["clean"] is True
+    assert out_clean["parts"] == []
+
+    # Add a protruding spike well past the right silhouette
+    spike = trimesh.creation.box(extents=(0.6, 0.1, 0.1))
+    spike.apply_translation([0.65, 0.9, 0.0])
+    protruding_glb = tmp_path / "protruding.glb"
+    trimesh.util.concatenate([box, spike]).export(str(protruding_glb))
+
+    out_bad = gauges.measure_outline(protruding_glb, cutout, view="front")
+    assert out_bad["clean"] is False
+    assert len(out_bad["parts"]) >= 1
+    assert out_bad["parts"][0]["side"] == "right"
+
+    # Strand check runs cleanly and finds the face box
+    st = gauges.measure_strands(clean_glb, cutout)
+    assert st["face_found"] is True
+    assert st["strand_triangles"] == 0
+
+
+# ---------------------------------------------------------------- P2.3 Hero Face graft + knob
+
+def test_hero_face_graft_with_liner_and_knob(tmp_path: Path):
+    from vgac import hero_face, reference
+
+    body = trimesh.creation.icosphere(subdivisions=2, radius=0.4)
+    body.apply_scale([0.5, 2.2, 0.5])  # tall humanoid-like bounds
+    head = trimesh.creation.icosphere(subdivisions=2, radius=0.15)
+    body_p = tmp_path / "body.glb"
+    head_p = tmp_path / "head.glb"
+    out_p = tmp_path / "grafted.glb"
+    body.export(str(body_p))
+    head.export(str(head_p))
+
+    rep = hero_face.graft_head_with_liner(body_p, head_p, out_p)
+    assert out_p.is_file()
+    assert rep["head_faces_added"] == len(head.faces)
+    assert rep["liner_vertices_shrunk"] > 0
+
+    validated = reference.validate_params("prep", {"hero_face_esrgan": True}, category="humanoid")
+    assert validated.get("hero_face_esrgan") is True

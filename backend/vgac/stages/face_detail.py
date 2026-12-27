@@ -109,6 +109,8 @@ METHOD_GUIDED = ("painted picture's colour and light with the fine detail of a c
                  "texture layout")
 METHOD_OWN = ("painted picture's colour and light with the fine detail of your own close-up of the face, lined up with the "
               "painting, fitted to the 3D face and painted on through the texture layout")
+METHOD_ESRGAN = ("painted head crop upscaled 4x with Real-ESRGAN (zero generative identity drift), fitted to the 3D face "
+                 "and painted on through the texture layout")
 
 # --- A close-up source picture when the painted face is small ---------------------------------------------------
 # The painted head in a full-body concept is small (the knight's face is about 68 of the concept's pixels across),
@@ -1851,6 +1853,17 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         if merged is not None:
             closeup.update(mine)
             picture, colour_source, method, source = merged, merged, METHOD_OWN, "closeup"
+    if params.get("hero_face_esrgan") and source == "painting":
+        from .. import hero_face
+
+        if hero_face.find_esrgan_cli() is not None:
+            sc.progress(0.77, "Upscaling painted head crop 4x with Real-ESRGAN (Hero Face)")
+            try:
+                esrgan_out = await asyncio.to_thread(hero_face.upscale_4x, crop, out_dir / "painted_head_esrgan4x.png")
+                closeup["esrgan_4x"] = True
+                picture, colour_source, method, source = esrgan_out, esrgan_out, METHOD_ESRGAN, "closeup"
+            except Exception as e:  # noqa: BLE001
+                closeup["esrgan_error"] = str(e)[:200]
     if guide is not None and source == "painting":
         sc.progress(0.77, "Drawing a close-up of the face, guided by your picture of it")
         closeup.update(guided=True, guide=guide[1])

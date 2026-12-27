@@ -12,8 +12,17 @@ function mirrorSpot(spot: SoftSpot): SoftSpot {
   return { ...spot, name, at: [Number((-x).toFixed(4)), y, z] }
 }
 
-export function SoftSpotsPanel({ version }: { version: Version }) {
-  const [spots, setSpots] = useState<SoftSpot[]>([])
+type SoftSpotsProps = {
+  version: Version
+  spots: SoftSpot[]
+  onSpotsChange: (next: SoftSpot[]) => void
+  placing: boolean
+  onTogglePlacing: () => void
+  showOverlay: boolean
+  onToggleOverlay: () => void
+}
+
+export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onTogglePlacing, showOverlay, onToggleOverlay }: SoftSpotsProps) {
   const [preset, setPreset] = useState<'off' | 'subtle' | 'bouncy'>('subtle')
   const [solverAvailable, setSolverAvailable] = useState<boolean>(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -26,14 +35,14 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
       .getSoftSpots(version.id)
       .then((res) => {
         if (!alive) return
-        setSpots(res.spots ?? [])
+        onSpotsChange(res.spots ?? [])
         setSolverAvailable(res.solver_available)
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [version.id])
+  }, [version.id, onSpotsChange])
 
   const suggest = async () => {
     setBusy('suggest')
@@ -41,9 +50,9 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
     setStatus('')
     try {
       const res = await api.suggestSoftSpots(version.id)
-      setSpots(res.spots ?? [])
+      onSpotsChange(res.spots ?? [])
       setSolverAvailable(res.solver_available)
-      setStatus(res.count > 0 ? `Suggested ${res.count} soft spot${res.count === 1 ? '' : 's'}. Review, adjust radius, or save.` : 'No likely soft spots detected automatically — you can add spots manually.')
+      setStatus(res.count > 0 ? `Suggested ${res.count} soft spot${res.count === 1 ? '' : 's'}. Review, adjust radius, or save.` : 'No likely soft spots detected automatically — click "Place on 3D model" to mark spots.')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -57,7 +66,7 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
     setStatus('')
     try {
       const res = await api.saveSoftSpots(version.id, spots)
-      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} to .soft.json sidecar.`)
+      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} to .soft.json (carried across re-rigs).`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -80,27 +89,30 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
   }
 
   const updateSpot = (idx: number, patch: Partial<SoftSpot>) => {
-    setSpots((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
+    onSpotsChange(spots.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
   }
 
   return (
     <Disclosure label={`Soft tissue spots (${spots.length})`}>
       <div className="stack-sm">
         <p className="muted small">
-          Volumetric flesh &amp; soft-part follow-through (baked morph targets). Suggest spots automatically or tune radius and softness below.
+          Volumetric flesh &amp; soft-part follow-through (baked morph targets). Click the 3D model to place spots, or auto-suggest and tune radius with live 3D highlight.
         </p>
         <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            className={placing ? 'primary small-btn' : 'small-btn'}
+            disabled={!!busy}
+            onClick={onTogglePlacing}
+          >
+            {placing ? 'Done placing (click model)' : 'Place on 3D model'}
+          </button>
           <button type="button" className="small-btn" disabled={!!busy} onClick={() => void suggest()}>
             {busy === 'suggest' ? 'Scanning...' : 'Suggest spots'}
           </button>
-          <button
-            type="button"
-            className="small-btn"
-            disabled={!!busy}
-            onClick={() => setSpots((prev) => [...prev, { name: `spot ${prev.length + 1}`, kind: 'flesh', at: [0, 1.0, 0.12], size: 0.12, softness: 0.6 }])}
-          >
-            + Add spot
-          </button>
+          <label className="small tile-toggle">
+            <input type="checkbox" checked={showOverlay} onChange={onToggleOverlay} /> Highlight on 3D model
+          </label>
           <select value={preset} onChange={(e) => setPreset(e.target.value as 'off' | 'subtle' | 'bouncy')} disabled={!!busy}>
             <option value="off">Softness: Off</option>
             <option value="subtle">Softness: Subtle</option>
@@ -116,7 +128,7 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
 
         {!solverAvailable && (
           <div className="muted small">
-            Note: Soft-spot sidecar editing &amp; auto-suggest work natively; baking requires the FEM solver (`VGAC_SOFT_MOTION_SCRIPT` / `VGAC_SOFT_MOTION_PYTHON`).
+            Note: 3D spot placement, live highlight, sidecar saving &amp; auto-suggest work natively; baking requires the FEM solver (`VGAC_SOFT_MOTION_SCRIPT` / `VGAC_SOFT_MOTION_PYTHON`).
           </div>
         )}
 
@@ -159,14 +171,14 @@ export function SoftSpotsPanel({ version }: { version: Version }) {
                   type="button"
                   className="small-btn"
                   title="Duplicate mirrored across left/right (X = 0)"
-                  onClick={() => setSpots((prev) => [...prev, mirrorSpot(spot)])}
+                  onClick={() => onSpotsChange([...spots, mirrorSpot(spot)])}
                 >
                   Mirror L/R
                 </button>
                 <button
                   type="button"
                   className="small-btn"
-                  onClick={() => setSpots((prev) => prev.filter((_, i) => i !== idx))}
+                  onClick={() => onSpotsChange(spots.filter((_, i) => i !== idx))}
                 >
                   Remove
                 </button>

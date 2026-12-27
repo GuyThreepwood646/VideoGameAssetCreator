@@ -2692,7 +2692,41 @@ def link_textures(sc: StageContext) -> None:
     _lt(sc, stages=("prep",) if sc.stage_version("prep") is not None else ("mesh",))
 
 
+def _carry_soft_spots(sc: StageContext) -> None:
+    """Carry over any saved `.soft.json` sidecar from the asset's most recent prior rig version."""
+    from .. import soft_tissue
+    from ..db import Version
+    from sqlalchemy import select
+
+    target_glb = sc.file("anim_glb") or sc.file("glb")
+    if target_glb is None or not Path(target_glb).is_file():
+        return
+    dest = soft_tissue.sidecar_path_for(target_glb)
+    if dest.is_file():
+        return
+    db = getattr(sc, "db", None)
+    if db is None:
+        return
+    prior = db.scalars(
+        select(Version)
+        .where(Version.asset_id == sc.asset.id, Version.stage == "rig", Version.id != sc.version.id)
+        .order_by(Version.created_at.desc())
+    ).all()
+    for prev in prior:
+        for key in ("anim_glb", "glb"):
+            p = library.version_file(prev, key, sc.settings)
+            if p is None:
+                continue
+            src = soft_tissue.sidecar_path_for(p)
+            spots = soft_tissue.load_spots_sidecar(src)
+            if spots:
+                soft_tissue.write_spots_sidecar(spots, dest)
+                sc.set_metrics(soft_spots_carried=len(spots))
+                return
+
+
 async def judge(sc: StageContext) -> None:
+    _carry_soft_spots(sc)
     info_path = sc.file("rig_info")
     if sc.version.metrics.get("rigid"):
         checks = quality.rig_checks({"bones": sc.version.metrics.get("bones", 0)}, rig_expected=False,
