@@ -4,25 +4,20 @@ Provides:
 * Pure-NumPy `suggest_spots(glb_path)` auto-suggestion (belly, chest, seat, hat tip, hair, tail)
   with zero external dependencies beyond NumPy + `glb_compress.parse_glb`.
 * Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`) and L/R mirroring (`mirror_spot`).
-* Subprocess bridge (`apply_soft_motion`) to AssetFurnace's voxel-grid FEM + Ritz modal solver
-  (`scripts/add_soft_motion.py`) without requiring `scipy` inside VGAC's own venv.
-  Validated in Blender 5.2.3 LTS -> FBX 7400 round-trip (24/24 shape keys + 24 curves + 22 bones).
+* `apply_soft_motion`: bakes the spots with the voxel-grid FEM + Ritz modal solver in `vgac.softbody`
+  (needs SciPy; everything above works without it). Validated in Blender 5.2.3 LTS -> FBX 7400 round-trip (24/24 shape keys + 24 curves + 22 bones).
 """
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .glb_compress import parse_glb
-
-_DEFAULT_SCRIPT = Path(r"F:\Projects\image-to-3dlab\scripts\add_soft_motion.py")
-_DEFAULT_PYTHON = Path(r"F:\Projects\image-to-3dlab\.venv\Scripts\python.exe")
 
 SOFTNESS_PRESETS = {"off": 0.0, "subtle": 0.5, "bouncy": 1.0}
 SPOT_SOFTNESS = {"hat tip": 0.6, "hair": 0.7, "tail": 0.5, "belly": 0.6, "chest": 0.5, "seat": 0.5}
@@ -31,20 +26,13 @@ MOST_SUGGESTIONS = 6
 SPOT_KEYS = ("name", "at", "size", "softness", "kind")
 
 
-def find_script() -> Path | None:
-    env = os.environ.get("VGAC_SOFT_MOTION_SCRIPT")
-    p = Path(env) if env else _DEFAULT_SCRIPT
-    return p if p.is_file() else None
-
-
-def find_python() -> Path | None:
-    env = os.environ.get("VGAC_SOFT_MOTION_PYTHON")
-    p = Path(env) if env else _DEFAULT_PYTHON
-    return p if p.is_file() else None
-
-
 def available() -> bool:
-    return find_script() is not None and find_python() is not None
+    """Whether baking can run: the solver (and the SciPy it needs) imports."""
+    try:
+        from .softbody import solver  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def sidecar_path_for(glb_path: Path | str) -> Path:
@@ -210,34 +198,36 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
 
 def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[str, Any]], *,
                       preset: str = "subtle", timeout: float = 120.0) -> dict[str, Any]:
-    """Bake FEM soft-tissue morph targets into `glb_out` from `glb_in` and `spots`."""
+    """Bake FEM soft-tissue morph targets into `glb_out` from `glb_in` and `spots`.
+
+    Writes only `glb_out` and its `.soft.json` sidecar, and only once the bake has succeeded. ValueError says in
+    plain words what is wrong with the spots or the model. The time limit is checked between spots and moves.
+    """
     if preset not in SOFTNESS_PRESETS:
         raise ValueError(f"unknown softness preset {preset!r}; choose from {list(SOFTNESS_PRESETS)}")
     if not spots or preset == "off":
         return {"applied": False, "reason": "no spots or softness off", "glb": str(glb_in)}
-    script, py = find_script(), find_python()
-    if script is None or py is None:
-        raise FileNotFoundError(
-            "Soft-tissue solver not found. Set VGAC_SOFT_MOTION_SCRIPT and VGAC_SOFT_MOTION_PYTHON."
-        )
-    out_p = Path(glb_out)
-    amount = SOFTNESS_PRESETS[preset]
-    # The solver refuses any key it does not know (soft_motion.parse_spots), so only these go in the sidecar.
-    clean = [{k: s[k] for k in SPOT_KEYS if k in s} for s in spots]
-    sidecar = write_spots_sidecar(clean, out_p.with_suffix(".soft.json"))
-    # add_soft_motion.py: `model --spots FILE --out FILE --amount N`; the preset is the overall amount.
-    cmd = [str(py), str(script), str(glb_in), "--spots", str(sidecar), "--out", str(out_p), "--amount", str(amount)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    from . import job_object, jobs
-    job_object.assign_process(proc)
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        jobs.kill_process(proc)
-        proc.communicate()
-        raise RuntimeError(f"soft-tissue bake took longer than {timeout:.0f} s and was stopped") from None
-    if proc.returncode != 0 or not out_p.is_file():
-        tail = "\n".join((stdout + "\n" + stderr).strip().splitlines()[-10:])
-        raise RuntimeError(f"soft-tissue bake failed (exit {proc.returncode}):\n{tail}")
+        from .softbody import solver
+    except ImportError as exc:
+        # FileNotFoundError is what the endpoint reports as "solver not available" (503).
+        raise FileNotFoundError(f"soft motion needs SciPy (backend/requirements.txt): {exc}") from None
+    src, out_p = Path(glb_in), Path(glb_out)
+    if out_p.resolve() == src.resolve():
+        raise ValueError("the soft-motion copy must be a new file: the stiff move is needed to bake it again")
+    # The solver refuses any key it does not know, so only the ones it knows are passed on.
+    clean = [{k: s[k] for k in SPOT_KEYS if k in s} if isinstance(s, dict) else s for s in spots]
+    parsed = solver.parse_spots({"spots": clean})
+    deadline = time.monotonic() + timeout
+
+    def check() -> None:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"soft-tissue bake took longer than {timeout:.0f} s and was stopped")
+
+    data, report = solver.add_soft_motion(src.read_bytes(), parsed, amount=SOFTNESS_PRESETS[preset], check=check)
+    if not report["spots"]:
+        return {"applied": False, "reason": "every spot is stiff (softness 0)", "glb": str(glb_in)}
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_bytes(data)
+    sidecar = write_spots_sidecar(clean, out_p.with_suffix(".soft.json"))
     return {"applied": True, "preset": preset, "spots": len(clean), "glb": str(out_p), "sidecar": str(sidecar)}
