@@ -42,6 +42,10 @@ models:
   mesh2motion: {name: Mesh2Motion animal clips (CC0), file: "", licence: CC0, version: "2609e03", source: "https://github.com/Mesh2Motion/mesh2motion-app"}
   ual2: {name: Universal Animation Library 2 Standard (CC0), file: UAL2_Standard.fbx, licence: CC0, version: "1", source: "https://quaternius.itch.io/universal-animation-library-2"}
   hair_library: {name: "VGAC hair library (Quaternius Universal Base Characters, MakeHuman hair, rule-built styles)", file: "", licence: CC0, version: "1", source: "backend/vgac/data/hairlib/CREDITS.txt"}
+  # Ultra Detail (vgac/ultra_detail.py, the clean-up's optional sculpt pass). The files live in VGAC's own
+  # local/models/ultra-detail, not in a ComfyUI model folder; extras.py fetches and pins them (sizes and SHA-256).
+  ultra_detail_d3d: {name: Direct3D-V3 1.1 refine transformer (Ultra Detail), file: "local/models/ultra-detail/mlx-1024", licence: MIT, version: "1.1", source: "https://huggingface.co/wushuang98/Direct3D-V3-1.1", note: "Refine stage only (VecShape and Qwen-Image parts never fetched or loaded). Weights in MLX layout from dgrauet/direct3d-v3-1.1-mlx, revision ebc2e6e. Run through VGAC's VGACUltraDetailRefine node, ported from AssetFurnace (image-to-3dlab, Apache-2.0)."}
+  ultra_detail_dino: {name: DINOv3 ViT-H/16+ image encoder (Ultra Detail), file: "local/models/ultra-detail/dinov3-vith16plus", licence: DINOv3 License (Meta), version: "vith16plus-pretrain-lvd1689m", source: "https://huggingface.co/facebook/dinov3-vith16plus-pretrain-lvd1689m", note: "Gated on Hugging Face: the person accepts Meta's DINOv3 License there and places the files themselves."}
 #
 # Companions: files a graph loads next to the models above (text encoders, VAEs, the DINOv3 image encoder, the
 # SkinToken skin VAE, the optional face model and the picture judge's text encoder). They are not concept painters or
