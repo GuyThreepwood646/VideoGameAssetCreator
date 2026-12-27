@@ -43,6 +43,6 @@ def limit_with_floor(target: int, floor: int | None, platform_max: int) -> dict[
         return {"limit": int(target), "floor": None, "state": "none"}
     if floor <= target:
         return {"limit": int(target), "floor": int(floor), "state": "ok"}
-    if floor > platform_max:
+    if platform_max and floor > platform_max:  # 0: the platform has no maximum (Max detail)
         return {"limit": int(max(target, platform_max)), "floor": int(floor), "state": "over_max"}
     return {"limit": int(floor), "floor": int(floor), "state": "raised"}

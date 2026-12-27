@@ -24,7 +24,7 @@ def decisions() -> dict:
     out: dict = {}
     for style in UNCHANGED:
         for cat in [c["id"] for c in reference.categories()]:
-            for plat in [p["id"] for p in reference.platforms()]:
+            for plat in ("mobile_low", "pc_mid", "high"):  # the three platforms of master 8710f4e; max_detail is in test_pl369_recipes
                 try:
                     rec = reference.recipe(style, cat, plat)
                 except KeyError:

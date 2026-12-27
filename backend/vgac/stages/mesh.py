@@ -215,9 +215,13 @@ def build_view_check(metrics: dict[str, Any]) -> dict[str, Any] | None:
                          vars={"switched": rec["why"] == "switched", "words": build_view_words(rec)})
 
 
-def default_target_faces(budget_triangles: int | None) -> int:
+def default_target_faces(budget_triangles: int | None, unlimited: bool = False) -> int:
     """The triangle target when the version does not set one: the platform budget less a little headroom, so the weld
-    and hole filling in prep do not push the model over the budget and force a second decimation (and a re-bake)."""
+    and hole filling in prep do not push the model over the budget and force a second decimation (and a re-bake).
+    A platform with no triangle limit (unlimited, Max detail) asks for 0: the builder keeps its whole mesh. The 20000
+    fallback is for a missing budget on the other platforms only, never for an unlimited one."""
+    if unlimited:
+        return 0
     if not budget_triangles:
         return 20000
     return max(500, int(int(budget_triangles) * BUDGET_HEADROOM))
@@ -227,10 +231,13 @@ def default_target_faces(budget_triangles: int | None) -> int:
 RECIPE_FACES_MIN = 200
 
 
-def recipe_target_faces(rec: dict[str, Any], budget_triangles: int | None) -> int:
+def recipe_target_faces(rec: dict[str, Any], budget_triangles: int | None, unlimited: bool = False) -> int:
     """The triangle target from the recipe: its share of the budget (reference.recipe mesh.triangles) less the same
-    headroom as the budget default; the budget default itself when the recipe keeps the full budget."""
+    headroom as the budget default; the budget default itself when the recipe keeps the full budget. Unlimited: the
+    look's own ceiling (its triangle_cap) less the headroom, or 0 when the look sets none."""
     t = (rec.get("mesh") or {}).get("triangles")
+    if unlimited:
+        return max(RECIPE_FACES_MIN, int(int(t) * BUDGET_HEADROOM)) if t else 0
     if not t or not budget_triangles or int(t) >= int(budget_triangles):
         return default_target_faces(budget_triangles)
     return max(RECIPE_FACES_MIN, int(int(t) * BUDGET_HEADROOM))
@@ -249,6 +256,8 @@ def full_budget_applies(rec: dict[str, Any], budget: dict[str, Any], category_id
     except KeyError:
         return False
     t, platform = m.get("triangles"), budget.get("triangles")
+    if budget.get("unlimited"):
+        return bool(t)  # no platform limit: any look ceiling is the reduction target, and the build is left whole
     return bool(t and platform and int(t) < int(platform))
 
 
@@ -265,9 +274,10 @@ def resolve_targets(rec: dict[str, Any], params: dict[str, Any], budget: dict[st
     if params.get("target_faces"):
         faces, fsrc = int(params["target_faces"]), "chosen"
     else:
-        faces, fsrc = recipe_target_faces(rec, budget.get("triangles")), "recipe"
+        unlimited = bool(budget.get("unlimited"))
+        faces, fsrc = recipe_target_faces(rec, budget.get("triangles"), unlimited), "recipe"
         if full:
-            faces = default_target_faces(budget.get("triangles"))
+            faces = default_target_faces(budget.get("triangles"), unlimited)
         if category_id is not None and budget.get("triangles") and headtris.applies(rec, category_id):
             faces, room = headtris.room_target(faces), headtris.HEAD_ROOM
     if params.get("texture_size"):
@@ -720,7 +730,8 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
             rec["reason"] = "no_picture"
             return
         name = await sc.stage_input(hdir / "head_input.png", f"vgac_{sc.version.id[:8]}_head_in.png")
-        head_faces = max(2000, int(target_faces * headgraft.HEAD_FACES_SHARE))
+        # No target (no platform limit) leaves the head's build whole too; the 2000 floor is for a counted target only.
+        head_faces = max(2000, int(target_faces * headgraft.HEAD_FACES_SHARE)) if target_faces else 0
         built = None
         tries: list[dict[str, Any]] = []
         for n, s in enumerate((seed, texcolour.try_seed(seed, 1))):
@@ -1126,7 +1137,7 @@ def triangle_target(rec: dict[str, Any], params: dict[str, Any], budget: dict[st
     chosen = params.get("target_faces_source") == "chosen" or (params.get("target_faces") and "target_faces_source" not in params)
     if chosen and int(params.get("target_faces") or 0) > int(target or 0):
         return platform, None
-    if target and platform and int(target) < int(platform):
+    if target and (budget.get("unlimited") or (platform and int(target) < int(platform))):
         return int(target), {**look_vars(rec, budget), "recipe": True}
     return platform, None
 

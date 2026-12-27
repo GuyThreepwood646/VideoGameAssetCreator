@@ -861,7 +861,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     src, src_key = _input_glb(sc)
     lods = parse_lods(params.get("lods"))
     if lods is None:
-        lods = list(sc.category.get("lod_ratios") or [0.5, 0.25])
+        lods = reference.lod_ratios(sc.platform, sc.asset.category)  # [] on Max detail: LOD0 only
     collider = colliders.normalise_mode(params.get("collider"))
     formats = list(params.get("formats") or ["fbx", "glb"])
     sc.set_params(lods=lods, collider=collider, formats=formats, input=src_key)

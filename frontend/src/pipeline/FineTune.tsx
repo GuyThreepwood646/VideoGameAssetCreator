@@ -75,7 +75,7 @@ export function FineTune({
       // size_m was height_m in older versions (3.2): read the old name as an alias.
       const current = settingsOf(target)[p.name] ?? (p.name === 'size_m' ? settingsOf(target).height_m : undefined)
       // A per-category default (by_category, 3.2) wins over the knob's single default.
-      const catDefault = p.by_category?.[asset.category]?.default
+      const catDefault = p.by_category?.[asset.category]?.default ?? p.by_platform?.[asset.platform_target]?.default
       out[p.name] = current !== undefined ? current : catDefault !== undefined ? catDefault : p.default !== undefined ? p.default : defaultFor(p)
     }
     // Moves and body parts left empty mean "all of them" (3.7, 4.2): show every one ticked. The backend records
@@ -325,11 +325,15 @@ export function FineTune({
       const standard = clamp(budget, p)
       const higher = clamp(budget * 2, p)
       const tris = (n: number) => `${n.toLocaleString('en-US')} triangles`
+      // Max detail has no triangle limit (budget 0): the builder keeps its whole mesh, so only Automatic is offered.
+      const noLimit = budget === 0
       const levels: { label: string; value: number | null }[] = [
-        ...(p.default === null || p.default === undefined ? [{ label: `Automatic (${budget.toLocaleString('en-US')} for ${stagePlainPlatform(asset.platform_target)})`, value: null }] : []),
-        { label: `Lower detail (${tris(lower)}, smaller file)`, value: lower },
-        { label: `Standard (${tris(standard)}${standard === budget ? ', the platform budget' : ''})`, value: standard },
-        { label: `Higher detail (${tris(higher)}${higher > budget ? ', over budget' : ''})`, value: higher },
+        ...(p.default === null || p.default === undefined ? [{ label: noLimit ? 'Automatic (no triangle limit)' : `Automatic (${budget.toLocaleString('en-US')} for ${stagePlainPlatform(asset.platform_target)})`, value: null }] : []),
+        ...(noLimit ? [] : [
+          { label: `Lower detail (${tris(lower)}, smaller file)`, value: lower },
+          { label: `Standard (${tris(standard)}${standard === budget ? ', the platform budget' : ''})`, value: standard },
+          { label: `Higher detail (${tris(higher)}${higher > budget ? ', over budget' : ''})`, value: higher },
+        ]),
       ].filter((l, i, all) => all.findIndex((o) => o.value === l.value) === i)
       // A first build has no current model yet: its starting count is the usual one.
       if (curN !== null && !levels.some((l) => l.value === curN)) levels.push({ label: `${submitLabel ? 'Usual' : 'Current'} (${curN.toLocaleString('en-US')} triangles)`, value: curN })

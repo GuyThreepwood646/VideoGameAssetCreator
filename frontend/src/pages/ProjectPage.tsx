@@ -1118,7 +1118,7 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
             </select>
           </Field>
         )}
-        <Field label="Platform" term={'platform.' + platform} hint={budget ? `${budget.triangles.toLocaleString('en-US')} triangles, ${budget.texture} px texture` : platformConsequence(platform)}>
+        <Field label="Platform" term={'platform.' + platform} hint={budget && budget.triangles ? `${budget.triangles.toLocaleString('en-US')} triangles, ${budget.texture} px texture` : budget ? `No triangle limit, ${budget.texture} px texture` : platformConsequence(platform)}>
           <select value={platform} onChange={(e) => setPlatform(e.target.value as PlatformId)}>
             {(ref?.platforms ?? []).map((p) => (
               <option key={p.id} value={p.id}>

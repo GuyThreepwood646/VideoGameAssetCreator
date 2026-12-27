@@ -469,7 +469,7 @@ def test_prep_bakes_the_sculpt_as_the_normal_source_not_as_the_game_mesh():
     """The stage passes the sculpt to Blender as --detail-source and keeps building from the mesh step's model; the
     Blender script follows the model's every move with it and the re-bake takes the normal map from it."""
     stage = (BACKEND / "vgac" / "stages" / "prep.py").read_text(encoding="utf-8")
-    block = stage[stage.index('if params.get("ultra_detail")'):stage.index("paint_first = paints_full_first(mesh_v, mesh_maps)")]
+    block = stage[stage.index('if _switch(params, "ultra_detail"'):stage.index("paint_first = paints_full_first(mesh_v, mesh_maps)")]
     assert "args[0]" not in block and not re.search(r"(?<![\w_])src =", block)
     assert 'args += ["--detail-source", detail_src]' in stage
     script = (BACKEND / "vgac" / "blender" / "prep.py").read_text(encoding="utf-8")

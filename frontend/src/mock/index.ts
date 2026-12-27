@@ -488,7 +488,7 @@ on('GET', '/api/suggest', (_m, _b, query) => {
   }
   const cat = categories.find((c) => c.id === category)
   const budgets = cat?.budgets[platform] ?? { triangles: 20000, texture: 2048 }
-  const slow = platform === 'high' ? 1.6 : platform === 'mobile_low' ? 0.8 : 1
+  const slow = platform === 'high' || platform === 'max_detail' ? 1.6 : platform === 'mobile_low' ? 0.8 : 1
   const estimates = { concept: model === 'zbase' ? 80 : 25, turnaround: 110, mesh: Math.round(200 * slow), prep: 70, rig: cat?.rig_engine === 'none' ? 10 : 95, export: 60 }
   const recipe_plain = recipeFor({ style_preset: style, category, platform_target: platform as Asset['platform_target'] }).plain
   return { model, model_label: labels[model] ?? model, reason: `${reasons[model] ?? 'it fits this style'} for ${preset.label.toLowerCase()} on ${platform.replace('_', ' ')}`, budgets, estimates, recipe_plain }

@@ -22,3 +22,4 @@ budgets:
   mobile_low: {triangles: 0, texture: 1024}
   pc_mid: {triangles: 0, texture: 2048}
   high: {triangles: 0, texture: 4096}
+  max_detail: {triangles: 0, texture: 4096}
