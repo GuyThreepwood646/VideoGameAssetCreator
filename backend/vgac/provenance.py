@@ -7,6 +7,8 @@ file (a text encoder, VAE or image encoder that a model loads) is listed when a 
 """
 from __future__ import annotations
 
+import re
+
 from functools import lru_cache
 from typing import Any, Iterable
 
@@ -56,14 +58,32 @@ def provenance_doc(models: dict[str, dict[str, Any]], asset_name: str, export_na
     return {"asset": asset_name, "export_name": export_name, "models": rows, "licences": licences}
 
 
-_RESTRICTED_TOKENS = ("non-commercial", "noncommercial", "nc", "research", "restricted", "gated", "proprietary", "unknown")
+# Licences whose terms put no condition on commercial use of what they make. Anything else (a community, non-commercial,
+# research or custom licence, or none stated) is flagged. An allow-list, because matching words such as "nc" against
+# free text hit "Licence" and "Tencent" and missed "DINOv3 License". A "(tool)" licence covers a program the person runs
+# (Blender, Unity), not a model whose terms reach the output.
+_OPEN_LICENCE = re.compile(r"^(apache-2\.0|mit|bsd-[23]-clause|cc0(-1\.0)?|cc-by-4\.0)$")
+
+
+def licence_is_open(licence: str | None) -> bool:
+    """True when every part of `licence` (parts split on ";") is an open licence or a tool's own licence."""
+    parts = [x.strip() for x in str(licence or "").split(";") if x.strip()]
+    if not parts:
+        return False
+    return all(_OPEN_LICENCE.match(x.lower()) or x.lower().endswith("(tool)") or _open_code_note(x) for x in parts)
+
+
+def _open_code_note(part: str) -> bool:
+    # "NAF code Apache-2.0": a note about bundled code under an open licence, alongside the model's own licence.
+    words = part.lower().split()
+    return len(words) >= 2 and "code" in words and bool(_OPEN_LICENCE.match(words[-1]))
 
 
 def validate_run_policy(model_ids: Iterable[str], *, commercial_only: bool = False) -> dict[str, Any]:
     """Pre-run licence check for a set of model ids (plus their companions from models.yaml).
 
     Flags any model or companion whose licence contains non-commercial, research-only, gated, or
-    unknown terms. When ``commercial_only=True``, those entries are placed in ``blocked`` and
+    unknown terms (anything not on the open-licence list). When ``commercial_only=True``, those entries are placed in ``blocked`` and
     ``ok`` becomes False; otherwise they are returned in ``warnings`` so the user can proceed
     with eyes open.
     """
@@ -78,9 +98,7 @@ def validate_run_policy(model_ids: Iterable[str], *, commercial_only: bool = Fal
     blocked: list[dict[str, Any]] = []
     for row in rows:
         lic = str(row.get("licence") or "unknown")
-        low = lic.lower()
-        is_restricted = any(tok in low for tok in _RESTRICTED_TOKENS)
-        if is_restricted:
+        if not licence_is_open(lic):
             entry = {"id": row["id"], "name": row["name"], "role": row["role"], "licence": lic,
                      "reason": f"{row['name']} uses licence '{lic}'"}
             if commercial_only:

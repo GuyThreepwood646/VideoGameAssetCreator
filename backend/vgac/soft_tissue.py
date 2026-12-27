@@ -28,6 +28,7 @@ SOFTNESS_PRESETS = {"off": 0.0, "subtle": 0.5, "bouncy": 1.0}
 SPOT_SOFTNESS = {"hat tip": 0.6, "hair": 0.7, "tail": 0.5, "belly": 0.6, "chest": 0.5, "seat": 0.5}
 FLESH_DEPTH = 0.072  # minimum protrusion off torso midline (share of height)
 MOST_SUGGESTIONS = 6
+SPOT_KEYS = ("name", "at", "size", "softness", "kind")
 
 
 def find_script() -> Path | None:
@@ -220,18 +221,23 @@ def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[
             "Soft-tissue solver not found. Set VGAC_SOFT_MOTION_SCRIPT and VGAC_SOFT_MOTION_PYTHON."
         )
     out_p = Path(glb_out)
-    scale = SOFTNESS_PRESETS[preset]
-    scaled_spots = [
-        {**s, "softness": round(float(s.get("softness", 0.6)) * (0.6 + 0.8 * scale), 3)}
-        for s in spots
-    ]
-    sidecar = write_spots_sidecar(scaled_spots, out_p.with_suffix(".soft.json"))
-    cmd = [str(py), str(script), str(glb_in), str(out_p), "--spots", str(sidecar)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    from . import job_object
+    amount = SOFTNESS_PRESETS[preset]
+    # The solver refuses any key it does not know (soft_motion.parse_spots), so only these go in the sidecar.
+    clean = [{k: s[k] for k in SPOT_KEYS if k in s} for s in spots]
+    sidecar = write_spots_sidecar(clean, out_p.with_suffix(".soft.json"))
+    # add_soft_motion.py: `model --spots FILE --out FILE --amount N`; the preset is the overall amount.
+    cmd = [str(py), str(script), str(glb_in), "--spots", str(sidecar), "--out", str(out_p), "--amount", str(amount)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    from . import job_object, jobs
     job_object.assign_process(proc)
-    stdout, stderr = proc.communicate(timeout=timeout)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        jobs.kill_process(proc)
+        proc.communicate()
+        raise RuntimeError(f"soft-tissue bake took longer than {timeout:.0f} s and was stopped") from None
     if proc.returncode != 0 or not out_p.is_file():
         tail = "\n".join((stdout + "\n" + stderr).strip().splitlines()[-10:])
         raise RuntimeError(f"soft-tissue bake failed (exit {proc.returncode}):\n{tail}")
-    return {"applied": True, "preset": preset, "spots": len(scaled_spots), "glb": str(out_p), "sidecar": str(sidecar)}
+    return {"applied": True, "preset": preset, "spots": len(clean), "glb": str(out_p), "sidecar": str(sidecar)}

@@ -93,6 +93,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         _param("height", "integer", 1024, min=512, max=2048, step=64),
         _param("steps", "integer", None, min=1, max=60, description="Model default when empty"),
         _param("readiness_block", "boolean", True, description="Append the category pose block to the prompt"),
+        _param("cutout_polish", "boolean", False, label="Polish cut-outs (trial)",
+               description="Fills small holes the cut-out made inside the figure and bleeds edge colour outward. Off by default: on a "
+                           "photo it can fill a real gap, such as an arm on the hip"),
         _param("pose_recipe", "select", "standard", label="Pose prompt recipe", options=["standard", "palms_down"],
                categories=["humanoid"],
                description="Standard A-pose, or palms-down A-pose with clearly defined eyes"),
@@ -206,8 +209,13 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         # paints from the front, the sides and the back only.
         _param("quarter_pictures", "boolean", True, categories=["humanoid"], label="Paint from the three-quarter pictures",
                description="Off paints the model from the front, side and back pictures only"),
-        _param("front_face_priority", "boolean", True, categories=["humanoid"], label="Prefer the front picture on the face",
-               description="Keeps the front picture dominant across the eyes, nose and cheeks so three-quarter views stay on the ears and side hair"),
+        _param("front_face_priority", "boolean", False, categories=["humanoid"], label="Prefer the front picture on the face",
+               description="Keeps the front picture dominant across the eyes, nose and cheeks so three-quarter views stay on the ears and side hair. Off by default: a hand-over this low has creased the cheek before"),
+        _param("winding_fix", "boolean", False, label="Turn inward-facing triangles out (trial)",
+               description="Flips triangles the build cameras see from behind before the bake. Off by default: it can flip thin "
+                           "one-sided parts such as capes, signs and hair cards"),
+        _param("camera_seed", "boolean", False, label="Start the picture fit from the 3D build's camera (trial)",
+               description="Adds the lens the 3D model was built with to the lenses the picture paint tries"),
         _param("surface_calm", "boolean", False, categories=["humanoid"], label="Calm front surface ridges (high detail)",
                description="Front-weighted Taubin smoothing before painting; applies only at 40,000+ triangles so low-poly details stay sharp"),
         _param("ultra_detail", "boolean", False, categories=["humanoid", "prop_rigid", "quadruped"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",

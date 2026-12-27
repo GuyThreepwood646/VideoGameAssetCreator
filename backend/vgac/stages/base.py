@@ -290,14 +290,28 @@ class StageContext:
         await self.download_image(entry, "save", dest, instance)
         return await self.finish_cutout(dest, source=image_path)
 
+    def _cutout_polish_on(self) -> bool:
+        """The concept step's "cutout_polish" trial setting (off by default), read from this version or its concept."""
+        if (self.params or {}).get("cutout_polish") is True:
+            return True
+        if self.version.stage == "concept":
+            return False
+        try:
+            cv = self.stage_version("concept")
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(cv is not None and (cv.params or {}).get("cutout_polish") is True)
+
     async def finish_cutout(self, dest: Path, source: Path | None = None) -> dict[str, Path]:
-        """Polish the cut-out (restore non-backdrop interior holes and bleed edge RGB), then write the white copy and
+        """Polish the cut-out when the trial setting is on (restore non-backdrop interior holes and bleed edge RGB), then write the white copy and
         measure the outline numbers of a cut-out already written to `dest` (by cutout(), or downloaded from a graph
         that holds the cut-out nodes itself)."""
         # Pure image work off the event loop; the session stays on this side.
-        await asyncio.to_thread(polish_cutout, dest, source)
+        polished = await asyncio.to_thread(polish_cutout, dest, source) if self._cutout_polish_on() else None
         white = await asyncio.to_thread(white_composite, dest)
         stats = await asyncio.to_thread(alpha_bbox, dest)
+        if polished is not None:
+            stats = {**stats, "polish": polished}
         if getattr(self.asset, "category", None) == "quadruped":
             try:
                 from .. import leg_check

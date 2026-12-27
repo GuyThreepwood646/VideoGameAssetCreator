@@ -361,3 +361,96 @@ def test_hero_face_graft_with_liner_and_knob(tmp_path: Path):
 
     validated = reference.validate_params("prep", {"hero_face_esrgan": True}, category="humanoid")
     assert validated.get("hero_face_esrgan") is True
+
+
+def test_print_export_keeps_a_model_split_at_uv_seams(tmp_path):
+    # Every face on its own vertices, as a textured game model is split along its seams: nothing may be dropped as a
+    # loose part, and the welded result is closed.
+    import trimesh
+
+    from vgac import print_export
+
+    box = trimesh.creation.box(extents=(1.0, 2.0, 1.0))
+    box.unmerge_vertices()
+    assert len(box.split(only_watertight=False)) > 1  # the seams really do split it
+    src = tmp_path / "seamed.glb"
+    box.export(str(src))
+    report = print_export.export_for_3dprint(src, tmp_path / "seamed.3mf", height_mm=100.0, fmt="3mf")
+    d = report.to_dict()
+    assert d["output_faces"] == 12
+    assert d["watertight"] is True
+
+
+def test_licence_check_flags_by_licence_not_by_letters():
+    from vgac import provenance
+
+    assert provenance.licence_is_open("Apache-2.0")
+    assert provenance.licence_is_open("MIT")
+    assert provenance.licence_is_open("GPL (tool)")
+    assert not provenance.licence_is_open("Tencent Hunyuan Community Licence")
+    assert not provenance.licence_is_open("DINOv3 License (Meta)")
+    assert not provenance.licence_is_open("DINOv3 License (Meta); NAF code Apache-2.0")
+    assert not provenance.licence_is_open("Non-commercial model, outputs usable commercially")
+    assert not provenance.licence_is_open("Gemma Terms of Use")
+    assert not provenance.licence_is_open("")
+    # On the real registry: an open model passes; DINOv3 (a TRELLIS.2 companion) is flagged.
+    r = provenance.validate_run_policy(["zturbo"])
+    assert r["warnings"] == [] and r["ok"]
+    r = provenance.validate_run_policy(["trellis2"], commercial_only=True)
+    assert not r["ok"] and any("DINOv3" in b["licence"] for b in r["blocked"])
+
+
+def test_soft_motion_calls_the_solver_with_its_own_arguments(tmp_path, monkeypatch):
+    # add_soft_motion.py takes `model --spots FILE --out FILE --amount N` and refuses spot keys it does not know.
+    import json
+    import subprocess as sp
+
+    from vgac import soft_tissue
+
+    glb_in, glb_out = tmp_path / "in.glb", tmp_path / "out.glb"
+    glb_in.write_bytes(b"x")
+    monkeypatch.setattr(soft_tissue, "find_script", lambda: tmp_path / "add_soft_motion.py")
+    monkeypatch.setattr(soft_tissue, "find_python", lambda: tmp_path / "python.exe")
+    seen = {}
+
+    class FakeProc:
+        returncode, pid = 0, 1
+
+        def __init__(self, cmd, **kw):
+            seen["cmd"] = cmd
+            glb_out.write_bytes(b"y")
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+    monkeypatch.setattr(sp, "Popen", FakeProc)
+    monkeypatch.setattr("vgac.job_object.assign_process", lambda p: None)
+    spot = {"name": "belly", "at": [0, 1, 0.1], "size": 0.1, "softness": 0.6, "kind": "flesh", "label": "extra"}
+    r = soft_tissue.apply_soft_motion(glb_in, glb_out, [spot], preset="subtle")
+    cmd = seen["cmd"]
+    assert cmd[2] == str(glb_in)
+    assert cmd[cmd.index("--out") + 1] == str(glb_out)
+    assert cmd[cmd.index("--amount") + 1] == "0.5"
+    written = json.loads(open(cmd[cmd.index("--spots") + 1], encoding="utf-8").read())["spots"]
+    assert set(written[0]) <= {"name", "at", "size", "softness", "kind"}
+    assert r["applied"] is True
+
+
+def test_soft_motion_off_bakes_nothing(tmp_path):
+    from vgac import soft_tissue
+
+    r = soft_tissue.apply_soft_motion(tmp_path / "in.glb", tmp_path / "out.glb", [{"name": "a"}], preset="off")
+    assert r["applied"] is False
+
+
+def test_native_builders_read_the_card_from_the_engine_config():
+    # instance engine settings are a pydantic EngineConfig, not a dict
+    import inspect
+
+    from vgac.config import EngineConfig
+    from vgac.stages import mesh, prep
+
+    for mod in (mesh, prep):
+        src = inspect.getsource(mod)
+        assert '(inst_cfg.engine or {}).get(' not in src
+    assert hasattr(EngineConfig, "model_fields") and "cuda_device" in EngineConfig.model_fields

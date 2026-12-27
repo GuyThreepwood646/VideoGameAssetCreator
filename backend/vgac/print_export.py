@@ -291,8 +291,13 @@ def export_for_3dprint(
 
     src_path = Path(src)
     out_path = Path(out)
-    mesh = trimesh.load(str(src_path), force="mesh", process=False)
-    input_faces = int(len(mesh.faces))
+    loaded = trimesh.load(str(src_path), force="mesh", process=False)
+    input_faces = int(len(loaded.faces))
+    # A game model's vertices are split along its UV seams and hard edges, so unwelded every UV island would count as a
+    # loose part and be dropped as "small". A print needs shape only: weld by position, without UVs or normals.
+    mesh = trimesh.Trimesh(vertices=np.asarray(loaded.vertices), faces=np.asarray(loaded.faces), process=False)
+    mesh.merge_vertices(merge_tex=True, merge_norm=True)
+    mesh.remove_unreferenced_vertices()
 
     kept, total_parts, dropped_parts = drop_small_components(
         mesh, min_fraction=min_fraction, min_faces=min_faces,

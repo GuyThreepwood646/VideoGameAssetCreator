@@ -412,13 +412,17 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     if repaired:
         src, mesh_maps["normal"] = repaired["glb"], repaired["normal"]
         args[0] = src
-    with steptime.part(sc, "winding_fix"):
-        wf = await asyncio.to_thread(winding.fix_glb, src, sc.dir / "winding_fixed.glb")
-    if wf.get("written"):
-        src = sc.dir / "winding_fixed.glb"
-        args[0] = src
-    if wf.get("triangles"):
-        sc.set_metrics(winding_fix=wf)
+    if params.get("winding_fix") is True:  # trial, off by default (reference "winding_fix"); never fails the clean-up
+        try:
+            with steptime.part(sc, "winding_fix"):
+                wf = await asyncio.to_thread(winding.fix_glb, src, sc.dir / "winding_fixed.glb")
+        except Exception as e:  # noqa: BLE001
+            wf = {"written": False, "error": str(e)[:200]}
+        if wf.get("written"):
+            src = sc.dir / "winding_fixed.glb"
+            args[0] = src
+        if wf.get("triangles") or wf.get("error"):
+            sc.set_metrics(winding_fix=wf)
     if params.get("ultra_detail"):
         from .. import ultra_detail
 
@@ -426,7 +430,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if front_pic is not None and ultra_detail.available():
             inst_name = sc.settings.stage_instances.get("mesh", "a")
             inst_cfg = sc.settings.instances.get(inst_name)
-            cuda_dev = (inst_cfg.engine or {}).get("cuda_device") if inst_cfg and inst_cfg.engine else None
+            cuda_dev = getattr(inst_cfg.engine, "cuda_device", None) if inst_cfg and inst_cfg.engine else None
             with steptime.part(sc, "ultra_detail"):
                 ud_res = await asyncio.to_thread(
                     ultra_detail.refine_mesh, src, front_pic, sc.dir / "ultra_detail.glb",

@@ -43,12 +43,12 @@ def lens_from_fov(fov_deg: float | None) -> float | None:
 
 
 def seeded_lenses(fov_deg: float | None) -> list[float | None] | None:
-    """Lens search list seeded with the recorded 3D build camera's focal length (plus orthographic fallback).
-    Returns None when no valid build FOV was recorded, leaving posesearch's default LENSES intact."""
+    """The lens search list with the recorded 3D build camera's focal length tried first, ahead of the usual LENSES
+    (which stay, so a picture drawn at another lens still fits). None when no valid build FOV was recorded."""
     lens = lens_from_fov(fov_deg)
     if lens is None:
         return None
-    return [lens, None]
+    return [lens] + [x for x in LENSES if x is None or abs(x - lens) > 0.5]
 COARSE_N = 128
 REFINE_N = 192       # WP-61: 192 against 256 keeps the synthetic gate and cuts the refine time
 KEEP_FULL = 24        # coarse poses (best outline first) that get the edge and colour terms

@@ -86,7 +86,10 @@ def _builder_options():
 
 
 def test_pixal3d_offered_only_when_its_files_are_present(monkeypatch):
+    from vgac import pixal3d_native
+
     monkeypatch.setattr(pixal3d, "available", lambda fresh=False: False)
+    monkeypatch.setattr(pixal3d_native, "available", lambda *a, **k: False)  # this test is about the ComfyUI builder's files
     assert _builder_options() == ["trellis2"]
     with pytest.raises(ValueError):
         reference.validate_params("mesh", {"builder": "pixal3d"}, "humanoid")

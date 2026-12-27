@@ -10,7 +10,7 @@ from vgac import reference, srcproject
 
 
 def _dummy_atlas(n: int, face_w: np.ndarray) -> SimpleNamespace:
-    return SimpleNamespace(idx=np.arange(n), zone={"w": face_w})
+    return SimpleNamespace(idx=np.arange(n), zone={"face": face_w})
 
 
 def test_front_head_dominates_inside_face_zone_but_hands_over_outside():
@@ -54,3 +54,18 @@ def test_front_face_priority_knob_schema_is_humanoid_only():
     assert v_hum["front_face_priority"] is False
     v_prop = reference.validate_params("prep", {"front_face_priority": False}, "prop_rigid")
     assert "front_face_priority" not in v_prop
+
+
+def test_face_priority_reads_the_key_zone_texels_writes():
+    # zone_texels names the feathered face weight "face"; blend must read that key or the setting does nothing.
+    import inspect
+
+    from vgac import srcproject
+
+    assert 'out = {"face":' in inspect.getsource(srcproject.zone_texels)
+    assert 'zt_.get("face")' in inspect.getsource(srcproject.blend)
+
+
+def test_face_priority_is_off_by_default():
+    v = reference.validate_params("prep", {}, "humanoid")
+    assert v.get("front_face_priority") is not True

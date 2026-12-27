@@ -30,7 +30,13 @@ def test_lens_from_fov_known_values_and_guards():
     assert posesearch.lens_from_fov("bad") is None  # type: ignore[arg-type]
 
 
-def test_seeded_lenses_returns_exact_lens_plus_ortho_fallback():
-    assert posesearch.seeded_lenses(20.0) == [102.08, None]
+def test_seeded_lenses_tries_the_build_lens_first_and_keeps_the_usual_ones():
+    assert posesearch.seeded_lenses(20.0) == [102.08, None, 85.0, 50.0, 35.0]
     assert posesearch.seeded_lenses(None) is None
     assert posesearch.seeded_lenses(0.0) is None
+
+
+def test_camera_seed_is_an_off_by_default_trial():
+    from vgac import reference
+
+    assert reference.validate_params("prep", {}, "humanoid").get("camera_seed") is not True

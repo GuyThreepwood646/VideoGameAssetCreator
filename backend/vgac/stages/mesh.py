@@ -425,7 +425,7 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
     except Exception:  # noqa: BLE001
         pass
     inst_cfg = sc.settings.instances.get(inst_name)
-    cuda_dev = (inst_cfg.engine or {}).get("cuda_device") if inst_cfg and inst_cfg.engine else None
+    cuda_dev = getattr(inst_cfg.engine, "cuda_device", None) if inst_cfg and inst_cfg.engine else None
 
     sc.set_params(engine="trellis", builder="pixal3d_native", input_view=input_view, seed=seed, upsample=1024)
     sc.register("input", sc.copy_in(src, "input_image.png"))

@@ -311,7 +311,7 @@ def test_paint_glow_only_returns_before_any_compose(monkeypatch):
     from vgac import srcproject
 
     src = inspect.getsource(srcproject.paint)
-    i, j = src.index("if glow_only:"), src.index("c = compose(atlas, views, images, n_primary, tex, zone)")
+    i, j = src.index("if glow_only:"), src.index("c = compose(atlas, views, images, n_primary, tex, zone")
     assert i < j and "return res" in src[i:j]
 
 

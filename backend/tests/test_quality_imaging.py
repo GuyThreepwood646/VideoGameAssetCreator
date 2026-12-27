@@ -239,3 +239,24 @@ def test_polish_cutout_end_to_end(tmp_path):
     assert (out[14:16, 14:16, :3] == (20, 40, 240)).all()
     assert (out[5, 6:26, :3] == (20, 160, 60)).all()
     assert (out[5, 6:26, 3] == 100).all()
+
+
+def test_cutout_polish_is_an_off_by_default_trial():
+    from types import SimpleNamespace
+
+    from vgac import reference
+    from vgac.stages.base import StageContext
+
+    assert reference.validate_params("concept", {}, "humanoid").get("cutout_polish") is not True
+
+    def ctx(own: dict, concept: dict | None):
+        c = SimpleNamespace(version=SimpleNamespace(stage="turnaround", params=own),
+                            stage_version=lambda s: SimpleNamespace(params=concept) if concept is not None else None)
+        c.params = own
+        return c
+
+    on = StageContext._cutout_polish_on
+    assert on(ctx({}, {})) is False
+    assert on(ctx({}, None)) is False
+    assert on(ctx({}, {"cutout_polish": True})) is True
+    assert on(ctx({"cutout_polish": True}, None)) is True

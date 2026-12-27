@@ -96,3 +96,16 @@ def test_open_sheet_is_skipped(tmp_path):
     assert res["flipped"] == 0
     assert res["written"] is False
     assert not out.exists()
+
+
+def test_winding_fix_is_an_off_by_default_trial_and_cannot_fail_the_clean_up():
+    import inspect
+
+    from vgac import reference
+    from vgac.stages import prep
+
+    assert reference.validate_params("prep", {}, "prop_rigid").get("winding_fix") is not True
+    src = inspect.getsource(prep)
+    assert 'if params.get("winding_fix") is True:' in src
+    block = src[src.index('if params.get("winding_fix") is True:'):]
+    assert block.index("except Exception") < block.index("if wf.get(\"written\")")
