@@ -118,7 +118,8 @@ def add_shapes(glb: bytes, names: list[str], shapes: np.ndarray,
                clips: list[tuple[np.ndarray, np.ndarray]]) -> bytes:
     """`glb` with shape keys that play along with its moves.
 
-    names: one per key; `soft_` is put in front. shapes: (keys, points, 3), points as in
+    names: one per key; `soft_` is put in front. shapes: (keys, points, 3), or a list of keys each sliceable to its
+    rows (proxyrig's sparse keys, which keep a dense mesh small in memory); points as in
     `skinned_mesh`. clips: one (times, strengths (frames, keys)) per animation in the file.
     No keys: the same bytes back.
     """
@@ -128,7 +129,8 @@ def add_shapes(glb: bytes, names: list[str], shapes: np.ndarray,
     mesh = skinned_mesh(document, binary)
     if shape_names(document):
         raise ValueError("this file already has shape keys: start from the move without soft motion")
-    if shapes.shape != (len(names), len(mesh.points), 3):
+    dense = isinstance(shapes, np.ndarray)
+    if (shapes.shape != (len(names), len(mesh.points), 3)) if dense else len(shapes) != len(names):
         raise ValueError(f"expected {len(names)} bends of {len(mesh.points)} points, got {shapes.shape}")
     animations = document.get("animations", [])
     if len(clips) != len(animations):
@@ -138,7 +140,7 @@ def add_shapes(glb: bytes, names: list[str], shapes: np.ndarray,
             raise ValueError("each move needs one strength per key per frame")
         if not np.isfinite(strengths).all() or strengths.min() < 0 or strengths.max() > 1:
             raise ValueError("shape key strengths must stay within 0..1")
-    if not np.isfinite(shapes).all():
+    if not all(np.isfinite(shapes if dense else s.values).all() for s in ([None] if dense else shapes)):
         raise ValueError("a bend has points that are not numbers")
 
     out, views, accessors = bytearray(binary), document["bufferViews"], document["accessors"]

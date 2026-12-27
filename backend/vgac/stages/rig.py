@@ -35,7 +35,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from .. import declared_parts, grip_guard, guidance, hairlib, handwork, headtris, imaging, innerpaint, library, limbjoins, quality, redo, reference, steptime
+from .. import declared_parts, grip_guard, guidance, hairlib, handwork, headtris, imaging, innerpaint, library, limbjoins, proxyrig, quality, redo, reference, steptime
 from ..comfy import ComfyClient, ComfyError
 from ..moves import move_label
 from ..graphs.skintoken import TEMPLATES, rig_graph
@@ -602,6 +602,8 @@ def carry_donor(sc: StageContext, template: str, gpv: int, params: dict[str, Any
         return None, None, None, None
     if params.get(FRESH_ATTEMPT):
         return None, None, None, "Try again was asked for"
+    if library.version_file(prep, "glb", sc.settings) and _proxy_mode(sc, library.version_file(prep, "glb", sc.settings)):
+        return None, None, None, "a dense model's separated arm is not carried over"
     log = (shaped.metrics or {}).get("shape_log") or {}
     donor = sc.db.get(Version, str(log.get("rig_version") or ""))
     carried = library.version_file(shaped, CARRY_FILE, sc.settings)
@@ -675,6 +677,46 @@ def _role_fault(report: Path) -> str | None:
             + reason[len(ROLE_FAULT_PREFIX):] + ". Make the picture's arms and spine match and rig it again.")
 
 
+def _proxy_mode(sc: StageContext, src: Path) -> bool:
+    """Whether this rig is made on a light copy (proxyrig): only on a platform with no triangle limit, and only for a
+    model too dense to rig directly."""
+    return bool((getattr(sc, "budget", None) or {}).get("unlimited")) and proxyrig.triangle_count(src) > proxyrig.PROXY_ABOVE
+
+
+async def _proxy(sc: StageContext, src: Path, out: Path) -> Path:
+    """blender/proxy.py: the light copy of `src` at `out`."""
+    await sc.blender("proxy.py", [src, out, "--triangles", proxyrig.PROXY_TRIANGLES], log_name=f"{out.stem}.log",
+                     timeout=sc.settings.blender_timeout_seconds)
+    return out
+
+
+def _proxy_note(sc: StageContext, **values: Any) -> None:
+    sc.set_metrics(proxy_rig={**(sc.version.metrics.get("proxy_rig") or {}), **values})
+
+
+async def _finish_full(sc: StageContext) -> None:
+    """A dense rig: put the full mesh into the finished proxy files (rig and moves), keeping the proxy beside each as
+    `<name>_proxy.glb`."""
+    full = sc.file("rig_full")
+    if full is None:
+        return
+    sc.progress(0.95, "moving the weights onto the full model")
+    before = sc.file("rig_pre_palm")
+    for key, kept in (("glb", "glb_proxy"), ("anim_glb", "anim_proxy")):
+        path = sc.file(key)
+        if path is None or not Path(path).is_file():
+            continue
+        path = Path(path)
+        light = path.with_name(f"{path.stem}_proxy.glb")
+        shutil.copyfile(path, light)
+        sc.register(kept, light)
+        with steptime.part(sc, "full_mesh"):
+            report = await asyncio.to_thread(proxyrig.graft, Path(full), light, path,
+                                             before_path=Path(before) if before is not None else None)
+        _proxy_note(sc, full_triangles=report["triangles"], triangles=report["proxy_triangles"],
+                    distance_p99=report["distance_p99"], smoothed=report["smoothed"])
+
+
 async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
     if sc.asset.category == "material":
         sc.set_metrics(skipped=True, rigid=True, reason="material category has no mesh")
@@ -712,6 +754,11 @@ async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
             await rig_from_donor(sc, donor, params, bend_test)
             return
 
+    dense = None   # the full mesh, when the rig is made on a light copy of it
+    if _proxy_mode(sc, src):
+        dense = src
+        src = await _proxy(sc, dense, sc.dir / "proxy.glb")
+        target_faces = 0
     sc.use_model("skintoken")
     mesh_name = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_rig_in.glb")
     graph = rig_graph(mesh_name, sc.prefix("rig"), target_faces, template=template, group_per_vertex=gpv, bottom_center_origin=bco)
@@ -727,7 +774,7 @@ async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
             if e.is_assertion() or any("skin" in m.lower() and "empty" in m.lower() for m in e.exception_messages):
                 if runs:
                     break   # a later run came back empty; keep the one that rigged
-                await _skip(sc, "SkinToken returned an empty skinning prediction (rigid object)", src)
+                await _skip(sc, "SkinToken returned an empty skinning prediction (rigid object)", dense or src)
                 sc.set_metrics(skintoken_error=str(e)[:500])
                 return
             raise
@@ -769,15 +816,36 @@ async def _rig(sc: StageContext, params: dict[str, Any]) -> None:
         raise ValueError(fault)
     if not rig_glb.is_file():
         rig_glb = raw_glb
-    cut = None
+    cut = full_rig = None
+    if dense is not None:
+        full_rig = sc.dir / "rig_full.glb"
+        with steptime.part(sc, "full_mesh"):
+            await asyncio.to_thread(proxyrig.graft, dense, rig_glb, full_rig)
+        sc.register("rig_full", full_rig)
     if template == TEMPLATES["mixamo"]:
-        await steptime.run(sc, "joins", _joins(sc, rig_glb, params))
+        if full_rig is None:
+            await steptime.run(sc, "joins", _joins(sc, rig_glb, params))
+        else:  # parted on the full mesh, so the light copy made from it has the same shape
+            start = time.monotonic()
+            await steptime.run(sc, "joins", _joins(sc, full_rig, params))
+            _proxy_note(sc, joins_seconds=round(time.monotonic() - start, 1))
+            joins = sc.version.metrics.get("joins") or {}
+            if joins.get("error"):
+                _proxy_note(sc, joins_note="Legs joined by the 3D build were not parted on the full model.")
+            elif joins.get("legs_parted"):
+                await _proxy(sc, full_rig, rig_glb)
         await steptime.run(sc, "leg_skin", _leg_skin(sc, rig_glb, params))
         await steptime.run(sc, "limb_joins", _limb_joins(sc, rig_glb))
-        cut = await steptime.run(sc, "separate_joined", _separate_joined(sc, src, rig_glb))  # then the shoulder skin pass, after any cut
+        start = time.monotonic()
+        cut = await steptime.run(sc, "separate_joined", _separate_joined(sc, src, rig_glb, full_rig))  # then the shoulder skin pass, after any cut
+        if full_rig is not None:
+            _proxy_note(sc, separate_seconds=round(time.monotonic() - start, 1))
         await steptime.run(sc, "fingers", _fingers(sc, rig_glb, params))
         await steptime.run(sc, "finger_rigid", _finger_rigid(sc, rig_glb, params))
         await steptime.run(sc, "palm_down", _palm_down(sc, rig_glb, params))
+        turned = sc.dir / "rig_before_palm_down.glb"
+        if full_rig is not None and turned.is_file():
+            sc.register("rig_pre_palm", turned)
         await steptime.run(sc, "hand_skin", _hand_skin(sc, rig_glb))
         await steptime.run(sc, "sleeve_skin", _sleeve_skin(sc, rig_glb))
         await steptime.run(sc, "stretch_skin", _stretch_skin(sc, rig_glb))
@@ -988,6 +1056,10 @@ def _reuse_parent(sc: StageContext, parent: Any, skip: tuple[str, ...] = HITBOX_
         if src != dest.resolve():
             shutil.copy2(src, dest)
         sc.register(key, dest)
+    for key, kept in (("glb", "glb_proxy"), ("anim_glb", "anim_proxy")):
+        # A dense rig's passes run on the light copy; judge puts the full mesh back.
+        if sc.file(key) is not None and sc.file(kept) is not None:
+            shutil.copyfile(sc.file(kept), sc.file(key))
     carried = {k: v for k, v in (parent.metrics or {}).items() if k not in _RUN_METRICS and k not in skip_metrics}
     sc.set_metrics(**carried, refit_of=parent.id)
     glb = sc.file("glb")
@@ -2014,13 +2086,15 @@ async def _cut_worse(sc: StageContext, before: Path, after: Path) -> dict[str, l
     return {("L" if k == "Left" else "R"): v for k, v in (rep.get("worse") or {}).items()}
 
 
-async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[str, Any] | None:
+async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path, full: Path | None = None) -> dict[str, Any] | None:
     """Separate each joined upper arm (WP-75), with the shoulder skin pass after. The cut is kept only on the sides
     where it does not make raising the arm worse (cut_check.py, with the collarbone lift): shoulder or side stretch,
     armpit crossings, or a flap of skin pulled out under the arm. metrics.separation: {changed, sides (cut), worse,
     message, messages, summary}; `message` is the plain line for the rig page. The rig before the cut is kept as
     rig_before_separation.glb; where nothing is cut the rig carries on as it was, with the shoulder skin pass. The
     joined-limb measure runs again on a cut rig.
+    A dense rig (full given) cuts the full mesh, with the light rig_glb saying where the arm is; rig_glb then becomes a
+    light copy of the cut mesh, and `full` the cut mesh itself.
     -> {cut_glb, caps} for _cut_pictures when the model changed, else None. Never raises."""
     from .. import separate, shape
 
@@ -2034,7 +2108,8 @@ async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[s
     before = sc.dir / "rig_before_separation.glb"
     shutil.copy2(rig_glb, before)
     work = sc.dir / SEPARATION_WORK
-    rigged, report = await _cut(sc, src, before, sides, work)
+    mesh = full or src
+    rigged, report = await _cut(sc, mesh, before, sides, work)
     await _shoulder_skin(sc, rig_glb)  # the uncut rig with the pass: the rig when nothing is cut, and the check's base
     if rigged is None:
         refused = report.get("messages") or ["The separation could not run, so the rig was made as before."]
@@ -2043,7 +2118,12 @@ async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[s
                                    **({"error": report["error"]} if report.get("error") else {})})
         shutil.rmtree(work, ignore_errors=True)
         return None
-    worse = await _cut_worse(sc, rig_glb, rigged)
+    try:
+        light = rigged if full is None else await _proxy(sc, rigged, work / "cut_proxy.glb")
+        worse = await _cut_worse(sc, rig_glb, light)
+    except Exception as e:  # noqa: BLE001
+        worse = None
+        sc.set_metrics(separation_error=str(e)[:300])
     if worse is None:  # whether the cut helps cannot be told: the rig stays as it was
         sc.set_metrics(separation={"changed": False, "reason": "check_failed", "message": separation_message(
             [], {}, ["Whether separating it helps could not be measured, so the rig was made as before."])})
@@ -2052,7 +2132,14 @@ async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[s
     keep = [x for x in sides if x not in worse]
     if keep and keep != sides:  # cut again, only where it helps
         shutil.rmtree(work, ignore_errors=True)
-        rigged, report = await _cut(sc, src, before, keep, work)
+        rigged, report = await _cut(sc, mesh, before, keep, work)
+        if rigged is not None and full is not None:
+            try:
+                light = await _proxy(sc, rigged, work / "cut_proxy.glb")
+            except Exception:  # noqa: BLE001
+                rigged = None
+        elif rigged is not None:
+            light = rigged
         if rigged is None:
             keep = []
     info = {"worse": worse, "messages": report.get("messages", []), "summary": separate.summary(report) if keep else None}
@@ -2061,7 +2148,9 @@ async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[s
                                    "message": separation_message([], worse), **info})
         shutil.rmtree(work, ignore_errors=True)
         return None
-    shutil.copyfile(rigged, rig_glb)
+    shutil.copyfile(light, rig_glb)
+    if full is not None:
+        shutil.copyfile(rigged, full)
     caps_src = work / separate.CAPS_FILE
     caps = json.loads(caps_src.read_text(encoding="utf-8")).get("caps", []) if caps_src.is_file() else []
     if caps_src.is_file():
@@ -2070,7 +2159,7 @@ async def _separate_joined(sc: StageContext, src: Path, rig_glb: Path) -> dict[s
         sc.register(shape.CAPS_KEY, caps_file)
     sc.set_metrics(separation={"changed": True, "sides": keep, "message": separation_message(keep, worse), **info})
     await _limb_joins(sc, rig_glb)
-    return {"cut_glb": work / Path(src).name, "caps": caps}
+    return {"cut_glb": work / Path(mesh).name, "caps": caps}
 
 
 async def _cut_pictures(sc: StageContext, cut: dict[str, Any] | None) -> None:
@@ -2742,6 +2831,7 @@ async def _soft_motion(sc: StageContext) -> None:
 
 
 async def judge(sc: StageContext) -> None:
+    await _finish_full(sc)
     await _soft_motion(sc)
     info_path = sc.file("rig_info")
     if sc.version.metrics.get("rigid"):
