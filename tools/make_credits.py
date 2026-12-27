@@ -175,6 +175,21 @@ def _model_terms() -> list[str]:
     return out + [""]
 
 
+# Source code copied into the app from other projects (not packages, so not in the tables below). Apache-2.0 asks that
+# its notice travels with any copy: the full LICENSE and NOTICE sit in backend/vgac/softbody/.
+PORTED_CODE = [
+    "## Code ported from other projects", "",
+    "### image-to-3dlab (AssetFurnace)", "",
+    "Copyright 2026 Bingeljell and image-to-3dlab contributors. https://github.com/Bingeljell/image-to-3dlab. Licensed under the "
+    "Apache License, Version 2.0 (full text and its NOTICE in backend/vgac/softbody/LICENSE and NOTICE). Its NOTICE asks anyone who "
+    "builds on it and shares the result to keep the notice and credit image-to-3dlab with a link to the repository; that is this entry.", "",
+    "Ported and changed for VGAC, each file naming its source at the top: backend/vgac/softbody/, winding.py, surface_calm.py, gauges.py, "
+    "glb_compress.py, print_export.py, roblox_export.py, leg_check.py, job_object.py, hero_face.py, propsheet.py, pixal3d_native.py, "
+    "ultra_detail.py, blender/split_props.py, the cut-out functions fill_inner_holes and clean_edges in imaging.py, and the Ultra Detail "
+    "node in comfy-nodes/vgac-nodes. Model weights are not part of this code: each keeps its own licence (backend/vgac/data/models.yaml).", "",
+]
+
+
 def render_notices() -> str:
     py, py_test = python_packages()
     fe, fe_build = js_packages("frontend")
@@ -183,7 +198,7 @@ def render_notices() -> str:
            "Every package that ships with Video Game Asset Creator, with its licence, read from the installed Python packages in backend/.venv "
            "and from the lock files of frontend/ and desktop/. Names and licence identifiers only; each package carries its own full licence text "
            "(in its folder or on its project page). Keep this file with the app when you share it. This is information, not legal advice.", "",
-           "## Python packages (backend)", ""] + _table(py)
+           ] + PORTED_CODE + ["## Python packages (backend)", ""] + _table(py)
     out += ["## JavaScript packages in the frontend build", ""] + _table(fe)
     out += ["## Desktop launcher", "",
             "The launcher packs Electron, which ships Chromium and Node.js; Electron's own licence files (LICENSE and LICENSES.chromium.html) "

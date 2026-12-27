@@ -150,6 +150,8 @@ Their licence notices must travel with the app if you pass it on.
 | [psutil](https://github.com/giampaolo/psutil) | Reads how much memory and processor the computer has free. | Giampaolo Rodola | BSD-3-Clause | no | no |
 | [trimesh](https://trimesh.org) | Reads, checks and repairs 3D mesh files. | Michael Dawson-Haggerty | MIT | no | no |
 | [NumPy](https://numpy.org) | The number-crunching behind mesh and picture measurements. | NumPy developers | BSD-3-Clause | no | no |
+| [SciPy](https://scipy.org) | Solves the soft-body motion (belly, hair, tail wobble) baked into a character's moves. | SciPy developers | BSD-3-Clause | no | no |
+| [image-to-3dlab (AssetFurnace)](https://github.com/Bingeljell/image-to-3dlab) | Code ported into the app: the soft motion solver, the native Pixal3D runner, the Ultra Detail node, the winding fix, cut-out polish, 3D print, Roblox and GLB compression exports, prop sheet splitting and the job guard (each file names its source). | Bingeljell and image-to-3dlab contributors | Apache-2.0 (its NOTICE asks for credit with a link to the repository) | yes | no |
 | [CoACD](https://github.com/SarahWeiii/CoACD) | Builds the simple collision shapes (colliders) around a 3D model. | Xinyue Wei and co-authors | MIT | no | no |
 | [pytest](https://pytest.org) | Runs the app's own automatic tests (development only). | pytest developers | MIT | no | no |
 | [React](https://react.dev) | Draws every screen of the app. | Meta and contributors | MIT | no | no |
