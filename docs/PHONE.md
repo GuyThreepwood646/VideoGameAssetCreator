@@ -32,7 +32,8 @@ If Windows asks whether to let Python through the firewall the first time, do no
 Block rule that wins over the rule above. If the phone cannot connect, look in Windows Defender Firewall with Advanced
 Security, Inbound Rules, for a python rule with the Action "Block", and disable it.
 
-If Meshnet is off when the app starts, the app tries the address again every 30 seconds.
+If Meshnet is off when the app starts, or NordVPN reconnects and the address drops for a moment, the app opens the
+address again within about 15 seconds.
 
 If either address changes, save the new one, remove the old rule with `Remove-NetFirewallRule -DisplayName "VGAC phone"`
 and run the new command the panel shows.

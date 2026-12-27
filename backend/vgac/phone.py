@@ -44,7 +44,7 @@ PORT = 8765
 MESHNET = ipaddress.ip_network("100.64.0.0/10")  # the shared address range Meshnet gives devices
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1", "testserver"})
 LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "testclient"})
-RETRY_SECONDS = 30  # how often a listener that could not start (Meshnet off, address gone) tries again
+RETRY_SECONDS = 15  # how often the listener is checked while on: started if it could not start, reopened if it died
 RULE_NAME = "VGAC phone"
 
 # Tests point this elsewhere.
@@ -190,10 +190,8 @@ class Listener:
         if want is None or self.app is None:
             self._stop_retry()
             return
-        if not self._start(want):
-            self._ensure_retry()
-        else:
-            self._stop_retry()
+        self._start(want)
+        self._ensure_retry()  # keeps watching while on: starts a listener that could not start, reopens one that died
 
     def _start(self, address: str) -> bool:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -249,15 +247,31 @@ class Listener:
             self.retry.cancel()
         self.retry = None
 
+    async def _alive(self) -> bool:
+        """Whether the listening socket still takes connections. When NordVPN drops and restores the Meshnet address
+        (a reconnect), Windows closes a socket bound to it while the server task keeps running."""
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection(self.address, PORT), timeout=3)
+        except (OSError, asyncio.TimeoutError):
+            return False
+        w.close()
+        with contextlib.suppress(OSError):
+            await w.wait_closed()
+        return True
+
     async def _retry_loop(self) -> None:
         while True:
             await asyncio.sleep(RETRY_SECONDS)
             async with self._lock():
                 cfg = load()
-                if not cfg["on"] or self.listening:
+                if not cfg["on"]:
                     return
-                if self._start(cfg["address"]):
-                    return
+                if self.listening and self.address == cfg["address"] and await self._alive():
+                    continue
+                if self.listening:
+                    log.info("phone listener on %s stopped taking connections; opening it again", self.address)
+                await self._stop_server()
+                self._start(cfg["address"])
 
     async def start(self, app: Any) -> None:
         self.app = app

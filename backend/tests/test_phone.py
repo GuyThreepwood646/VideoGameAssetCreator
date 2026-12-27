@@ -149,3 +149,37 @@ def test_listener_serves_and_stops_on_a_real_socket(saved, monkeypatch):
         return body, lst.listening
     body, still = asyncio.run(run())
     assert b'{"ok":true}' in body and not still
+
+
+def test_listener_reopens_after_its_socket_is_closed(saved, monkeypatch):
+    # A NordVPN reconnect drops the address and Windows closes the bound socket; the watch must open it again.
+    monkeypatch.setattr(phone, "load", lambda: {"on": True, "address": "127.0.0.2", "phone_ip": PHONE})
+    monkeypatch.setattr(phone, "PORT", 18766)
+    monkeypatch.setattr(phone, "RETRY_SECONDS", 0.2)
+    lst = phone.Listener()
+
+    async def connects() -> bool:
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.2", 18766), 2)
+        except OSError:
+            return False
+        w.close()
+        return True
+
+    async def run():
+        await lst.start(FastAPI())
+        await asyncio.sleep(0.3)
+        first = lst.server
+        for s in first.servers:  # what the reconnect does to the socket
+            s.close()
+        await asyncio.sleep(0.1)
+        dead = await connects()
+        for _ in range(40):
+            await asyncio.sleep(0.1)
+            if lst.server is not first and await connects():
+                break
+        back = await connects()
+        await lst.stop()
+        return dead, back, lst.server is not first
+    dead, back, replaced = asyncio.run(run())
+    assert not dead and back and replaced
