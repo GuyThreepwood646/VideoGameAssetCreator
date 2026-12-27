@@ -587,8 +587,25 @@ def _new_collider(obj_name, bm, kind):
     return o
 
 
+DENSE_VERTICES = 500_000  # past this a list of every point takes gigabytes
+
+
 def _world_points(o):
-    return [o.matrix_world @ v.co for v in o.data.vertices]
+    me = o.data
+    if len(me.vertices) <= DENSE_VERTICES:
+        return [o.matrix_world @ v.co for v in me.vertices]
+    # A dense mesh: only the outermost points along the axes and a few hundred directions, which give the same size
+    # and, to within a hair, the same hull.
+    import numpy as np
+    from mathutils import Vector
+
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    m = np.array(o.matrix_world, dtype=float)
+    world = co.reshape(-1, 3).astype(float) @ m[:3, :3].T + m[:3, 3]
+    dirs = np.array(_fib_dirs(512) + [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)], float)
+    pick = {int(np.argmax(world @ d)) for d in dirs}
+    return [Vector([float(x) for x in world[i]]) for i in sorted(pick)]
 
 
 def read_collider_obj(path):
@@ -957,9 +974,14 @@ def export_glb(path, objects, animations=True):
     for o in objects:
         o.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
+    extra = {}
+    if any(getattr(o.data, "shape_keys", None) and len(o.data.vertices) > DENSE_VERTICES for o in objects):
+        # A dense mesh's shape keys stored whole would pass the GLB format's size limit: only the moved points.
+        extra = {"export_try_sparse_sk": True, "export_morph_normal": False}
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
                               export_apply=not any(getattr(o.data, "shape_keys", None) for o in objects),  # keeps soft motion
-                              export_animations=animations, export_animation_mode="NLA_TRACKS", export_force_sampling=True)
+                              export_animations=animations, export_animation_mode="NLA_TRACKS", export_force_sampling=True,
+                              **extra)
 
 
 if "glb" in formats:

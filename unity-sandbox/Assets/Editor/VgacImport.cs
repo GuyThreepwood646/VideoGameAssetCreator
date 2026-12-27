@@ -543,6 +543,12 @@ public static class VgacImport
                 importer.secondaryUVMinObjectScale = 1f;
             }
             importer.SaveAndReimport();
+            // A dense model (Max detail): state 32-bit indices outright rather than leave them to Unity's choice.
+            if (AssetDatabase.LoadAllAssetsAtPath(fbxPath).OfType<Mesh>().Sum(m => m.vertexCount) > 65535)
+            {
+                importer.indexFormat = ModelImporterIndexFormat.UInt32;
+                importer.SaveAndReimport();
+            }
             report.secondaryUV = importer.generateSecondaryUV;
             if (report.secondaryUV)
                 report.secondaryUVSettings = "margin " + importer.secondaryUVMarginMethod + " (min lightmap resolution " + importer.secondaryUVMinLightmapResolution

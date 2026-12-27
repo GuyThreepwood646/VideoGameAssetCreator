@@ -55,6 +55,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common  # noqa: E402  (shared helpers next to this script)
+import densemesh  # noqa: E402  (pure maths next to this script)
 import fillmend  # noqa: E402  (pure maths next to this script)
 import gridfit  # noqa: E402  (pure maths next to this script)
 import headweight  # noqa: E402
@@ -195,6 +196,34 @@ def mesh_arrays(obj):
     return world, tris.reshape(-1, 3)
 
 
+def dense(me):
+    """Whether the mesh is past the size where per-face Python loops take gigabytes and minutes (densemesh.py)."""
+    return len(me.loops) // 3 > densemesh.DENSE_TRIANGLES
+
+
+def topology(me):
+    """(vertex positions, loop vertex, loop edge, face start, face total) of mesh data as numpy arrays."""
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    loop_vertex = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("vertex_index", loop_vertex)
+    loop_edge = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("edge_index", loop_edge)
+    start = np.empty(len(me.polygons), dtype=np.int64)
+    me.polygons.foreach_get("loop_start", start)
+    total = np.empty(len(me.polygons), dtype=np.int64)
+    me.polygons.foreach_get("loop_total", total)
+    return co.reshape(-1, 3).astype(float), loop_vertex, loop_edge, start, total
+
+
+def mesh_tree(obj, verts, tris):
+    """A ray and nearest-point tree of the mesh. A dense one is built from the object inside Blender, not from Python
+    lists of every point and face (the object's transforms are applied, so it is in world space)."""
+    if dense(obj.data) and obj.matrix_world == Matrix.Identity(4):
+        return BVHTree.FromObject(obj, bpy.context.evaluated_depsgraph_get())
+    return BVHTree.FromPolygons(verts.tolist(), tris.tolist(), all_triangles=True)
+
+
 def nearest_distances(tree, points):
     """The distance from each point (an (n, 3) array) to the nearest surface point of a BVH tree."""
     out = np.empty(len(points))
@@ -208,8 +237,8 @@ def measure_shape_loss(pre_obj, fin_obj):
     t0 = time.perf_counter()
     pre_v, pre_t = mesh_arrays(pre_obj)
     fin_v, fin_t = mesh_arrays(fin_obj)
-    tree_pre = BVHTree.FromPolygons(pre_v.tolist(), pre_t.tolist(), all_triangles=True)
-    tree_fin = BVHTree.FromPolygons(fin_v.tolist(), fin_t.tolist(), all_triangles=True)
+    tree_pre = mesh_tree(pre_obj, pre_v, pre_t)
+    tree_fin = mesh_tree(fin_obj, fin_v, fin_t)
     block = shapeloss.measure(pre_v, pre_t, fin_v, fin_t,
                               lambda p: nearest_distances(tree_fin, p),
                               lambda p: nearest_distances(tree_pre, p))
@@ -222,8 +251,8 @@ def measure_outline(pre_obj, fin_obj):
     t0 = time.perf_counter()
     pre_v, pre_t = mesh_arrays(pre_obj)
     fin_v, fin_t = mesh_arrays(fin_obj)
-    tree_pre = BVHTree.FromPolygons(pre_v.tolist(), pre_t.tolist(), all_triangles=True)
-    tree_fin = BVHTree.FromPolygons(fin_v.tolist(), fin_t.tolist(), all_triangles=True)
+    tree_pre = mesh_tree(pre_obj, pre_v, pre_t)
+    tree_fin = mesh_tree(fin_obj, fin_v, fin_t)
     block = outline.measure(tree_pre, tree_fin, pre_v, fin_v)
     block["seconds"] = round(time.perf_counter() - t0, 2)
     return block
@@ -239,14 +268,29 @@ def fill_holes_mended(sides):
     corner sets (the fill reuses freed face slots and copies face data from the neighbours, so neither the index nor a
     face layer tells them apart)."""
     me = mesh.data
-    bm = bmesh.from_edit_mesh(me)
-    bm.verts.index_update()
-    old = {frozenset(v.index for v in f.verts) for f in bm.faces}
-    bpy.ops.mesh.fill_holes(sides=sides)
-    bm = bmesh.from_edit_mesh(me)
-    bm.verts.index_update()
+    large = dense(me)
+    if large:  # the faces before and after, read from the mesh data (no new vertices, so the corner sets match)
+        def keys():
+            bpy.ops.object.mode_set(mode="OBJECT")
+            _, loop_vertex, _, start, total = topology(me)
+            bpy.ops.object.mode_set(mode="EDIT")
+            return densemesh.face_keys(loop_vertex, start, total)
+
+        before = keys()
+        bpy.ops.mesh.fill_holes(sides=sides)
+        added = np.flatnonzero(~np.isin(keys(), before))
+        bm = bmesh.from_edit_mesh(me)
+        bm.faces.ensure_lookup_table()
+        new = [bm.faces[int(i)] for i in added]
+    else:
+        bm = bmesh.from_edit_mesh(me)
+        bm.verts.index_update()
+        old = {frozenset(v.index for v in f.verts) for f in bm.faces}
+        bpy.ops.mesh.fill_holes(sides=sides)
+        bm = bmesh.from_edit_mesh(me)
+        bm.verts.index_update()
+        new = [f for f in bm.faces if frozenset(v.index for v in f.verts) not in old]
     uv = bm.loops.layers.uv.active
-    new = [f for f in bm.faces if frozenset(v.index for v in f.verts) not in old]
     fill_report["fill_faces"] += len(new)
     if not new or uv is None:
         return
@@ -255,10 +299,16 @@ def fill_holes_mended(sides):
         return (np.array([lp.vert.co[:] for lp in f.loops]), np.array([lp[uv].uv[:] for lp in f.loops]))
 
     is_new = set(new)
-    median = fillmend.median_ratio([fillmend.edge_ratios(*corners(f)) for f in bm.faces if f not in is_new])
+    if large:  # the usual stretch from an even sample, and only the faces round the new ones count as used texture
+        bm.faces.ensure_lookup_table()
+        sample = (bm.faces[i] for i in range(0, len(bm.faces), max(1, len(bm.faces) // 20000)))
+        around = {g for f in new for v in f.verts for g in v.link_faces}
+    else:
+        sample = around = bm.faces
+    median = fillmend.median_ratio([fillmend.edge_ratios(*corners(f)) for f in sample if f not in is_new])
     todo = {f for f in new if fillmend.is_wrong(*corners(f), median)}
     cover = fillmend.Coverage()
-    for f in bm.faces:
+    for f in around:
         if f not in todo:
             cover.add(corners(f)[1])
     mended = 0
@@ -329,6 +379,8 @@ def normals_outward():
     inward after it is turned back. Blender decides which way is out from the surface point farthest from the middle,
     which on a thin double-walled piece can belong to the inner wall, and then the whole piece comes out inside out."""
     me = mesh.data
+    if dense(me):
+        return _normals_outward_dense()
     bm = bmesh.from_edit_mesh(me)
     bm.faces.index_update()
     was_out = [[f.index for f in shell] for shell in _shells(bm)
@@ -339,6 +391,32 @@ def normals_outward():
     turned = [shell for shell in ([bm.faces[i] for i in ids] for ids in was_out) if _signed_volume(shell) < 0]
     if turned:
         bmesh.ops.reverse_faces(bm, faces=[f for shell in turned for f in shell])
+        bmesh.update_edit_mesh(me)
+    fill_report["normals_turned_back"] += len(turned)
+
+
+def _normals_outward_dense():
+    """normals_outward for a dense mesh: the pieces and their volumes from numpy, bmesh only to turn pieces back."""
+    me = mesh.data
+
+    def read():
+        bpy.ops.object.mode_set(mode="OBJECT")
+        arrays = topology(me)
+        edges = len(me.edges)
+        bpy.ops.object.mode_set(mode="EDIT")
+        return arrays, edges
+
+    (co, loop_vertex, loop_edge, start, total), edges = read()
+    _, was_out = densemesh.outward_pieces(co, loop_vertex, loop_edge, start, total, edges)
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    (co, loop_vertex, loop_edge, start, total), edges = read()
+    labels = densemesh.shells(loop_edge, total)
+    volume = densemesh.signed_volumes(co, loop_vertex, start, total, labels)
+    turned = was_out[volume[was_out] < 0]
+    if len(turned):
+        bm = bmesh.from_edit_mesh(me)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.reverse_faces(bm, faces=[bm.faces[int(i)] for i in np.flatnonzero(np.isin(labels, turned))])
         bmesh.update_edit_mesh(me)
     fill_report["normals_turned_back"] += len(turned)
 
@@ -575,12 +653,18 @@ except Exception as exc:  # a warning-only check: never a reason to fail prep
 drop_object(shape_source)
 
 mesh.data.calc_loop_triangles()
-bm = bmesh.new()
-bm.from_mesh(mesh.data)
-non_manifold = sum(1 for e in bm.edges if not e.is_manifold)
-boundary = sum(1 for e in bm.edges if e.is_boundary)
-degenerate = sum(1 for f in bm.faces if f.calc_area() < 1e-12)
-bm.free()
+if dense(mesh.data):
+    non_manifold, boundary = densemesh.edge_counts(topology(mesh.data)[2], len(mesh.data.edges))
+    areas = np.empty(len(mesh.data.polygons), dtype=np.float32)
+    mesh.data.polygons.foreach_get("area", areas)
+    degenerate = int((areas < 1e-12).sum())
+else:
+    bm = bmesh.new()
+    bm.from_mesh(mesh.data)
+    non_manifold = sum(1 for e in bm.edges if not e.is_manifold)
+    boundary = sum(1 for e in bm.edges if e.is_boundary)
+    degenerate = sum(1 for f in bm.faces if f.calc_area() < 1e-12)
+    bm.free()
 report = {
     "asset": name,
     "size_m": size_m,

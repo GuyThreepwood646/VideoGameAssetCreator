@@ -201,7 +201,9 @@ def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[
     """Bake FEM soft-tissue morph targets into `glb_out` from `glb_in` and `spots`.
 
     Writes only `glb_out` and its `.soft.json` sidecar, and only once the bake has succeeded. ValueError says in
-    plain words what is wrong with the spots or the model. The time limit is checked between spots and moves.
+    plain words what is wrong with the spots or the model. The time limit is checked between spots and moves, and
+    grows with the model (a second for every 1,000 points). A dense rig with a `<name>_proxy.glb` beside it (proxyrig)
+    is solved on the proxy and its shape keys carried to the full file.
     """
     if preset not in SOFTNESS_PRESETS:
         raise ValueError(f"unknown softness preset {preset!r}; choose from {list(SOFTNESS_PRESETS)}")
@@ -218,16 +220,30 @@ def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[
     # The solver refuses any key it does not know, so only the ones it knows are passed on.
     clean = [{k: s[k] for k in SPOT_KEYS if k in s} if isinstance(s, dict) else s for s in spots]
     parsed = solver.parse_spots({"spots": clean})
+    proxy = src.with_name(f"{src.stem}_proxy.glb")
+    if proxy.is_file():
+        from . import proxyrig
+
+        timeout = max(timeout, proxyrig.vertex_count(src) / 1000.0)
     deadline = time.monotonic() + timeout
 
     def check() -> None:
         if time.monotonic() > deadline:
             raise RuntimeError(f"soft-tissue bake took longer than {timeout:.0f} s and was stopped")
 
-    data, report = solver.add_soft_motion(src.read_bytes(), parsed, amount=SOFTNESS_PRESETS[preset], check=check)
+    source = proxy if proxy.is_file() else src
+    data, report = solver.add_soft_motion(source.read_bytes(), parsed, amount=SOFTNESS_PRESETS[preset], check=check)
     if not report["spots"]:
         return {"applied": False, "reason": "every spot is stiff (softness 0)", "glb": str(glb_in)}
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_bytes(data)
+    if proxy.is_file():
+        solved = out_p.with_name(f"{out_p.stem}.proxy_solved.glb")
+        try:
+            solved.write_bytes(data)
+            proxyrig.carry_shapes(src, solved, out_p, check=check)
+        finally:
+            solved.unlink(missing_ok=True)
+    else:
+        out_p.write_bytes(data)
     sidecar = write_spots_sidecar(clean, out_p.with_suffix(".soft.json"))
     return {"applied": True, "preset": preset, "spots": len(clean), "glb": str(out_p), "sidecar": str(sidecar)}
