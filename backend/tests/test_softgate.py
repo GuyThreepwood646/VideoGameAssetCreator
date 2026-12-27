@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 from soft_fixtures import HEIGHT, animated_glb
 
-from vgac import reference, softgate
+from vgac import reference, softexport, softgate
+from vgac.glb_compress import parse_glb
 
 SPOT = {"name": "hat", "at": [0, HEIGHT, 0], "size": 0.2, "softness": 0.6, "kind": "hanging"}
 CLOTH = {"allowed": ["belly", "chest", "seat", "hair", "hat tip", "tail"], "body_is_metal": False, "wears_armour": False,
@@ -98,3 +99,34 @@ def test_export_takes_the_soft_copy(anim, switch, expected):
                          lineage_file=lambda key, stages: anim if key == "anim_glb" else None)
     path, src_key = export._input_glb(sc)
     assert path.name == expected and src_key == "rig.anim_glb"
+
+
+def test_a_refused_bake_keeps_the_copy_that_was_there(anim):
+    softgate.bake(anim, [SPOT])
+    before = softgate.soft_glb_of(anim).read_bytes()
+    with pytest.raises(ValueError):
+        softgate.bake(anim, [SPOT, SPOT])
+    assert softgate.soft_glb_of(anim).read_bytes() == before
+    assert sorted(p.name for p in anim.parent.iterdir()) == ["anim.glb", "anim_soft.glb"]
+
+
+def test_the_sidecar_keeps_the_preset(anim):
+    softgate.write(anim, [SPOT], "person", "bouncy")
+    assert softgate.read_sidecar(anim)["preset"] == "bouncy"
+
+
+def test_curves_are_written_back_clip_by_clip(anim):
+    softgate.bake(anim, [SPOT])
+    soft = softgate.soft_glb_of(anim)
+    curves = softexport.read_curves(soft)
+    assert curves["shapes"] and curves["clips"] and max(curves["clips"][0]["weights"]) > 0
+    packed = anim.with_name("packed.glb")
+    packed.write_bytes(soft.read_bytes())
+    wrong = {**curves, "clips": [{**c, "weights": [0.0] * len(c["weights"])} for c in curves["clips"]]}
+    assert softexport.write_into(packed, wrong) == len(curves["clips"])
+    assert max(softexport.read_curves(packed)["clips"][0]["weights"]) == 0
+    softexport.write_into(packed, curves)
+    again = softexport.read_curves(packed)
+    assert again["clips"][0]["weights"] == pytest.approx(curves["clips"][0]["weights"], abs=1e-4)
+    document, _ = parse_glb(packed.read_bytes())
+    assert sum(c["target"]["path"] == "weights" for c in document["animations"][0]["channels"]) == 1

@@ -39,6 +39,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
         onSpotsChange(res.spots ?? [])
         setSolverAvailable(res.solver_available)
         setEnabled(res.enabled)
+        setPreset(res.preset)
       })
       .catch(() => undefined)
     return () => {
@@ -67,8 +68,8 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setError('')
     setStatus('')
     try {
-      const res = await api.saveSoftSpots(version.id, { spots })
-      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} (kept when you rig again). Bake to use them.`)
+      const res = await api.saveSoftSpots(version.id, { spots, preset: preset === 'off' ? undefined : preset })
+      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} (kept when you rig again). Export again to ship the change.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -96,7 +97,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setStatus('')
     try {
       await api.saveSoftSpots(version.id, { enabled: next })
-      setStatus(next ? 'Soft motion is on for this asset. Bake, or rig again, to add it.' : 'Soft motion is off for this asset.')
+      setStatus(next ? 'Soft motion is on for this asset. Export again to ship it.' : 'Soft motion is off for this asset. Export again to ship the change.')
     } catch (e) {
       setEnabled(!next)
       setError(e instanceof Error ? e.message : String(e))

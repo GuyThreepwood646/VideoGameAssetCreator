@@ -930,6 +930,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     stale = sc.dir / "sockets.json"
     if stale.is_file():
         stale.unlink()
+    (sc.dir / "soft_curves.json").unlink(missing_ok=True)
     lib_hair = library_hair(sc) if hair_in.get("hair_mesh") else None
     hair_arg = None
     if hair_in:
@@ -947,6 +948,8 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     if no_rig_hair:
         src.unlink(missing_ok=True)  # a working file: the packed files carry the hair
     report = json.loads((sc.dir / "report.json").read_text())
+    if src.name.endswith("_soft.glb"):
+        await in_thread(_soft_curves, sc, src)
     hr = report.get("hair_material") or None
     if hair_in:
         glbs = [sc.dir / f"{name}.glb", sc.dir / f"{name}_godot.glb"] + [Path(p) for p in (report.get("glb_lods") or {}).values()]
@@ -983,6 +986,20 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
                    collider_triangles_max=report.get("collider_triangles_max"), collider_seconds=col_plan.get("seconds"),
                    openings=col_plan.get("openings"), collider_error=col_plan.get("error"))
     return report
+
+
+def _soft_curves(sc: StageContext, soft_glb: Path) -> None:
+    """soft_curves.json for the Unity importer, and the exact curves in every packed GLB (vgac/softexport.py)."""
+    from .. import softexport
+
+    curves = softexport.read_curves(soft_glb)
+    if not curves["clips"]:
+        return
+    path = sc.dir / "soft_curves.json"
+    path.write_text(json.dumps(curves), encoding="utf-8")
+    sc.register("soft_curves", path)
+    for glb in sc.dir.glob("*.glb"):
+        softexport.write_into(glb, curves)
 
 
 def _speed_scale(sc: StageContext, humanoid: bool) -> float | None:
@@ -1055,6 +1072,9 @@ def _unity_args(sc: StageContext, params: dict[str, Any], name: str) -> tuple[di
     ci = Path(sc.dir) / "anim_clips.json"
     if ci.is_file():
         args["-vgacClipInfo"] = ci
+    sm = Path(sc.dir) / "soft_curves.json"
+    if sm.is_file():
+        args["-vgacSoft"] = sm  # soft motion: the importer adds the curves to the clips the prefab plays (Version 34)
     sj = Path(sc.dir) / "sockets.json"
     if sj.is_file():
         args["-vgacSockets"] = sj
@@ -1852,6 +1872,11 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     pack_report = await steptime.run(sc, "pack", _pack(sc, params, name))
     if not items.is_held_item(sc):
         await steptime.run(sc, "equip", items.equip(sc, name))  # attachments.json, the item files and <name>_equipped.glb
+        curves, worn = sc.dir / "soft_curves.json", sc.dir / f"{name}_equipped.glb"
+        if curves.is_file() and worn.is_file():
+            from .. import softexport
+
+            softexport.write_into(worn, json.loads(curves.read_text(encoding="utf-8")))
     unity_report = await steptime.run(sc, "unity", _unity(sc, params, name))
     if unity_report and unity_report.get("ok"):
         howto = unity_howto(unity_report.get("prefab", ""), unity_report.get("controller"))
@@ -1920,7 +1945,7 @@ def write_provenance(sc: StageContext, name: str) -> Path:
     return path
 
 
-DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
+DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "soft_curves", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
                 "hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_metallic_smoothness", "hair_orm", "readme",
                 "height", "tile_preview", "sprite_atlas", "zip")
 

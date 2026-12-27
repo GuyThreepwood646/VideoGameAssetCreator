@@ -1234,10 +1234,10 @@ export const api = {
   addSoftMotion: (vid: string, body: { preset?: 'off' | 'subtle' | 'bouncy'; spots?: SoftSpot[]; auto_suggest?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/soft-motion`, body),
   getSoftSpots: (vid: string) =>
-    get<{ spots: SoftSpot[]; saved: boolean; enabled: boolean; baked: boolean; solver_available: boolean }>(`/api/versions/${vid}/soft-spots`),
+    get<{ spots: SoftSpot[]; saved: boolean; enabled: boolean; baked: boolean; preset: 'subtle' | 'bouncy'; solver_available: boolean }>(`/api/versions/${vid}/soft-spots`),
   suggestSoftSpots: (vid: string) =>
     post<{ spots: SoftSpot[]; count: number; solver_available: boolean }>(`/api/versions/${vid}/soft-spots/suggest`),
-  saveSoftSpots: (vid: string, body: { spots?: SoftSpot[]; enabled?: boolean }) =>
+  saveSoftSpots: (vid: string, body: { spots?: SoftSpot[]; enabled?: boolean; preset?: 'subtle' | 'bouncy' }) =>
     put<{ saved: boolean; count: number; spots: SoftSpot[]; enabled: boolean }>(`/api/versions/${vid}/soft-spots`, body),
   export3dPrint: (vid: string, body: { height_mm?: number; format?: '3mf' | 'stl'; y_up_to_z_up?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/export-3dprint`, body),

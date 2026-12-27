@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial import cKDTree
 
-from . import face, library, soft_tissue
+from . import declared_parts, face, library, soft_tissue
 from .glb_compress import parse_glb
 
 log = logging.getLogger(__name__)
@@ -52,11 +53,13 @@ def soft_glb_of(anim_glb: Path) -> Path:
 def read_sidecar(anim_glb: Path) -> dict[str, Any]:
     spots = soft_tissue.load_spots_sidecar(sidecar_of(anim_glb))
     try:
-        source = json.loads(sidecar_of(anim_glb).read_text(encoding="utf-8")).get("source")
+        doc = json.loads(sidecar_of(anim_glb).read_text(encoding="utf-8"))
+        source, preset = doc.get("source"), doc.get("preset")
     except (OSError, ValueError, AttributeError):
-        source = None
+        source = preset = None
     # a sidecar from before this module was a person's own save
-    return {"spots": spots, "source": source or ("person" if spots else None)}
+    return {"spots": spots, "source": source or ("person" if spots else None),
+            "preset": preset if preset in soft_tissue.SOFTNESS_PRESETS else "subtle"}
 
 
 def lineage_file(db: Any, version: Any, key: str, stages: tuple[str, ...], settings: Any) -> Path | None:
@@ -165,14 +168,8 @@ def evaluate(db: Any, version: Any, asset: Any, category: dict[str, Any], settin
     evidence = Evidence(anim_glb, lineage_file(db, version, "glb", ("prep",), settings),
                         lineage_file(db, version, "metallic", ("rig", "prep", "mesh"), settings),
                         lineage_file(db, version, "hair_points", ("rig", "prep", "mesh"), settings))
-    stiff: list[list[float]] = []
-    parts = library.version_file(version, "parts", settings)
-    if parts is not None and parts.is_file():
-        try:
-            stiff = [p["location"] for p in json.loads(parts.read_text(encoding="utf-8"))
-                     if p.get("kind") == "stiff" and p.get("location")]
-        except (OSError, ValueError, AttributeError, TypeError):
-            pass
+    rows = declared_parts.read_placed(library.version_file(version, "parts", settings))
+    stiff = [point for part in declared_parts.for_stiff(rows) for point in part["locations"]]
     out = []
     for spot in spots:
         seen = evidence.at(spot)
@@ -183,19 +180,29 @@ def evaluate(db: Any, version: Any, asset: Any, category: dict[str, Any], settin
 
 
 def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle") -> dict[str, Any]:
-    """`<anim>_soft.glb` from the applied spots; an earlier copy is removed first, so none is ever stale."""
+    """`<anim>_soft.glb` from the applied spots. The new copy replaces the old one only when the bake succeeds; with
+    nothing to apply the old one is removed, so none is ever stale."""
     out = soft_glb_of(anim_glb)
-    out.unlink(missing_ok=True)
-    out.with_suffix(".soft.json").unlink(missing_ok=True)
     applied = [s for s in spots if s.get("applied", True)]
-    if not applied:
-        return {"applied": False, "reason": "no spot applies"}
-    return soft_tissue.apply_soft_motion(anim_glb, out, applied, preset=preset)
+    new = out.with_name(f"{out.stem}.new.glb")
+    try:
+        record = soft_tissue.apply_soft_motion(anim_glb, new, applied, preset=preset) if applied else {
+            "applied": False, "reason": "no spot applies"}
+        if record["applied"]:
+            os.replace(new, out)
+            record["glb"] = str(out)
+        else:
+            out.unlink(missing_ok=True)
+    finally:
+        new.unlink(missing_ok=True)
+        new.with_suffix(".soft.json").unlink(missing_ok=True)
+    record.pop("sidecar", None)
+    return record
 
 
-def write(anim_glb: Path, spots: list[dict[str, Any]], source: str) -> None:
-    sidecar_of(anim_glb).write_text(json.dumps({"schema_version": 2, "source": source, "spots": spots}, indent=2),
-                                    encoding="utf-8")
+def write(anim_glb: Path, spots: list[dict[str, Any]], source: str, preset: str = "subtle") -> None:
+    sidecar_of(anim_glb).write_text(json.dumps({"schema_version": 2, "source": source, "preset": preset, "spots": spots},
+                                               indent=2), encoding="utf-8")
 
 
 def run(db: Any, version: Any, asset: Any, category: dict[str, Any], settings: Any, anim_glb: Path) -> dict[str, Any]:
@@ -213,9 +220,8 @@ def run(db: Any, version: Any, asset: Any, category: dict[str, Any], settings: A
         if asset.soft_motion is False:
             soft_glb_of(anim_glb).unlink(missing_ok=True)
             return {**record, "reason": "soft motion is off for this asset"}
-        record.update(bake(anim_glb, spots))
+        record.update(bake(anim_glb, spots, preset=saved["preset"]))
         record.pop("glb", None)
-        record.pop("sidecar", None)
         record["spots"] = [{k: s.get(k) for k in ("name", "applied", "reason")} for s in spots]
         record["applied_spots"] = sum(bool(s.get("applied", True)) for s in spots) if record["applied"] else 0
     except Exception as e:  # noqa: BLE001

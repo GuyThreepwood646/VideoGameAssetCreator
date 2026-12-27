@@ -111,6 +111,18 @@ arms = [o for o in bpy.context.scene.objects if o.type == "ARMATURE"]
 if not meshes:
     raise SystemExit("no mesh")
 
+# Soft motion: the shape keys travel, their animation does not. The exporters mix key animation between clips, so
+# vgac/softexport.py writes the exact curves afterwards; before the LODs, or each duplicate would copy an action.
+for _o in meshes:
+    _k = _o.data.shape_keys
+    if _k is not None:
+        _k.animation_data_clear()
+        for _kb in _k.key_blocks[1:]:
+            _kb.value = 0.0
+for _a in list(bpy.data.actions):
+    if len(getattr(_a, "slots", [])) and all(s.target_id_type == "KEY" for s in _a.slots):
+        bpy.data.actions.remove(_a)
+
 
 def _pivot_of(o):
     """The '<part>_<n>_Pivot' node a moving piece hangs under (blender/moving_parts.py, WP-29), else None."""

@@ -9,7 +9,7 @@
 //      [-vgacCategory <category>] [-vgacColliders <colliders.json>]
 //      [-vgacNormalMap on|off]
 //      [-vgacSockets <sockets.json>] [-vgacAttachments <attachments.json>] [-vgacHair on] [-vgacHairShader vgac|lit]
-//      [-vgacSprings <springs.json>] [-vgacHairCutout on] [-vgacHairTwoSided on] [-vgacLodHeights 0.6,0.3,0.12,0.03]
+//      [-vgacSoft <soft_curves.json>] [-vgacSprings <springs.json>] [-vgacHairCutout on] [-vgacHairTwoSided on] [-vgacLodHeights 0.6,0.3,0.12,0.03]
 // Expects in <dir>: <name>.fbx (meshes named <name>_LOD0..n, optional collision meshes <name>_collider_00.._nn or
 // <name>_collider_mesh (older files: <name>_collider), optional armature), textures
 // base_color.png, normal.png, metallic.png, roughness.png, ao.png and T_<name>_MetallicSmoothness.png (any subset).
@@ -156,7 +156,7 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "33";
+    public const string Version = "34";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
 
@@ -213,6 +213,7 @@ public static class VgacImport
         public List<int> lodTriangles = new List<int>();
         public List<float> lodSwitchHeights = new List<float>();  // Version 25: each level's screenRelativeTransitionHeight as set
         public int bones;
+        public int softClips;                 // Version 34: clips that carry soft-motion blend shape curves
         public string avatar = "";
         public bool humanoidValid;
         public string avatar_mapping = "";     // explicit | auto | generic | none
@@ -396,7 +397,7 @@ public static class VgacImport
     {
         public string root = "Assets/VGAC";    // -vgacRoot: the folder that holds <Name>/ (Version 28)
         public bool showcase = true;           // -vgacShowcase off: no preview scene (Version 28)
-        public string input, name, category = "", hitboxes, movementShape, clipInfo, clips, colliders, sockets, attachments, springs, fingerLimits;
+        public string input, name, category = "", hitboxes, movementShape, clipInfo, clips, colliders, sockets, attachments, springs, fingerLimits, soft;
         public string drive;                   // -vgacDrive: drive.json (Version 31)
         public bool humanoid, keepPose;
         public bool normalMap = true;
@@ -442,6 +443,7 @@ public static class VgacImport
                 attachments = F("-vgacAttachments"),
                 springs = F("-vgacSprings"),
                 drive = F("-vgacDrive"),
+                soft = F("-vgacSoft"),
                 scale = ParseFloat(A("-vgacScale"), 1f),
                 speedScale = ParseFloat(A("-vgacSpeedScale"), 1f),
                 lodHeights = ParseFloats(A("-vgacLodHeights")),
@@ -820,6 +822,8 @@ public static class VgacImport
                 report.clipCount = clipSet.Count;
             }
             report.controller.applyRootMotion = animator.applyRootMotion;
+            var softCtrl = animator.runtimeAnimatorController as AnimatorController;
+            if (a.soft != null && softCtrl != null) AddSoftMotion(softCtrl, a.soft, assetDir, fbxPath, sidecarClips, instance.transform, report);
 
             var prefabPath = assetDir + "/" + name + ".prefab";
             // An FBX with material slots (the hair's own material) is imported again by the clip settings above, which
@@ -2363,7 +2367,7 @@ public static class VgacImport
     // anim_clips.json from the rig stage (procanim.py): the loop flag per clip, which the GLB and FBX do not carry.
     [Serializable] class SidecarClip { public string name = ""; public bool loop; public bool hold_last; public bool in_place = true; public bool added; public string source = "";
         public float speed_mps = -1f; public string speed_method = ""; public int hit_frame = -1; public float hit_time = -1f; public string hit_end = "";
-        public int fbx_first = -1; public int fbx_last = -1; }  // Version 23: a moving part's clip on the FBX's one take
+        public int fbx_first = -1; public int fbx_last = -1; public string from = ""; }  // from: the library action  // Version 23: a moving part's clip on the FBX's one take
 
     static HashSet<string> AddedClips(Dictionary<string, SidecarClip> side) =>
         side == null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -2703,6 +2707,85 @@ public static class VgacImport
             .OrderBy(x => x.w.Count(t => !want.Contains(t) && !NeutralWords.Contains(t)))
             .ThenBy(x => x.c.name.Length).ThenBy(x => x.c.name, StringComparer.Ordinal)
             .Select(x => x.c).FirstOrDefault();
+    }
+
+    [Serializable] class SoftClip { public string name; public float[] times; public float[] weights; }
+    [Serializable] class SoftDoc { public string[] shapes; public SoftClip[] clips; }
+
+    // Version 34: soft motion. soft_curves.json holds each clip's blend shape weights (0..1, frames x shapes). Every clip
+    // the controller plays gets a copy with those curves added: the model's own clips by name, and the shared library's by
+    // the library action the sidecar says each move came from (a humanoid plays those, and they never had the curves).
+    static void AddSoftMotion(AnimatorController ctrl, string json, string assetDir, string ownFbx,
+                              Dictionary<string, SidecarClip> side, Transform root, Report report)
+    {
+        SoftDoc doc = null;
+        try { doc = JsonUtility.FromJson<SoftDoc>(File.ReadAllText(json)); }
+        catch (Exception e) { report.warnings.Add("soft motion curves unreadable: " + e.Message); }
+        var smr = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+            .FirstOrDefault(r => r.sharedMesh != null && r.sharedMesh.blendShapeCount > 0);
+        if (doc?.clips == null || smr == null) { report.warnings.Add("soft motion skipped: no blend shapes in the model or no curves"); return; }
+        var names = Enumerable.Range(0, smr.sharedMesh.blendShapeCount).Select(smr.sharedMesh.GetBlendShapeName).ToList();
+        var target = AnimationUtility.CalculateTransformPath(smr.transform, root);
+        var dir = assetDir + "/soft";
+        AssetDatabase.DeleteAsset(dir);
+        AssetDatabase.CreateFolder(assetDir, "soft");
+        var made = new Dictionary<AnimationClip, AnimationClip>();
+
+        AnimationClip With(AnimationClip clip)
+        {
+            if (clip == null) return clip;
+            if (made.TryGetValue(clip, out var done)) return done;
+            var key = ShortName(clip.name);
+            if (AssetDatabase.GetAssetPath(clip) != ownFbx && side != null)
+                key = side.Where(s => s.Value.from == key).Select(s => s.Key).FirstOrDefault() ?? key;
+            var curves = doc.clips.FirstOrDefault(c => string.Equals(c.name, key, StringComparison.OrdinalIgnoreCase));
+            var copy = clip;
+            if (curves != null)
+            {
+                copy = UnityEngine.Object.Instantiate(clip);
+                copy.name = clip.name;
+                for (int s = 0; s < doc.shapes.Length; s++)
+                {
+                    var shape = names.FirstOrDefault(n => n.EndsWith(doc.shapes[s], StringComparison.Ordinal));
+                    if (shape == null) continue;
+                    var keys = curves.times.Select((t, i) => new Keyframe(t, 100f * curves.weights[i * doc.shapes.Length + s])).ToArray();
+                    var curve = new AnimationCurve(keys);
+                    for (int i = 0; i < curve.length; i++)
+                    {
+                        AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+                        AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+                    }
+                    AnimationUtility.SetEditorCurve(copy, EditorCurveBinding.FloatCurve(target, typeof(SkinnedMeshRenderer), "blendShape." + shape), curve);
+                }
+                AssetDatabase.CreateAsset(copy, dir + "/" + made.Count + "_" + string.Concat(key.Split(Path.GetInvalidFileNameChars())) + ".anim");
+                report.softClips++;
+            }
+            made[clip] = copy;
+            return copy;
+        }
+
+        Motion Swap(Motion m)
+        {
+            if (m is AnimationClip clip) return With(clip);
+            if (m is BlendTree tree)
+            {
+                var children = tree.children;
+                for (int i = 0; i < children.Length; i++) children[i].motion = Swap(children[i].motion);
+                tree.children = children;
+            }
+            return m;
+        }
+
+        void Walk(AnimatorStateMachine machine)
+        {
+            foreach (var s in machine.states) s.state.motion = Swap(s.state.motion);
+            foreach (var sub in machine.stateMachines) Walk(sub.stateMachine);
+        }
+
+        foreach (var layer in ctrl.layers) Walk(layer.stateMachine);
+        EditorUtility.SetDirty(ctrl);
+        AssetDatabase.SaveAssets();
+        if (report.softClips == 0) report.warnings.Add("soft motion: no clip of the controller matched the curves");
     }
 
     static AnimatorController BuildController(string path, List<AnimationClip> clips, bool humanoid, float speedScale, ControllerInfo info,

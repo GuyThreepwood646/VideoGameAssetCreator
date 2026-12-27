@@ -2718,11 +2718,12 @@ def _carry_soft_spots(sc: StageContext) -> None:
             if p is None:
                 continue
             saved = softgate.read_sidecar(p)
-            spots = saved["spots"]
-            if saved["source"] == "person" and spots:
-                softgate.write(target_glb, spots, "person")
-                sc.set_metrics(soft_spots_carried=len(spots))
-                return
+            if saved["source"] is None:
+                continue
+            if saved["source"] == "person":  # an emptied list too: the person removed every spot
+                softgate.write(target_glb, saved["spots"], "person", saved["preset"])
+                sc.set_metrics(soft_spots_carried=len(saved["spots"]))
+            return
 
 
 async def _soft_motion(sc: StageContext) -> None:
