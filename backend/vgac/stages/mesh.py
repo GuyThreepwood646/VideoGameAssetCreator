@@ -874,14 +874,12 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
         metrics["dilate_error"] = str(e)[:300]
     if match_to is not None and maps.get("base_color") is not None:
         try:
-            sc.progress(0.77, "Matching the lightness and colour to the picture")
+            sc.progress(0.77, "Matching the lightness to the picture")
             view = "front" if views else redo.used(sc.version).get("input_view")
-            four_view = bool(views) and sc.category.get("builder_default") == "pixal3d"  # chroma and region passes: four-view humanoid only
             step1 = lightness_step1(sc)
             metrics["lightness_match"] = await heavywork.to_thread(colourmatch.match_base_colour, Path(glb), Path(match_to),
                                                               Path(maps["base_color"]), view=view, step1=step1,
-                                                              route=meshgeom.route_of(sc.asset.category),
-                                                              chroma=four_view, regions=four_view)
+                                                              route=meshgeom.route_of(sc.asset.category))
         except Exception as e:  # noqa: BLE001  (not matched: the base colour stays as built)
             metrics["lightness_match"] = {"applied": False, "reason": "error", "error": str(e)[:300]}
     match = None
