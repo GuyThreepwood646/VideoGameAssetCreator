@@ -31,3 +31,16 @@ platforms:
     texture: 4096
     lod_reference_height_px: 1440
     lod_screen_heights: [0.45, 0.225, 0.09, 0.0225]
+  # The highest option: no triangle limit (0 means none, and no code path falls back to a count for it), 4096 px textures,
+  # no reduced copies, and the detail switches on. lod_screen_heights are the same pixel sizes on a 2160 px screen.
+  - id: max_detail
+    label: Max detail
+    unlimited: true
+    triangles_character: 0
+    triangles_prop: 0
+    texture: 4096
+    upsample: 1536
+    lod_reference_height_px: 2160
+    lod_screen_heights: [0.3, 0.15, 0.06, 0.015]
+    lod_ratios: []
+    defaults: {ultra_detail: true, surface_calm: true}

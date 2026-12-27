@@ -233,7 +233,7 @@ styles:
       negative: "cartoon, anime, painting, illustration, outlines, text, logos, watermark"
     plain: the most detail your platform allows, lit evenly so it reacts to your game's lights, with real-world colours, metal and shine.
     # Shown with the recipe when the platform is not one of these: the look needs detail to read as real.
-    recommend_platforms: [pc_mid, high]
+    recommend_platforms: [pc_mid, high, max_detail]
     platform_note: Photoreal shows best on PC or Showcase; with Phone budgets it will look softer.
     prompt_block: >-
       A sharp studio product photograph taken for a 3D scanning reference, the real physical subject

@@ -254,8 +254,9 @@ def _worked_values(db: Any, v: Any, asset: Any) -> dict[str, list[Any]]:
         from . import headgraft, headtris
         from .stages import mesh
 
-        full = mesh.default_target_faces(budget.get("triangles"))
-        by_recipe = mesh.recipe_target_faces(rec, budget.get("triangles"))
+        unlimited = bool(budget.get("unlimited"))
+        full = mesh.default_target_faces(budget.get("triangles"), unlimited)
+        by_recipe = mesh.recipe_target_faces(rec, budget.get("triangles"), unlimited)
         add("target_faces", full, by_recipe, headtris.room_target(full), headtris.room_target(by_recipe))
         if params.get("target_faces_source") == "recipe":
             add("target_faces", params.get("target_faces"))
@@ -290,7 +291,7 @@ def _worked_values(db: Any, v: Any, asset: Any) -> dict[str, list[Any]]:
             add(name, val)
         add("hitbox_regions", [])
     elif stage == "export":
-        add("lods", list(cat.get("lod_ratios") or [0.5, 0.25]))
+        add("lods", reference.lod_ratios(platform, asset.category))
         add("formats", ["fbx", "glb"])
         add("sprite_directions", 8)
         add("sprite_size", 128)

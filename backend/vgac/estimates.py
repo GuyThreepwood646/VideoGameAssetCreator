@@ -237,7 +237,7 @@ def suggest_with_history(db: Session, result: dict[str, Any], category: str, pla
         if not got:
             basis[stage] = "default"
             continue
-        est[stage] = max(got[0], default) if (stage == "mesh" and platform == "high") else got[0]
+        est[stage] = max(got[0], default) if (stage == "mesh" and platform in ("high", "max_detail")) else got[0]
         basis[stage] = "history"
     return {**result, "estimates": est, "estimate_basis": basis,
             "total_minutes": max(1, round(sum(est.values()) / 60))}

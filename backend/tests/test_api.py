@@ -77,7 +77,7 @@ def test_reference_endpoints(client):
     cat = client.get("/api/categories").json()[0]
     assert set(cat) >= {"id", "label", "rig_engine", "symmetric", "pose_block", "size_m", "parts_default", "budgets"}
     assert len(client.get("/api/styles").json()) == 6
-    assert [p["id"] for p in client.get("/api/platforms").json()] == ["mobile_low", "pc_mid", "high"]
+    assert [p["id"] for p in client.get("/api/platforms").json()] == ["mobile_low", "pc_mid", "high", "max_detail"]
     st = client.get("/api/stages").json()
     assert [s["id"] for s in st] == ["concept", "turnaround", "mesh", "prep", "rig", "export"]
     h = client.get("/api/health").json()

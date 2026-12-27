@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
-KEYS = r"(?:concept|turnaround|mesh|prep|rig|export|mobile_low|pc_mid|high)"
+KEYS = r"(?:concept|turnaround|mesh|prep|rig|export|mobile_low|pc_mid|high|max_detail)"
 SKIP_DIRS = {"mock"}
 SKIP_FILES = {"api.ts"}
 

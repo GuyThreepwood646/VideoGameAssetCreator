@@ -577,6 +577,12 @@ def _schema(stage: str) -> list[dict[str, Any]]:
 
             if not ultra_detail.available():
                 continue  # the Ultra Detail weights are an extra download: the switch shows only once they are in place
+        if stage == "prep" and entry["name"] in ("ultra_detail", "surface_calm"):
+            # Platforms that switch a clean-up option on by default (platforms.yaml `defaults`): the form starts there.
+            by_platform = {p["id"]: {"default": bool(p["defaults"][entry["name"]])} for p in platforms()
+                           if entry["name"] in (p.get("defaults") or {})}
+            if by_platform:
+                entry = {**entry, "by_platform": by_platform}
         if stage == "prep" and entry["name"] == "size_m":
             entry = {**entry, "by_category": {cid: size_spec(cid) for cid in entry.get("categories") or []}}
         out.append(entry)
@@ -617,15 +623,55 @@ def inherited_params(stage: str, parent_params: dict[str, Any] | None) -> dict[s
     return out
 
 
-def budget(category_id: str, platform_id: str) -> dict[str, int]:
-    """Triangle and texture budget for a category on a platform, falling back to the platform table."""
+def budget(category_id: str, platform_id: str) -> dict[str, int | bool]:
+    """Triangle and texture budget for a category on a platform, falling back to the platform table. A platform with
+    `unlimited: true` (Max detail) has triangles 0 and "unlimited": True: no triangle limit, and no code may read the 0
+    as a count (stages/mesh.py default_target_faces). The key is only present for such a platform."""
     c = category(category_id)
+    p = platform(platform_id)
     b = (c.get("budgets") or {}).get(platform_id)
     if b:
-        return {"triangles": int(b.get("triangles", 0)), "texture": int(b.get("texture", 2048))}
-    p = platform(platform_id)
-    is_character = c.get("rig_engine", "none") != "none"
-    return {"triangles": int(p["triangles_character"] if is_character else p["triangles_prop"]), "texture": int(p["texture"])}
+        out: dict[str, int | bool] = {"triangles": int(b.get("triangles", 0)), "texture": int(b.get("texture", 2048))}
+    else:
+        is_character = c.get("rig_engine", "none") != "none"
+        out = {"triangles": int(p["triangles_character"] if is_character else p["triangles_prop"]), "texture": int(p["texture"])}
+    if p.get("unlimited"):
+        out["unlimited"] = True
+    return out
+
+
+def prep_defaults(platform_id: str | None, category_id: str | None) -> dict[str, bool]:
+    """The clean-up switches a platform turns on by default for a category (platforms.yaml `defaults`), only those the
+    category offers. Empty for the three platforms that set none, so their settings are unchanged."""
+    if not platform_id:
+        return {}
+    try:
+        wanted = platform(platform_id).get("defaults") or {}
+    except KeyError:
+        return {}
+    cat = category(category_id) if category_id else {}
+    allowed = {p["name"]: p.get("categories") for p in STAGE_SCHEMAS["prep"]}
+    out: dict[str, bool] = {}
+    for name, on in wanted.items():
+        if name not in allowed:
+            continue
+        cats = allowed[name]
+        if cats is not None and category_id and category_id not in cats:
+            continue
+        out[name] = bool(on)
+    return out
+
+
+def lod_ratios(platform_id: str | None, category_id: str) -> list[float]:
+    """The reduced copies a platform ships (platforms.yaml `lod_ratios`, [] for none), else the category's, else the
+    two-copy default. Only the platform row decides when it sets the key."""
+    if platform_id:
+        try:
+            if "lod_ratios" in platform(platform_id):
+                return [float(x) for x in platform(platform_id)["lod_ratios"] or []]
+        except KeyError:
+            pass
+    return list(category(category_id).get("lod_ratios") or [0.5, 0.25])
 
 
 def style_presets() -> list[dict[str, Any]]:
@@ -672,7 +718,7 @@ def painter(lock: dict[str, Any], style_id: str | None, platform_id: str | None)
     preset = next((p["style_lock"] for p in style_presets() if p["id"] == lock.get("preset")), None) or {}
     if own and own != preset.get("model"):
         return own, "project"
-    if style_id == "painted" and platform_id == "high":
+    if style_id == "painted" and platform_id in ("high", "max_detail"):
         return "zbase", "showcase"
     return s.get("model") or own or "zturbo", "look"
 
@@ -955,15 +1001,20 @@ def recipe(style_id: str, category_id: str, platform_id: str, strict: bool = Tru
     scale = float(mesh_raw.get("triangle_scale") or 1.0)
     floor = int(mesh_raw.get("triangle_floor") or 0)
     tris_budget = int(budget_.get("triangles") or 0)
+    unlimited = bool(budget_.get("unlimited"))
     tris = min(tris_budget, max(floor, int(round(tris_budget * scale)))) if tris_budget else None
     tex_budget = int(budget_.get("texture") or 2048)
     cap = mesh_raw.get("texture_cap")
     tex = min(int(cap), tex_budget) if cap else tex_budget
+    # A platform's own upsample (Max detail: 1536) raises the look's; the other platforms set none.
+    upsample = int(mesh_raw.get("upsample") or 1024)
+    if platform(platform_id).get("upsample"):
+        upsample = max(upsample, int(platform(platform_id)["upsample"]))
     mesh = {"triangle_scale": scale, "triangle_floor": floor, "triangles": tris, "budget_triangles": tris_budget or None,
             "texture_cap": int(cap) if cap else None, "texture": tex, "budget_texture": tex_budget,
             "normal_map": bool(mesh_raw.get("normal_map", True)),
             # Detail level of the 3D builder: 1536 is several times slower and only worth it for the Photoreal look.
-            "upsample": 1536 if int(mesh_raw.get("upsample") or 1024) >= 1536 else 1024}
+            "upsample": 1536 if upsample >= 1536 else 1024}
     # A look that sets them (Retro 64, Low-poly): a fixed triangle ceiling whatever the platform, and a bake size above
     # the shipped texture (the 3D step bakes and the clean-up paints at it; the colour is shrunk to `texture` at the end).
     # Left out of the recipe otherwise, so every other look's recipe and its digest stay as they were.
@@ -972,6 +1023,9 @@ def recipe(style_id: str, category_id: str, platform_id: str, strict: bool = Tru
         mesh["triangle_cap"] = int(tcap)
         if tris:
             mesh["triangles"] = max(min(floor, tris_budget), min(tris, int(tcap)))
+        elif unlimited:
+            # No platform limit: the look's own ceiling is the triangle count (the build and the clean-up both read it).
+            mesh["triangles"] = int(tcap)
     # triangle floor (trifloor.py): the allowed surface error in picture pixels and the picture's width in pixels
     if mesh_raw.get("floor_error_px"):
         mesh["floor_error_px"] = float(mesh_raw["floor_error_px"])

@@ -38,7 +38,7 @@ def test_styles_and_platforms():
         assert s["prompt_block"]
     assert reference.style("painted")["model"] == "zturbo"
     plats = reference.platforms()
-    assert [p["id"] for p in plats] == ["mobile_low", "pc_mid", "high"]
+    assert [p["id"] for p in plats] == ["mobile_low", "pc_mid", "high", "max_detail"]
     for p in plats:
         assert set(p) >= {"id", "label", "triangles_character", "triangles_prop", "texture"}
 

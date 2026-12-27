@@ -43,7 +43,7 @@ export const categories: Category[] = [
     size_label: 'How tall is it?',
     size_hint: 'In metres, from the ground to the top of the head. A person is about 1.8 m.',
     parts_default: [],
-    budgets: { mobile_low: { triangles: 8000, texture: 1024 }, pc_mid: { triangles: 30000, texture: 2048 }, high: { triangles: 80000, texture: 4096 } },
+    budgets: { mobile_low: { triangles: 8000, texture: 1024 }, pc_mid: { triangles: 30000, texture: 2048 }, high: { triangles: 80000, texture: 4096 }, max_detail: { triangles: 0, texture: 4096 } },
     // The real lists ship empty until the in-app trial fills them; the mock fills two looks so the pages can be seen.
     complete: {
       part: ['painted', 'realistic_pbr'],
@@ -71,7 +71,7 @@ export const categories: Category[] = [
     size_hint: 'In metres, from the nose to the tip of the tail. A wolf is about 1.8 m; a horse about 3 m.',
     size_word: 'long',
     parts_default: [],
-    budgets: { mobile_low: { triangles: 6000, texture: 1024 }, pc_mid: { triangles: 24000, texture: 2048 }, high: { triangles: 60000, texture: 4096 } },
+    budgets: { mobile_low: { triangles: 6000, texture: 1024 }, pc_mid: { triangles: 24000, texture: 2048 }, high: { triangles: 60000, texture: 4096 }, max_detail: { triangles: 0, texture: 4096 } },
   },
   {
     id: 'winged',
@@ -85,7 +85,7 @@ export const categories: Category[] = [
     size_hint: 'In metres, wing tip to wing tip. A hawk is about 1.2 m; a horse-sized dragon about 8 m.',
     size_word: 'across',
     parts_default: [],
-    budgets: { mobile_low: { triangles: 6000, texture: 1024 }, pc_mid: { triangles: 24000, texture: 2048 }, high: { triangles: 60000, texture: 4096 } },
+    budgets: { mobile_low: { triangles: 6000, texture: 1024 }, pc_mid: { triangles: 24000, texture: 2048 }, high: { triangles: 60000, texture: 4096 }, max_detail: { triangles: 0, texture: 4096 } },
   },
   {
     id: 'vehicle',
@@ -99,7 +99,7 @@ export const categories: Category[] = [
     size_hint: 'In metres, front to back. A car is about 4.5 m; a tank about 7 m.',
     size_word: 'long',
     parts_default: ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr', 'turret'],
-    budgets: { mobile_low: { triangles: 5000, texture: 1024 }, pc_mid: { triangles: 20000, texture: 2048 }, high: { triangles: 50000, texture: 4096 } },
+    budgets: { mobile_low: { triangles: 5000, texture: 1024 }, pc_mid: { triangles: 20000, texture: 2048 }, high: { triangles: 50000, texture: 4096 }, max_detail: { triangles: 0, texture: 4096 } },
     // No change list: a whole vehicle changed in words lost its trial and keeps today's route.
     complete: {
       part: ['painted', 'realistic_pbr'],
@@ -127,7 +127,7 @@ export const categories: Category[] = [
     size_hint: 'In metres, along its longest side. A barrel is about 0.9 m tall.',
     size_word: 'across',
     parts_default: [],
-    budgets: { mobile_low: { triangles: 800, texture: 512 }, pc_mid: { triangles: 3000, texture: 1024 }, high: { triangles: 10000, texture: 2048 } },
+    budgets: { mobile_low: { triangles: 800, texture: 512 }, pc_mid: { triangles: 3000, texture: 1024 }, high: { triangles: 10000, texture: 2048 }, max_detail: { triangles: 0, texture: 4096 } },
   },
   {
     id: 'prop_articulated',
@@ -141,7 +141,7 @@ export const categories: Category[] = [
     size_hint: 'In metres, along its longest side. A chest is about 0.9 m wide; a door about 2.1 m tall.',
     size_word: 'across',
     parts_default: ['lid'],
-    budgets: { mobile_low: { triangles: 1200, texture: 512 }, pc_mid: { triangles: 5000, texture: 1024 }, high: { triangles: 15000, texture: 2048 } },
+    budgets: { mobile_low: { triangles: 1200, texture: 512 }, pc_mid: { triangles: 5000, texture: 1024 }, high: { triangles: 15000, texture: 2048 }, max_detail: { triangles: 0, texture: 4096 } },
   },
   {
     id: 'environment',
@@ -156,7 +156,7 @@ export const categories: Category[] = [
     size_label: 'Size on the grid',
     size_hint: 'Rounded to whole grid squares; pick a footprint and a height below.',
     parts_default: [],
-    budgets: { mobile_low: { triangles: 1500, texture: 1024 }, pc_mid: { triangles: 6000, texture: 2048 }, high: { triangles: 20000, texture: 4096 } },
+    budgets: { mobile_low: { triangles: 1500, texture: 1024 }, pc_mid: { triangles: 6000, texture: 2048 }, high: { triangles: 20000, texture: 4096 }, max_detail: { triangles: 0, texture: 4096 } },
   },
 ]
 
@@ -262,6 +262,7 @@ export const platforms: Platform[] = [
   { id: 'mobile_low', label: 'Mobile (low)', triangles_character: 8000, triangles_prop: 800, texture: 1024 },
   { id: 'pc_mid', label: 'PC (mid)', triangles_character: 30000, triangles_prop: 3000, texture: 2048 },
   { id: 'high', label: 'High end', triangles_character: 80000, triangles_prop: 10000, texture: 4096 },
+  { id: 'max_detail', label: 'Max detail', triangles_character: 0, triangles_prop: 0, texture: 4096, unlimited: true },
 ]
 
 // Your own LoRAs for one picture-edit use, as the backend serves the knob (type edit_addons). api.ts does not list that

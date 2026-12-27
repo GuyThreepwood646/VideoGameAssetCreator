@@ -423,11 +423,26 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             args[0] = src
         if wf.get("triangles") or wf.get("error"):
             sc.set_metrics(winding_fix=wf)
+    # Front-weighted smoothing (surface_calm.py). With no triangle limit on the platform (Max detail) the mesh is not
+    # reduced or re-baked here, so it is smoothed before the normal bake and the bake sees the calmed surface. With a
+    # limit the clean-up reduces the mesh, so the smoothing stays after the bake, where it always ran; that order is
+    # unchanged for the other platforms. The head yaw is taken on the unturned mesh: prep turns it by face_yaw_applied.
+    calm_on = bool(_switch(params, "surface_calm", sc.platform, sc.asset.category))
+    calm_first = calm_on and sc.asset.category == "humanoid" and not int(tri_limit.get("limit") or 0)
+    if calm_first:
+        raw_yaw = float(face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg"))) - float(facing_.get("face_yaw_applied") or 0)
+        calm_src = sc.dir / "surface_calm.glb"
+        with steptime.part(sc, "surface_calm"):
+            calm_rep = await asyncio.to_thread(surface_calm.calm_glb, src, calm_src, head_yaw_deg=raw_yaw)
+        if calm_rep.get("applied"):
+            src = calm_src
+            args[0] = src
+        sc.set_metrics(surface_calm=calm_rep)
     # Ultra Detail (vgac/ultra_detail.py, trial, off by default): a dense sculpt of this mesh, made on a held 3D card. It
     # has no texture layout, so it is never the game mesh: it is only the source the normal map is baked from below
     # (blender/prep.py --detail-source), while the other maps still come from the mesh step's own.
     detail_src = None
-    if params.get("ultra_detail"):
+    if _switch(params, "ultra_detail", sc.platform, sc.asset.category):
         from .. import ultra_detail
 
         with steptime.part(sc, "ultra_detail"):
@@ -455,7 +470,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         ud_m = {**((sc.version.metrics or {}).get("ultra_detail") or {}), "normal_baked": bool(report.get("normal_from_detail")),
                 "unreached": (report.get("rebake_unreached_detail") or {}).get("share")}
         sc.set_metrics(ultra_detail=ud_m)
-    if params.get("surface_calm") and sc.asset.category == "humanoid":
+    if calm_on and sc.asset.category == "humanoid" and not calm_first:
         with steptime.part(sc, "surface_calm"):
             calm_rep = await asyncio.to_thread(surface_calm.calm_glb, out, out,
                                                head_yaw_deg=face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg")))
@@ -1270,9 +1285,17 @@ def prep_triangle_limit(rec: dict[str, Any], mesh_params: dict[str, Any] | None,
                                                                 and int(mp.get("target_faces") or 0) != int(platform or 0))
     if chosen and target and int(mp.get("target_faces") or 0) > int(target):
         return {"limit": platform, "source": "platform"}
-    if target and platform and int(target) < int(platform):
+    # A platform with no limit (0): a look's own ceiling is still the limit; with neither, 0 means no limit at all.
+    if target and (budget.get("unlimited") or (platform and int(target) < int(platform))):
         return {"limit": int(target), "source": "recipe"}
     return {"limit": platform, "source": "platform"}
+
+
+def _switch(params: dict[str, Any], name: str, platform: str | None, category: str | None) -> Any:
+    """A clean-up switch: the person's setting when given, else the platform's default for this kind of asset
+    (reference.prep_defaults), else off. The three older platforms set no defaults, so their answers do not change."""
+    value = params.get(name)
+    return reference.prep_defaults(platform, category).get(name, False) if value is None else value
 
 
 async def triangle_floor_plan(sc: StageContext, rec: dict[str, Any], src: Path, mesh_v: Any, tri_limit: dict[str, Any]) -> dict[str, Any] | None:

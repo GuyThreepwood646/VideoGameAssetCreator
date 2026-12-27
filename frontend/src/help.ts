@@ -332,6 +332,7 @@ export const PLATFORM_HELP: Record<string, HelpEntry & { consequence: string }> 
   mobile_low: { ...H('Phone: small and fast', 'For phones and low-end devices.', 'Keeps the model light so it runs smoothly on a phone.', 'mobile_low'), consequence: 'Few triangles and a 1024 px texture: lightest files, least surface detail.' },
   pc_mid: { ...H('PC and console', 'For desktop and current consoles.', 'A good balance of detail and performance.', 'pc_mid'), consequence: 'Medium triangle count and a 2048 px texture: the usual choice.' },
   high: { ...H('Showcase: large', 'For cinematics, trailers and high-end PCs.', 'Maximum detail; heavier files and slower to build.', 'high'), consequence: 'Many triangles and a 4096 px texture: biggest files, most detail.' },
+  max_detail: { ...H('Max detail: no limit', 'For the most faithful models: a close match to your picture, for cinematics and close-up renders.', 'No triangle limit, a 4096 px texture, one full-detail model and no reduced copies; very heavy files and slow to build.', 'max_detail'), consequence: 'No triangle limit, a 4096 px texture and no reduced copies: the largest files and the slowest builds.' },
 }
 
 export function platformPlain(id: string | null | undefined): string {
@@ -1882,7 +1883,7 @@ export function suggestFallback(
   const estimates: Record<string, number> = {}
   for (const s of STAGES) estimates[s] = stageEstimate(s, ref?.stages.find((x) => x.id === s))
   if (model === 'zbase') estimates.concept = Math.max(estimates.concept, 90)
-  if (platform === 'high') estimates.mesh = Math.round(estimates.mesh * 1.5)
+  if (platform === 'high' || platform === 'max_detail') estimates.mesh = Math.round(estimates.mesh * 1.5)
   const styleName = preset?.label?.toLowerCase() ?? style
   const platName = platformPlain(platform).split(':')[0].toLowerCase()
   const reason = `${modelReason(model) || 'it fits this style'}, which suits a ${styleName} look for ${platName}`

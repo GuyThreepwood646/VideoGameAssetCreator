@@ -1917,7 +1917,7 @@ def suggest(category: str, style: str, platform: str, categories: list[dict[str,
     est = {s: STAGE_GUIDE[s]["estimate_seconds"] for s in STAGE_ORDER}
     if category == "material":
         est = {s: MATERIAL_ESTIMATES[s] for s in STAGE_ORDER}
-    if platform == "high":
+    if platform in ("high", "max_detail"):
         est["mesh"] = 600
     if cat.get("rig_engine", "none") == "none":
         est["rig"] = 5
