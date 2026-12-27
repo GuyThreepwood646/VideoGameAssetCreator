@@ -5947,3 +5947,6 @@ textarea::placeholder {
     padding-bottom: var(--s1);
   }
 }
+
+/* The phone panel's firewall command: long, so it wraps (components/PhonePanel.tsx). */
+.phone-command { white-space: pre-wrap; word-break: break-all; user-select: all; }

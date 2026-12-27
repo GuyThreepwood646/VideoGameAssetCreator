@@ -22,13 +22,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import restart as restart_mod
-from . import serverlog
+from . import phone, serverlog
 from . import report as bug_report_mod
 from . import __version__, asset_size, assetdelete, autopilot, cardmem, change_resolve, change_words, compose, declared_parts, describe, estimates, fixes, guidance, handwork, library, lora_defaults, move_gate, own_images, paintsave, partial, people, pipeline, read_change, redo, reference, reshape, shape, safepath, tint
 from .comfy import ComfyClient
@@ -74,9 +73,11 @@ async def lifespan(app: FastAPI):
             log.warning("could not start the graphics engine %s again after the restart: %s", name, e)
     log.info("library at %s, db at %s", settings.library_path, settings.db_path)
     loop_watch = asyncio.create_task(serverlog.watch_loop())  # writes a vgac.loop line when the loop is held
+    await phone.listener.start(app)  # also listen on the Meshnet address for the owner's phone, when turned on (phone.py)
     try:
         yield
     finally:
+        await phone.listener.stop()
         try:
             loop_watch.cancel()
             await loop_watch
@@ -107,6 +108,7 @@ app.include_router(comfy_find.router)  # find and link the person's own ComfyUI;
 app.include_router(comfy_install.router)  # VGAC's own ComfyUI: install, stop, continue, remove, start its engines (comfy_install.py)
 app.include_router(hardware_setup.router)  # read the cards and memory, propose and save the engines and step layout (hardware_setup.py)
 app.include_router(tools_setup.router)  # find, link or get Blender; find or guide Unity (tools_setup.py)
+app.include_router(phone.router)  # the app on the owner's phone over Meshnet (phone.py)
 app.include_router(setup_settings.router)  # write this machine's settings from the setup card (setup_settings.py)
 app.include_router(__import__("vgac.packs", fromlist=["router"]).router)  # get the hair library (and later the animation packs) from inside the app (packs.py)
 
@@ -120,7 +122,8 @@ ALLOWED_ORIGINS = frozenset(
 
 
 def is_allowed_origin(origin: str) -> bool:
-    return origin.lower() in ALLOWED_ORIGINS
+    origin = origin.lower()
+    return origin in ALLOWED_ORIGINS or origin in phone.allowed_origins()  # the phone's page, while it is served
 
 
 app.add_middleware(
@@ -130,9 +133,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# The server only ever listens on loopback; these two close the one remote route left, a web page in the
-# user's browser (DNS rebinding and cross-site requests).
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
+# The server listens on loopback, and on this PC's Meshnet address for the owner's phone only when that is turned on
+# (phone.py). The gate keeps loopback calls to loopback host names (DNS rebinding) and lets only the saved phone use the
+# Meshnet address; the origin check below closes cross-site requests from a page in the user's browser.
+app.add_middleware(phone.Gate)
 app.add_middleware(serverlog.AccessLog)  # outermost: every HTTP request gets a timed vgac.access line
 
 
