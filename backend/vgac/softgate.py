@@ -28,6 +28,7 @@ from scipy.spatial import cKDTree
 
 from . import declared_parts, face, library, soft_tissue
 from .glb_compress import parse_glb
+from .softbody.solver import SMOOTH
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ def decide(spot: dict[str, Any], seen: dict[str, Any], *, allowed: list[str], bo
         return "no hair was found there"
     if name == "hat tip" and not HAT.search(description or ""):
         return "the description names no hat or hood"
-    radius = float(spot["size"]) * height
+    radius = (1 + SMOOTH) * float(spot["size"]) * height      # as far as the spot's fade runs
     if any(np.linalg.norm(np.subtract(p, spot["at"])) < radius for p in stiff_points):
         return "a part declared stiff is there"
     return None
@@ -179,15 +180,29 @@ def evaluate(db: Any, version: Any, asset: Any, category: dict[str, Any], settin
     return out
 
 
-def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle") -> dict[str, Any]:
+def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle",
+         drop_refused: bool = False) -> dict[str, Any]:
     """`<anim>_soft.glb` from the applied spots. The new copy replaces the old one only when the bake succeeds; with
-    nothing to apply the old one is removed, so none is ever stale."""
+    nothing to apply the old one is removed, so none is ever stale.
+
+    drop_refused (suggested spots, not a person's): a spot the solver cannot use is marked left off, with its words as
+    the reason, and the rest are baked."""
     out = soft_glb_of(anim_glb)
     applied = [s for s in spots if s.get("applied", True)]
     new = out.with_name(f"{out.stem}.new.glb")
     try:
-        record = soft_tissue.apply_soft_motion(anim_glb, new, applied, preset=preset) if applied else {
-            "applied": False, "reason": "no spot applies"}
+        while True:
+            try:
+                record = soft_tissue.apply_soft_motion(anim_glb, new, applied, preset=preset) if applied else {
+                    "applied": False, "reason": "no spot applies"}
+                break
+            except ValueError as e:
+                bad = [s for s in applied if str(e).startswith(f"{s.get('name')}:")] if drop_refused else []
+                if not bad:
+                    raise
+                for s in bad:
+                    s.update(applied=False, reason=str(e).split(":", 1)[1].strip())
+                applied = [s for s in applied if s not in bad]
         if record["applied"]:
             os.replace(new, out)
             record["glb"] = str(out)
@@ -220,7 +235,10 @@ def run(db: Any, version: Any, asset: Any, category: dict[str, Any], settings: A
         if asset.soft_motion is False:
             soft_glb_of(anim_glb).unlink(missing_ok=True)
             return {**record, "reason": "soft motion is off for this asset"}
-        record.update(bake(anim_glb, spots, preset=saved["preset"]))
+        auto = saved["source"] != "person"
+        record.update(bake(anim_glb, spots, preset=saved["preset"], drop_refused=auto))
+        if auto and spots:
+            write(anim_glb, spots, "auto", saved["preset"])
         record.pop("glb", None)
         record["spots"] = [{k: s.get(k) for k in ("name", "applied", "reason")} for s in spots]
         record["applied_spots"] = sum(bool(s.get("applied", True)) for s in spots) if record["applied"] else 0

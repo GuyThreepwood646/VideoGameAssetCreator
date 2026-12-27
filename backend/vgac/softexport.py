@@ -66,13 +66,16 @@ def write_into(glb: Path, curves: dict[str, Any]) -> int:
     written = 0
     for animation in document["animations"]:
         kept = [c for c in animation["channels"] if c["target"].get("path") != "weights"]
+        # A packed clip need not start at 0 (pack.py's strips start at frame 1): the soft curve starts with the body.
+        start = min((float(read_accessor(document, binary, animation["samplers"][c["sampler"]]["input"]).min())
+                     for c in kept), default=0.0)
         used = sorted({c["sampler"] for c in kept})
         animation["samplers"] = [animation["samplers"][i] for i in used]
         animation["channels"] = [{**c, "sampler": used.index(c["sampler"])} for c in kept]
         clip = by_name.get(animation.get("name") or "")
         if clip is None:
             continue
-        times = np.asarray(clip["times"], float)
+        times = np.asarray(clip["times"], float) + start
         weights = np.asarray(clip["weights"], float).reshape(len(times), len(curves["shapes"]))
         when = accessor(times, min=[float(times.min())], max=[float(times.max())])
         for node, names in nodes:

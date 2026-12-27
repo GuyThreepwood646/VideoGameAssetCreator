@@ -26,7 +26,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy import ndimage
 from scipy.linalg import eigh, expm
-from scipy.sparse.csgraph import dijkstra
+from scipy.sparse.csgraph import connected_components, dijkstra
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
@@ -53,7 +53,6 @@ CELLS_ACROSS = 10               # boxes from a spot's middle to its edge; gaps u
 GRID_RANGE = (24, 140)          # boxes over the character's whole height, least and most
 OVERLAP = 0.0025                # extra overlap with body or floor allowed, a share of height
 SMOOTH = 0.45                   # how widely movement is evened out over the surface, a share of the spot's radius
-PINHOLE = 0.25                  # a held point with this share of moving surface about it moves with it
 SETTLE = 0.25                   # seconds over which a one-off move's leftover wobble fades out
 CHECKED_POINTS = 3000           # points a spot is checked against the body with
 FASTEST_HZ = 10.0               # no bend wobbles faster: a third of 30 frames a second, the most a move can draw
@@ -547,30 +546,61 @@ def furthest(strengths: np.ndarray, shapes: np.ndarray) -> np.ndarray:
     return np.array([np.linalg.norm(np.tensordot(row, shapes, 1), axis=1).max() for row in strengths])
 
 
-def even_out(points: np.ndarray, moved: np.ndarray, vertices: np.ndarray, reach: float,
-             bone: np.ndarray, inside: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def even_out(points: np.ndarray, faces: np.ndarray, moved: np.ndarray, vertices: np.ndarray, joints: np.ndarray,
+             weights: np.ndarray, away: np.ndarray, radius: float) -> tuple[np.ndarray, np.ndarray]:
     """(movement (b, v, 3), the v points it belongs to): each bend averaged over the surface about every point
-    (bell-shaped, about `reach` wide). Points held still count as still, so a moving part fades into a held one
-    instead of stopping in a crease; pieces that only lie on one another (a trim on a bib) or meet at a texture seam
-    move together. A held point close to much moving surface (a pinhole, the rim) moves a little too, but only
-    `inside` the spot and on a bone the area already moves with (`bone`: each point's joint), so a hand resting by a
-    belly stays still."""
+    (bell-shaped, SMOOTH of the spot's radius wide), so a moving part fades into a held one instead of stopping in a
+    crease, and pieces that only lie on one another (a trim on a bib) or meet at a texture seam move together.
+
+    A point counts as far as its skin (`joints`, `weights`) hangs on the bones that carry the area: a hand resting
+    by a belly neither moves nor holds it. The movement fades from the spot's radius to (1 + SMOOTH) radius (`away`:
+    each point's distance from the spot's middle), so there is no step at that edge either."""
+    reach = SMOOTH * radius
     if reach <= 0 or not len(vertices):
         return moved, vertices
-    near = np.flatnonzero(np.isfinite(cKDTree(points[vertices]).query(points, distance_upper_bound=reach)[0]))
-    pairs = cKDTree(points[near]).sparse_distance_matrix(cKDTree(points), 2 * reach, output_type="coo_matrix")
-    weight = sp.csr_matrix((np.exp(-0.5 * (pairs.data / reach) ** 2), (pairs.row, pairs.col)),
-                           shape=(len(near), len(points)))
-    weight = sp.diags(1 / np.asarray(weight.sum(1)).ravel()) @ weight
-    moving = np.zeros(len(points))
-    moving[vertices] = 1
-    keep = (moving[near] > 0) | ((weight @ moving > PINHOLE) & inside[near] & np.isin(bone[near], bone[vertices]))
-    share = weight @ moving
-    ramp = np.where(moving[near] > 0, 1.0, np.clip((share - PINHOLE) / (0.5 - PINHOLE), 0, 1))    # no step at the rim
-    near, weight = near[keep], sp.diags(ramp[keep]) @ weight[np.flatnonzero(keep)]
+    share = np.bincount(joints[vertices].ravel(), weights[vertices].ravel()) / len(vertices)
+    ours = np.clip(2 * (weights * np.isin(joints, np.flatnonzero(share >= 0.05))).sum(1), 0, 1)    # half is enough
+    moving = np.zeros(len(points), bool)
+    moving[vertices] = True
+    gap = cKDTree(points[vertices]).query(points, distance_upper_bound=2 * reach)[0]
+    # A held point joins if it lies on the moving surface (a trim), or the surface runs from one to the other: not
+    # something that is only near through the air, such as a hand.
+    near = np.isfinite(gap)
+    edges = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges = edges[near[edges].all(1)]
+    _, place = np.unique(np.round(points, 6), axis=0, return_inverse=True)     # a texture seam joins, too
+    edges = place.ravel()[edges]
+    count = int(place.max()) + 1
+    _, piece = connected_components(sp.csr_matrix((np.ones(len(edges)), edges.T), shape=(count, count)), directed=False)
+    piece = piece[place.ravel()]
+    close = near & ((gap < reach / 4) | np.isin(piece, piece[vertices]))
+    targets = np.flatnonzero((moving | (close & (ours > 0))) & (away < radius + reach))
+    # The surface is averaged by area, gathered into little cells: the work then does not grow with the mesh's detail.
+    area = np.full(len(points), 1e-12)
+    if len(faces):
+        a, b, c = points[faces].transpose(1, 0, 2)
+        np.add.at(area, faces.ravel(), np.repeat(np.linalg.norm(np.cross(b - a, c - a), axis=1) / 6, 3))
+    area *= np.where(moving, 1.0, ours)
+    source = np.flatnonzero((moving | (ours > 0)) & (away < radius + 3 * reach))
+    _, cell = np.unique(np.floor(points[source] / (reach / 4)).astype(np.int64), axis=0, return_inverse=True)
+    cell = cell.ravel()
+    gather = sp.csr_matrix((area[source], (cell, source)), shape=(int(cell.max()) + 1, len(points)))
+    total = np.asarray(gather.sum(1)).ravel()
+    gather = sp.diags(1 / total) @ gather
+    pairs = cKDTree(points[targets]).sparse_distance_matrix(cKDTree(gather @ points), 2 * reach, output_type="coo_matrix")
+    weight = sp.csr_matrix((np.exp(-0.5 * (pairs.data / reach) ** 2) * total[pairs.col], (pairs.row, pairs.col)),
+                           shape=(len(targets), len(total)))
+    weight = sp.diags(1 / np.maximum(np.asarray(weight.sum(1)).ravel(), 1e-30)) @ weight
+    def ease(x: np.ndarray) -> np.ndarray:
+        x = np.clip(x, 0, 1)
+        return x * x * (3 - 2 * x)
+
+    fade = ease((radius + reach - away[targets]) / reach) * ease(2 - np.minimum(gap[targets], 2 * reach) / reach)
+    fade *= ours[targets]
     field = np.zeros((len(points), 3 * len(moved)))
     field[vertices] = moved.transpose(1, 0, 2).reshape(len(vertices), -1)
-    return (weight @ field).reshape(len(near), len(moved), 3).transpose(1, 0, 2), near
+    out = (weight @ (gather @ field)) * fade[:, None]
+    return out.reshape(len(targets), len(moved), 3).transpose(1, 0, 2), targets
 
 
 def _spot_edges(mesh: Skinned, vertices: np.ndarray, height: float) -> tuple[np.ndarray, np.ndarray]:
@@ -706,8 +736,8 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
         speeds, bends = natural_bends(area, spot.hertz)
         limit = LIMIT * spot.size * height
         moved = np.stack([area.spread @ b.reshape(-1, 3) for b in bends.T])
-        moved, vertices = even_out(mesh.points, moved, area.vertices, SMOOTH * spot.size * height, owner,
-                                  np.linalg.norm(mesh.points - spot.at, axis=1) <= spot.size * height)
+        moved, vertices = even_out(mesh.points, mesh.faces, moved, area.vertices, mesh.joints, mesh.weights,
+                                   np.linalg.norm(mesh.points - spot.at, axis=1), spot.size * height)
         size = np.linalg.norm(moved, axis=2).max(1)
         moved *= (limit / size)[:, None, None]     # strength 1 = as far as this spot may go
         full = np.zeros((len(moved), len(mesh.points), 3))

@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from soft_fixtures import HEIGHT, animated_glb
 
 from vgac import reference, softexport, softgate
-from vgac.glb_compress import parse_glb
+from vgac.glb_compress import build_glb, parse_glb
+from vgac.softbody import glb_shapes
 
 SPOT = {"name": "hat", "at": [0, HEIGHT, 0], "size": 0.2, "softness": 0.6, "kind": "hanging"}
 CLOTH = {"allowed": ["belly", "chest", "seat", "hair", "hat tip", "tail"], "body_is_metal": False, "wears_armour": False,
@@ -130,3 +132,55 @@ def test_curves_are_written_back_clip_by_clip(anim):
     assert again["clips"][0]["weights"] == pytest.approx(curves["clips"][0]["weights"], abs=1e-4)
     document, _ = parse_glb(packed.read_bytes())
     assert sum(c["target"]["path"] == "weights" for c in document["animations"][0]["channels"]) == 1
+
+
+def test_written_curves_start_when_the_packed_move_does(anim):
+    """A packed clip may start after 0 (Blender strips start at frame 1): the soft curve must not lead the body."""
+    softgate.bake(anim, [SPOT])
+    curves = softexport.read_curves(softgate.soft_glb_of(anim))
+    document, binary = parse_glb(softgate.soft_glb_of(anim).read_bytes())
+    data = bytearray(binary)
+    moves = document["animations"][0]
+    inputs = {moves["samplers"][c["sampler"]]["input"] for c in moves["channels"] if c["target"]["path"] != "weights"}
+    for index in inputs:
+        accessor = document["accessors"][index]
+        start = document["bufferViews"][accessor["bufferView"]].get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        keys = np.frombuffer(data, "<f4", accessor["count"], start)
+        keys += 0.5
+    packed = anim.with_name("packed.glb")
+    packed.write_bytes(build_glb(document, bytes(data)))
+    assert softexport.write_into(packed, curves) == 1
+    document, binary = parse_glb(packed.read_bytes())
+    moves = document["animations"][0]
+    soft = next(c for c in moves["channels"] if c["target"]["path"] == "weights")
+    times = glb_shapes.read_accessor(document, binary, moves["samplers"][soft["sampler"]]["input"])[:, 0]
+    assert times[0] == pytest.approx(0.5) and times[-1] == pytest.approx(0.5 + curves["clips"][0]["times"][-1])
+
+
+def test_a_suggested_spot_the_solver_refuses_is_left_off_and_the_rest_baked(anim):
+    spots = [{**SPOT, "applied": True}, {**SPOT, "name": "gone", "at": [9, 9, 9], "applied": True}]
+    record = softgate.bake(anim, spots, drop_refused=True)
+    assert record["applied"] and record["spots"] == 1
+    assert spots[1]["applied"] is False and "not on the model" in spots[1]["reason"]
+
+
+def _put(monkeypatch, anim, soft_motion=None, **body):
+    from vgac import main
+
+    version = SimpleNamespace(asset=SimpleNamespace(soft_motion=soft_motion, category="humanoid"))
+    monkeypatch.setattr(main, "_soft_glb_source", lambda db, vid: (version, anim))
+    return main.save_version_soft_spots("v", main.SoftSpotsSaveIn(**body), db=SimpleNamespace(commit=lambda: None))
+
+
+@pytest.mark.parametrize("switch", [None, False])
+def test_a_preset_sent_alone_is_kept_and_the_list_stays_suggested(anim, monkeypatch, switch):
+    softgate.write(anim, [{**SPOT, "applied": True}], "auto")
+    _put(monkeypatch, anim, switch, preset="bouncy")
+    saved = softgate.read_sidecar(anim)
+    assert (saved["preset"], saved["source"]) == ("bouncy", "auto")
+
+
+def test_switching_on_after_a_rig_with_it_off_suggests_and_bakes(anim, monkeypatch):
+    monkeypatch.setattr(softgate, "evaluate", lambda *a: [{**SPOT, "applied": True}])
+    assert _put(monkeypatch, anim, False, enabled=True)["baked"]
+    assert softgate.read_sidecar(anim)["source"] == "auto"

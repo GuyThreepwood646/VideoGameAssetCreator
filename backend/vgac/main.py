@@ -2383,19 +2383,19 @@ def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> 
         raise HTTPException(500, f"soft-spot suggestion failed: {e}") from None
 
 
-def _bake_soft(glb: Path, spots: list[dict[str, Any]], preset: str) -> dict[str, Any]:
-    """Bake and then save the person's list: a list the solver refuses changes nothing on disk."""
+def _bake_soft(glb: Path, spots: list[dict[str, Any]], preset: str, source: str = "person") -> dict[str, Any]:
+    """Bake and then save the list: a person's list the solver refuses changes nothing on disk."""
     from . import softgate
 
     try:
-        record = softgate.bake(glb, spots, preset=preset)
+        record = softgate.bake(glb, spots, preset=preset, drop_refused=source != "person")
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     except Exception as e:
         raise HTTPException(500, f"soft motion failed: {e}") from None
-    softgate.write(glb, spots, "person", preset)
+    softgate.write(glb, spots, source, preset)
     return record
 
 
@@ -2410,18 +2410,17 @@ def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depen
     enabled = body.enabled if body.enabled is not None else v.asset.soft_motion is not False
     saved = softgate.read_sidecar(glb)
     spots, preset = saved["spots"] if body.spots is None else body.spots, body.preset or saved["preset"]
-    if enabled and soft_tissue.available():
-        if body.spots is not None:
-            _bake_soft(glb, spots, preset)
-        elif spots:
-            try:
-                softgate.bake(glb, spots, preset=preset)
-            except ValueError as e:
-                raise HTTPException(400, str(e)) from None
+    source = "person" if body.spots is not None else saved["source"]
+    if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+        source = "auto" if spots else None
+    if enabled and soft_tissue.available() and source:
+        _bake_soft(glb, spots, preset, source)
     else:
-        softgate.soft_glb_of(glb).unlink(missing_ok=True)
-        if body.spots is not None:
-            softgate.write(glb, spots, "person", preset)
+        if not enabled:
+            softgate.soft_glb_of(glb).unlink(missing_ok=True)
+        if source and (body.spots is not None or body.preset):
+            softgate.write(glb, spots, source, preset)
     if body.enabled is not None:
         v.asset.soft_motion = body.enabled
         db.commit()
@@ -2441,12 +2440,14 @@ def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
         raise HTTPException(400, "version has no GLB for soft motion")
     if body.preset == "off":
         return {"applied": False, "reason": "softness off"}
-    spots = body.spots
-    if spots is None:
-        spots = softgate.read_sidecar(glb)["spots"]
+    spots, source = body.spots, "person"
+    if spots is None or (not spots and body.auto_suggest):
+        saved = softgate.read_sidecar(glb)
+        spots, source = saved["spots"], saved["source"]
         if not spots and body.auto_suggest:
-            spots = soft_tissue.suggest_spots(glb)
-    return _bake_soft(glb, spots, body.preset)
+            spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+            source = "auto"
+    return _bake_soft(glb, spots, body.preset, source or "auto")
 
 
 class PrintExportIn(BaseModel):

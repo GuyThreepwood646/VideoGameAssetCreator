@@ -823,6 +823,7 @@ public static class VgacImport
             }
             report.controller.applyRootMotion = animator.applyRootMotion;
             var softCtrl = animator.runtimeAnimatorController as AnimatorController;
+            if (a.soft == null) AssetDatabase.DeleteAsset(assetDir + "/soft");   // an earlier import's copies
             if (a.soft != null && softCtrl != null) AddSoftMotion(softCtrl, a.soft, assetDir, fbxPath, sidecarClips, instance.transform, report);
 
             var prefabPath = assetDir + "/" + name + ".prefab";

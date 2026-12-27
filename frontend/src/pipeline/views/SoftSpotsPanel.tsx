@@ -23,7 +23,7 @@ type SoftSpotsProps = {
 }
 
 export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onTogglePlacing, showOverlay, onToggleOverlay }: SoftSpotsProps) {
-  const [preset, setPreset] = useState<'off' | 'subtle' | 'bouncy'>('subtle')
+  const [preset, setPreset] = useState<'subtle' | 'bouncy'>('subtle')
   const [solverAvailable, setSolverAvailable] = useState<boolean>(true)
   const [enabled, setEnabled] = useState<boolean>(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -68,7 +68,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setError('')
     setStatus('')
     try {
-      const res = await api.saveSoftSpots(version.id, { spots, preset: preset === 'off' ? undefined : preset })
+      const res = await api.saveSoftSpots(version.id, { spots, preset })
       setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} (kept when you rig again). Export again to ship the change.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -132,15 +132,14 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
           <label className="small tile-toggle">
             <input type="checkbox" checked={showOverlay} onChange={onToggleOverlay} /> Highlight on 3D model
           </label>
-          <select value={preset} onChange={(e) => setPreset(e.target.value as 'off' | 'subtle' | 'bouncy')} disabled={!!busy}>
-            <option value="off">Softness: Off</option>
+          <select value={preset} onChange={(e) => setPreset(e.target.value as 'subtle' | 'bouncy')} disabled={!!busy}>
             <option value="subtle">Softness: Subtle</option>
             <option value="bouncy">Softness: Bouncy</option>
           </select>
           <button type="button" className="small-btn" disabled={!!busy} onClick={() => void save()}>
             {busy === 'save' ? 'Saving...' : 'Save spots'}
           </button>
-          <button type="button" className="primary small-btn" disabled={!!busy || preset === 'off' || !enabled} onClick={() => void bake()}>
+          <button type="button" className="primary small-btn" disabled={!!busy || !enabled} onClick={() => void bake()}>
             {busy === 'bake' ? 'Baking...' : 'Bake soft motion'}
           </button>
         </div>
