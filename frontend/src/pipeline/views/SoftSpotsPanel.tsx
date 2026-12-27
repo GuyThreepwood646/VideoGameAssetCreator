@@ -128,7 +128,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
 
         {!solverAvailable && (
           <div className="muted small">
-            Note: 3D spot placement, live highlight, sidecar saving &amp; auto-suggest work natively; baking requires the FEM solver (`VGAC_SOFT_MOTION_SCRIPT` / `VGAC_SOFT_MOTION_PYTHON`).
+            Placing, saving and suggesting spots work now. Baking needs the SciPy package, which the app installs with its other packages: restart the engine with Start the engine to get it.
           </div>
         )}
 
