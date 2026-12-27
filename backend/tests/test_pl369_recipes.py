@@ -1,4 +1,4 @@
-"""PL-369: four checks only. The three existing platforms resolve exactly as they did at master 8710f4e; Max detail never
+"""PL-369: four checks only. The three existing platforms resolve exactly as they did at master 8ed3b06; Max detail never
 turns its 0 target into 20000; Retro 64 and Low-poly keep their caps there; surface_calm runs before the bake only
 where the platform has no limit."""
 
@@ -19,14 +19,14 @@ HASHES = Path(__file__).resolve().parent / "data" / "pl369_master_hashes.json"
 
 def test_three_platforms_are_identical_to_master_per_row():
     """Recomputes every look x category x old platform and compares one SHA-256 per row with the master capture
-    (commit 8710f4e, in the fixture). On a mismatch the failure names the row and prints its fresh canonical JSON."""
+    (commit 8ed3b06, in the fixture). On a mismatch the failure names the row and prints its fresh canonical JSON."""
     golden = json.loads(HASHES.read_text(encoding="utf-8"))
-    assert golden["commit"] == "8710f4e"
+    assert golden["commit"] == "8ed3b06"
     fresh = capture()
     assert set(fresh) == set(golden["hashes"])
     for key in sorted(fresh):
         if digest(fresh[key]) != golden["hashes"][key]:
-            pytest.fail(f"{key} differs from master 8710f4e. Fresh JSON:\n{canonical(fresh[key])}")
+            pytest.fail(f"{key} differs from master 8ed3b06. Fresh JSON:\n{canonical(fresh[key])}")
 
 
 def test_max_detail_target_is_zero_on_every_path_never_20000():

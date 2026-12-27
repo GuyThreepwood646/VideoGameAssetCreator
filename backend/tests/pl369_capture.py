@@ -1,7 +1,7 @@
 """PL-369 byte-identity capture: what the three existing platforms resolve to, for every look, category and platform.
 
 The fixture backend/tests/data/pl369_master_hashes.json holds one SHA-256 per look x category x platform, of the canonical
-JSON of that row (sorted keys, no spaces), as the code at master 8710f4e produced it (the commit is in the fixture).
+JSON of that row (sorted keys, no spaces), as the code at master 8ed3b06 produced it (the commit is in the fixture).
 test_pl369_recipes.py recomputes the hashes on the current code and compares. Run this file directly with the backend
 folder as the working folder to rewrite the fixture; only do that from the code at the commit named in the fixture.
 """
@@ -66,7 +66,7 @@ def digest(row: dict) -> str:
 
 def document() -> dict:
     rows = capture()
-    return {"commit": "8710f4e", "platforms": list(OLD_PLATFORMS), "hashes": {k: digest(v) for k, v in sorted(rows.items())}}
+    return {"commit": "8ed3b06", "platforms": list(OLD_PLATFORMS), "hashes": {k: digest(v) for k, v in sorted(rows.items())}}
 
 
 def dumps(doc: dict) -> str:
