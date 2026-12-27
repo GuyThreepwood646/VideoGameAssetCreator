@@ -184,3 +184,26 @@ def test_switching_on_after_a_rig_with_it_off_suggests_and_bakes(anim, monkeypat
     monkeypatch.setattr(softgate, "evaluate", lambda *a: [{**SPOT, "applied": True}])
     assert _put(monkeypatch, anim, False, enabled=True)["baked"]
     assert softgate.read_sidecar(anim)["source"] == "auto"
+
+
+def test_switching_on_without_a_move_keeps_the_switch_and_says_why(anim, monkeypatch):
+    from vgac import main
+
+    def refuse(*a):
+        raise main.HTTPException(400, "this model has no move yet: animate it first")
+
+    monkeypatch.setattr(softgate, "evaluate", lambda *a: [{**SPOT, "applied": True}])
+    monkeypatch.setattr(main, "_bake_soft", refuse)
+    saved = _put(monkeypatch, anim, False, enabled=True)
+    assert saved["enabled"] and not saved["baked"] and "animate it first" in saved["reason"]
+    assert softgate.read_sidecar(anim)["source"] == "auto"
+
+
+def test_a_saved_empty_list_is_not_suggested_over(anim, monkeypatch):
+    from vgac import main
+
+    monkeypatch.setattr(softgate, "evaluate", lambda *a: pytest.fail("suggested over a saved list"))
+    monkeypatch.setattr(main, "_soft_glb_source", lambda db, vid: (None, anim))
+    softgate.write(anim, [{**SPOT, "applied": True}], "person")
+    record = main.add_version_soft_motion("v", main.SoftMotionIn(spots=[], auto_suggest=True), db=None)
+    assert not record["applied"] and softgate.read_sidecar(anim)["spots"] == []

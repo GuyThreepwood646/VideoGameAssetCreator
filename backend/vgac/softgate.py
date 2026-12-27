@@ -128,10 +128,14 @@ class Evidence:
             out["on_body_part"] = round(sum(n in allowed for n in names) / len(names), 2)
         here = (self.points[dist.argmin()] - self.mid) / self.scale
         if self.centres is not None:
-            ids = self.centres.query_ball_point(here, radius / self.scale)
-            if ids:
-                w = self.area[ids]
-                out["metal"] = round(float(w[self.metal[ids] > METAL_TEXEL].sum() / max(w.sum(), 1e-12)), 2)
+            shares = []
+            for reach in (1, 1 + SMOOTH):      # the spot itself, then as far as its fade runs
+                ids = self.centres.query_ball_point(here, reach * radius / self.scale)
+                if ids:
+                    w = self.area[ids]
+                    shares.append(float(w[self.metal[ids] > METAL_TEXEL].sum() / max(w.sum(), 1e-12)))
+            if shares:
+                out["metal"] = round(max(shares), 2)
         if self.hair is not None:
             out["hair_points"] = int((np.linalg.norm(self.hair - here, axis=1) < radius / self.scale).sum())
         return out

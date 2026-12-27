@@ -83,6 +83,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setStatus('')
     try {
       const res = await api.addSoftMotion(version.id, { preset, spots, auto_suggest: spots.length === 0 })
+      if (spots.length === 0) onSpotsChange((await api.getSoftSpots(version.id)).spots ?? [])
       setStatus(res.applied ? `Baked soft motion (${res.spots} spots, ${res.preset}) -> ${res.glb}` : `Skipped: ${res.reason ?? 'no spots'}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -96,8 +97,10 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setError('')
     setStatus('')
     try {
-      await api.saveSoftSpots(version.id, { enabled: next })
-      setStatus(next ? 'Soft motion is on for this asset. Export again to ship it.' : 'Soft motion is off for this asset. Export again to ship the change.')
+      const res = await api.saveSoftSpots(version.id, { enabled: next })
+      if (spots.length === 0) onSpotsChange(res.spots ?? [])      // switching on may have suggested some
+      if (res.reason) setError(`Soft motion is on, but nothing was baked: ${res.reason}`)
+      else setStatus(next ? 'Soft motion is on for this asset. Export again to ship it.' : 'Soft motion is off for this asset. Export again to ship the change.')
     } catch (e) {
       setEnabled(!next)
       setError(e instanceof Error ? e.message : String(e))

@@ -2411,21 +2411,28 @@ def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depen
     saved = softgate.read_sidecar(glb)
     spots, preset = saved["spots"] if body.spots is None else body.spots, body.preset or saved["preset"]
     source = "person" if body.spots is not None else saved["source"]
-    if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
-        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
-        source = "auto" if spots else None
-    if enabled and soft_tissue.available() and source:
-        _bake_soft(glb, spots, preset, source)
-    else:
+    reason, baked = None, False
+    try:
+        if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
+            spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+            source = "auto" if spots else None
+        if enabled and soft_tissue.available() and source:
+            _bake_soft(glb, spots, preset, source)
+            baked = True
+    except (HTTPException, ValueError) as e:
+        if body.spots is not None or getattr(e, "status_code", 400) != 400:
+            raise
+        reason = str(getattr(e, "detail", e))      # the switch and softness are still saved
+    if not baked:
         if not enabled:
             softgate.soft_glb_of(glb).unlink(missing_ok=True)
-        if source and (body.spots is not None or body.preset):
+        if source and (body.spots is not None or body.preset or saved["source"] is None):
             softgate.write(glb, spots, source, preset)
     if body.enabled is not None:
         v.asset.soft_motion = body.enabled
         db.commit()
     return {"saved": True, "count": len(spots), "spots": spots, "enabled": enabled,
-            "baked": softgate.soft_glb_of(glb).is_file()}
+            "baked": softgate.soft_glb_of(glb).is_file(), **({"reason": reason} if reason else {})}
 
 
 @app.post("/api/versions/{vid}/soft-motion")
@@ -2440,13 +2447,11 @@ def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
         raise HTTPException(400, "version has no GLB for soft motion")
     if body.preset == "off":
         return {"applied": False, "reason": "softness off"}
-    spots, source = body.spots, "person"
-    if spots is None or (not spots and body.auto_suggest):
-        saved = softgate.read_sidecar(glb)
-        spots, source = saved["spots"], saved["source"]
-        if not spots and body.auto_suggest:
-            spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
-            source = "auto"
+    saved = softgate.read_sidecar(glb)
+    spots, source = (saved["spots"], saved["source"]) if body.spots is None else (body.spots, "person")
+    if not spots and body.auto_suggest and saved["source"] is None:      # a saved empty list means none
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+        source = "auto"
     return _bake_soft(glb, spots, body.preset, source or "auto")
 
 
