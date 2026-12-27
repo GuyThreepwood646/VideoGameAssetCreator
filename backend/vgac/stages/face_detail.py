@@ -1865,7 +1865,8 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
             with Image.open(crop) as im:
                 cw, ch = im.size
             factor = max(1.0, min(4.0, HERO_UPSCALE_SIDE / float(max(cw, ch))))
-            model = UPSCALE_PHOTO_MODEL if photo else UPSCALE_ART_MODEL
+            # a photo look takes the photo upscaler unless the run chose the art one (hero_face_upscaler, PL-362)
+            model = UPSCALE_PHOTO_MODEL if photo and params.get("hero_face_upscaler", "photo") == "photo" else UPSCALE_ART_MODEL
             # held like the close-up redraw (hold_card), so the upscale never runs on top of another step's build
             card, home = await hold_card(sc, "hero face upscale", "Waiting for a free graphics card to upscale the face",
                                          first=instance)
@@ -1874,9 +1875,16 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
             entry = await sc.comfy(upscale_graph(name, model, int(round(cw * factor)), int(round(ch * factor)), sc.prefix("hero_head")),
                                    instance=card, message="upscaling the painted head", base=0.77, span=0.02)
             upscaled = await sc.download_image(entry, "save", out_dir / "painted_head_upscaled.png", card)
-            sc.use_model("upscale_photo" if photo else "upscale_art")
-            closeup.update(hero_upscale={"model": model, "factor": round(factor, 3)})
-            picture, colour_source, method, source = upscaled, upscaled, METHOD_ESRGAN, "closeup"
+            sc.use_model("upscale_photo" if model == UPSCALE_PHOTO_MODEL else "upscale_art")
+            # The upscale is the painted head itself at the close-up's size, so it is the merged close-up file the
+            # drawn close-up path writes: the eyes (prep.add_eyes) read that file, and it gets the same guard.
+            merged = out_dir / "painted_head_closeup_merged.png"
+            shutil.copy2(upscaled, merged)
+            guard = await asyncio.to_thread(closeup_guard, glb, Path(base), crop, merged, found["painted_head_px"], photo,
+                                            False, look == "painted")
+            closeup.update({k: v for k, v in guard.items() if k != "ok"})
+            closeup.update(hero_upscale={"model": model, "factor": round(factor, 3)}, used=True, file=merged.name)
+            picture, colour_source, method, source = merged, merged, METHOD_ESRGAN, "closeup"
         except (JobCancelled, asyncio.CancelledError):
             raise
         except Exception as e:  # noqa: BLE001  (the painted crop stays the source, as without the setting)

@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, winding
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -1916,6 +1916,7 @@ async def judge(sc: StageContext) -> None:
     checks += eyehair.check(m.get("eye_hair"))
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
+    checks += ultra_detail.checks(m)
     checks += facedrift.check(m.get("face_after_light"))
     from .mesh import fidelity_checks
 

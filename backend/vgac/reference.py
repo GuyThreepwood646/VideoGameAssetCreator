@@ -223,6 +223,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Makes a dense sculpt of the model and bakes its fine detail into the normal map; the shape and colours stay as built. Trial, slow (several minutes on a graphics card)"),
         _param("hero_face_esrgan", "boolean", False, categories=["humanoid"], label="Hero Face: upscale the painted head (no redraw)",
                description="Enlarges the painted head up to 4 times with VGAC's upscale model instead of redrawing a close-up, so the face cannot drift"),
+        _param("hero_face_upscaler", "select", "photo", categories=["humanoid"], options=["photo", "art"],
+               label="Hero Face upscaler (photo looks)",
+               description="The upscale model Hero Face uses on a photo look: photo (4xRealWebPhoto, the default) or art (RealESRGAN x2plus). A painted look always uses the art model"),
         _param("face_sides", "boolean", True, categories=["humanoid"], label="Paint the cheeks from the side views (optional)",
                description="Hides the seam where the front painting ends on the cheek; turn off if it leaves smudges by the ears or neck"),
         # The hair detail pass (stages/hair_detail.py): humanoids; skipped by itself for flat looks.

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from vgac import extras, preflight, reference, ultra_detail
+from vgac import extras, guidance, preflight, reference, ultra_detail
 from vgac.graphs import ultra_detail as ud_graph
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -261,11 +261,12 @@ def test_the_encoder_pins_cover_the_copy_in_place():
 
 
 class FakeClient:
-    def __init__(self, name, node=True, reachable=True):
-        self.name, self.node, self.reachable = name, node, reachable
+    def __init__(self, name, node=True, reachable=True, total_gb=24.0, total_bytes=None):
+        self.name, self.node, self.reachable, self.total_gb = name, node, reachable, total_gb
+        self.total_bytes = total_bytes if total_bytes is not None else int(total_gb * 1024**3)
 
     async def vram_summary(self):
-        return {"reachable": self.reachable}
+        return {"reachable": self.reachable, "devices": [{"vram_total": self.total_bytes}]}
 
     async def object_info(self, cls):
         return {cls: {}} if self.node else None
@@ -302,8 +303,8 @@ def test_prep_skips_with_a_note_when_not_installed(tmp_path, monkeypatch):
     monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "none"))
     sc, metrics, models, sent = fake_sc(tmp_path, {"a": FakeClient("a")})
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
-    assert metrics["ultra_detail"]["applied"] is False and metrics["ultra_detail"]["reason"] == "not_installed"
-    assert metrics["ultra_detail"]["note"] and not sent and not models
+    assert metrics["ultra_detail"]["ran"] is False and metrics["ultra_detail"]["reason"] == "not_installed"
+    assert metrics["ultra_detail"]["message"] == guidance.ultra_detail_skipped("not_installed") and not sent and not models
 
 
 def test_prep_skips_a_look_without_a_normal_map(tmp_path, monkeypatch):
@@ -324,7 +325,7 @@ def test_prep_runs_on_the_held_card_and_records_the_models(tmp_path, monkeypatch
         leases.append(FakeLease("b"))
         return leases[-1], ""
 
-    sc, metrics, models, sent = fake_sc(tmp_path, {"a": FakeClient("a"), "b": FakeClient("b")}, wait=wait)
+    sc, metrics, models, sent = fake_sc(tmp_path, {"a": FakeClient("a"), "b": FakeClient("b", total_gb=12.0)}, wait=wait)
     mesh = tmp_path / "m.glb"
     out = run(ultra_detail.refine_for_prep(sc, mesh, ships_normal=True, has_maps=True))
     assert out == tmp_path / "ultra_detail.glb" and out.is_file()
@@ -335,7 +336,68 @@ def test_prep_runs_on_the_held_card_and_records_the_models(tmp_path, monkeypatch
     assert ins["mesh_path"] == str(mesh.resolve()) and ins["mode"] == "best"
     assert models == list(ultra_detail.MODEL_IDS)
     m = metrics["ultra_detail"]
-    assert m["applied"] is True and m["card"] == "b" and m["faces"] == 1234 and m["encoder"] == "bf16"
+    assert m["ran"] is True and m["card"] == "b" and m["faces"] == 1234 and m["seconds"] == 9.0 and m["encoder"] == "bf16"
+
+
+def test_a_card_with_under_twelve_gb_is_never_offered_the_sculpt(tmp_path, monkeypatch):
+    monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
+    install(tmp_path / "w")
+    asked = []
+
+    async def wait(kind, cards, step="", timeout=0, on_tick=None):
+        asked.append(list(cards))
+        return FakeLease("a"), ""
+
+    clients = {"a": FakeClient("a", total_gb=24.0), "b": FakeClient("b", total_gb=10.0)}
+    sc, metrics, _models, sent = fake_sc(tmp_path, clients, wait=wait)
+    assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is not None
+    assert asked == [["a"]] and sent[0][0] == "a"
+
+
+def test_real_byte_counts_keep_the_twelve_gb_card_and_refuse_the_ten_gb_card(tmp_path, monkeypatch):
+    # The counts the live app reports: card A 12884377600 bytes (11.9995 in cardmem's GB), card B 10736893952 (9.9995).
+    monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
+    install(tmp_path / "w")
+    asked = []
+
+    async def wait(kind, cards, step="", timeout=0, on_tick=None):
+        asked.append(list(cards))
+        return FakeLease("a"), ""
+
+    clients = {"a": FakeClient("a", total_bytes=12884377600), "b": FakeClient("b", total_bytes=10736893952)}
+    sc, metrics, _models, sent = fake_sc(tmp_path, clients, wait=wait)
+    assert ultra_detail.MIN_CARD_GB == 11.0
+    assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is not None
+    assert asked == [["a"]] and sent[0][0] == "a"
+
+
+def test_a_skip_becomes_a_note_check_the_person_reads(tmp_path, monkeypatch):
+    from vgac import quality
+
+    monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
+    install(tmp_path / "w")
+    sc, metrics, _models, _sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=10.0)})
+    assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
+    checks = ultra_detail.checks({"ultra_detail": metrics["ultra_detail"]})
+    assert [c["name"] for c in checks] == ["ultra_detail"] and checks[0]["passed"] is False
+    assert "ultra_detail" in quality.NOTE_CHECKS  # a note: it does not fail the step's gate
+    assert "12 GB" in checks[0]["help"] and "12 GB" in checks[0]["vars"]["why"]
+    assert ultra_detail.checks({"ultra_detail": {"ran": True}}) == [] and ultra_detail.checks({}) == []
+
+
+def test_the_clean_up_judge_adds_the_ultra_detail_note():
+    src = (BACKEND / "vgac" / "stages" / "prep.py").read_text(encoding="utf-8")
+    assert "checks += ultra_detail.checks(m)" in src
+
+
+def test_only_a_ten_gb_card_skips_with_a_plain_warning(tmp_path, monkeypatch):
+    monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
+    install(tmp_path / "w")
+    sc, metrics, _models, sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=10.0)})
+    assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
+    m = metrics["ultra_detail"]
+    assert m["ran"] is False and m["reason"] == "no_card" and not sent
+    assert "12 GB" in m["message"] and m["message"] == guidance.ultra_detail_skipped("no_card")
 
 
 def test_no_free_card_skips_rather_than_running_beside_a_build(tmp_path, monkeypatch):
@@ -378,7 +440,7 @@ def test_a_failed_run_never_fails_the_clean_up(tmp_path, monkeypatch):
 
     sc.comfy = broken
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
-    assert metrics["ultra_detail"]["reason"] == "failed" and "out of memory" in metrics["ultra_detail"]["note"]
+    assert metrics["ultra_detail"]["reason"] == "failed" and "out of memory" in metrics["ultra_detail"]["error"]
     assert lease.ended
 
 

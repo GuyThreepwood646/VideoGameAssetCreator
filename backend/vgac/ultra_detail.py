@@ -27,7 +27,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import downloader
+from . import cardmem, downloader
+from .guidance import ultra_detail_skipped
 from .graphs.ultra_detail import NODE_CLASS, REPORT_NODE, ultra_detail_graph
 
 log = logging.getLogger("vgac.ultra_detail")
@@ -40,6 +41,10 @@ SEED = 2026  # AssetFurnace's default seed: a redo of the same model gives the s
 # GLB stay manageable. The normal detail survives far below it (AssetFurnace bakes a 2K map onto a 40k mesh).
 TARGET_FACES = 2_000_000
 CARD_KIND = "mesh.ultra_detail"  # the queue lends only cards allowed to build 3D models (the mesh capability)
+# The memory a card must have to run the sculpt, in GB (the engine reports bytes; cardmem divides by 1024**3). A 12 GB card
+# reads as 11.9995 GB in that unit (the driver counts 12884377600 bytes) and a 10 GB card as 9.9995, so the line sits
+# between them: 11.0 keeps the 12 GB card and refuses the 10 GB card (card B, RTX 3080). Changing it needs both figures.
+MIN_CARD_GB = 11.0
 MODEL_IDS = ("ultra_detail_d3d", "ultra_detail_dino")  # models.yaml
 
 D3D_REPO = "dgrauet/direct3d-v3-1.1-mlx"
@@ -148,21 +153,25 @@ def mesh_cards(sc: Any) -> list[str]:
     return names
 
 
-async def _answers(sc: Any, card: str) -> bool:
+async def _big_enough(sc: Any, card: str) -> bool:
+    """The card answers and its recorded memory (the engine's own VRAM total) is at least MIN_CARD_GB."""
     try:
-        return bool((await sc.client(card).vram_summary()).get("reachable"))
+        summary = await sc.client(card).vram_summary()
     except Exception:  # noqa: BLE001  (no client for the card, or no answer)
         return False
+    total = cardmem.engine_total_gb(summary)
+    return bool((summary or {}).get("reachable")) and total is not None and total >= MIN_CARD_GB
 
 
 async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
-    """(the card to run on, the queue's lease on it, "") or (None, None, why not). The clean-up runs on the host, so
-    it waits for one of the 3D cards to be free and holds it for the whole pass (jobs.JobQueue.wait_for_card): nothing
-    else starts there meanwhile, so the sculpt never meets a 3D build on the card. A wait that runs out skips the pass
-    rather than running beside other work. A step without a queue (tests) runs on the first card that answers."""
-    cards = [c for c in mesh_cards(sc) if await _answers(sc, c)]
+    """(the card to run on, the queue's lease on it, "") or (None, None, why not). Only a card with at least MIN_CARD_GB
+    of memory is used (a 10 GB card is never offered the sculpt). The clean-up runs on the host, so it waits for one of
+    those cards to be free and holds it for the whole pass (jobs.JobQueue.wait_for_card): nothing else starts there
+    meanwhile, so the sculpt never meets a 3D build on the card. A wait that runs out skips the pass rather than running
+    beside other work. A step without a queue (tests) runs on the first card that qualifies."""
+    cards = [c for c in mesh_cards(sc) if await _big_enough(sc, c)]
     if not cards:
-        return None, None, "no graphics card that builds 3D models answers"
+        return None, None, f"no graphics card with {MIN_CARD_GB:g} GB or more that builds 3D models answers"
     wait = getattr(getattr(sc, "ctx", None), "wait_card", None)
     if wait is None:
         return cards[0], None, ""
@@ -192,8 +201,21 @@ def report_of(entry: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def skip(sc: Any, reason: str, note: str) -> None:
-    sc.set_metrics(ultra_detail={"applied": False, "reason": reason, "note": note})
+def checks(metrics: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """ultra_detail: a note (quality.NOTE_CHECKS) when the pass was asked for and did not run, with the plain sentence the
+    person reads; nothing otherwise, so a run or a look that never asked for it adds no check."""
+    from . import quality
+
+    row = (metrics or {}).get("ultra_detail") or {}
+    if row.get("ran") is not False:
+        return []
+    return [quality.check("ultra_detail", False, row.get("reason") or "skipped", None,
+                          vars={"why": row.get("message") or ultra_detail_skipped("other")})]
+
+
+def skip(sc: Any, reason: str, **more: Any) -> None:
+    """Record that the pass did not run: `reason` is the code, `message` the plain sentence the person reads."""
+    sc.set_metrics(ultra_detail={"ran": False, "reason": reason, "message": ultra_detail_skipped(reason), **more})
 
 
 async def refine_for_prep(sc: Any, src: Path, *, ships_normal: bool, has_maps: bool) -> Path | None:
@@ -202,30 +224,27 @@ async def refine_for_prep(sc: Any, src: Path, *, ships_normal: bool, has_maps: b
     from .jobs import JobCancelled
 
     if not ships_normal:
-        skip(sc, "no_normal_map", "Ultra Detail was asked for, but this look ships no normal map, so the sculpt's detail "
-                                  "has nowhere to go. Nothing was run.")
+        skip(sc, "no_normal_map")
         return None
     if not has_maps:
-        skip(sc, "no_maps", "Ultra Detail was asked for, but the 3D model has no texture maps to bake onto. Nothing was run.")
+        skip(sc, "no_maps")
         return None
     if not available():
-        skip(sc, "not_installed", "Ultra Detail was asked for, but its model files are not installed (System, extra "
-                                  "downloads). Nothing was run.")
+        skip(sc, "not_installed")
         return None
     picture = front_picture(sc)
     if picture is None:
-        skip(sc, "no_picture", "Ultra Detail was asked for, but there is no front picture to guide it. Nothing was run.")
+        skip(sc, "no_picture")
         return None
     card, lease, why = await hold_card(sc)
     if card is None:
-        skip(sc, "no_card", f"Ultra Detail was skipped: {why}.")
+        skip(sc, "no_card", detail=why)
         return None
     out = Path(sc.dir) / "ultra_detail.glb"
     try:
         client = sc.client(card)
         if not await node_on(client):
-            skip(sc, "no_node", f"Ultra Detail was skipped: the ComfyUI on {card} has not loaded the {NODE_CLASS} node. "
-                                "Update the node pack (System) and restart ComfyUI.")
+            skip(sc, "no_node", card=card, node=NODE_CLASS)
             return None
         for mid in MODEL_IDS:
             sc.use_model(mid)
@@ -238,16 +257,16 @@ async def refine_for_prep(sc: Any, src: Path, *, ships_normal: bool, has_maps: b
         raise
     except Exception as e:  # noqa: BLE001  (an optional pass never fails the clean-up)
         log.warning("Ultra Detail failed on %s: %s", card, e)
-        skip(sc, "failed", f"Ultra Detail failed, so the normal map comes from the 3D model as before: {str(e)[:300]}")
+        skip(sc, "failed", card=card, error=str(e)[:300])
         return None
     finally:
         if lease is not None:
             await lease.end()
     if not out.is_file():
-        skip(sc, "no_output", "Ultra Detail finished without writing its sculpt; the normal map comes from the 3D model as before.")
+        skip(sc, "no_output", card=card)
         return None
     rep = report_of(entry)
-    sc.set_metrics(ultra_detail={"applied": True, "card": card, "mode": MODE, "seed": SEED, "picture": picture.name,
+    sc.set_metrics(ultra_detail={"ran": True, "card": card, "mode": MODE, "seed": SEED, "picture": picture.name,
                                  "encoder": dino_variant(), **{k: rep[k] for k in ("faces", "vertices", "seconds", "peak_vram_gb",
                                                                                   "steps", "cfg", "resolution") if k in rep}})
     return out
