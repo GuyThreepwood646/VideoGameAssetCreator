@@ -151,7 +151,8 @@ class _QuietServer:
             def capture_signals(self):  # the main server owns Ctrl+C and shutdown; this one is stopped by `stop`
                 yield
 
-        cfg = uvicorn.Config(app, lifespan="off", log_config=None, access_log=False, ws="auto")
+        # A short graceful stop: an open event stream (the phone's /api/ws/events) would otherwise hold the stop forever.
+        cfg = uvicorn.Config(app, lifespan="off", log_config=None, access_log=False, ws="auto", timeout_graceful_shutdown=2)
         return Server(cfg)
 
 
@@ -163,6 +164,12 @@ class Listener:
         self.retry: asyncio.Task | None = None
         self.address: str | None = None
         self.error: str | None = None
+        self.lock: asyncio.Lock | None = None  # made in the running loop; one start or stop at a time
+
+    def _lock(self) -> asyncio.Lock:
+        if self.lock is None:
+            self.lock = asyncio.Lock()
+        return self.lock
 
     @property
     def listening(self) -> bool:
@@ -170,6 +177,10 @@ class Listener:
 
     async def apply(self) -> None:
         """Make the listener match the saved settings: start, move to a new address or stop."""
+        async with self._lock():
+            await self._apply()
+
+    async def _apply(self) -> None:
         cfg = load()
         want = cfg["address"] if cfg["on"] else None
         if self.listening and self.address == want:
@@ -197,6 +208,7 @@ class Listener:
             return False
         sock.listen(64)
         sock.setblocking(False)
+        self.error = None
         self.server = _QuietServer.make(self.app, sock)
         self.address = address
         self.task = asyncio.create_task(self._serve(self.server, sock))
@@ -225,7 +237,7 @@ class Listener:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=10)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except asyncio.TimeoutError:
                 task.cancel()
 
     def _ensure_retry(self) -> None:
@@ -240,22 +252,21 @@ class Listener:
     async def _retry_loop(self) -> None:
         while True:
             await asyncio.sleep(RETRY_SECONDS)
-            cfg = load()
-            if not cfg["on"]:
-                return
-            if self.listening:
-                return
-            if self._start(cfg["address"]):
-                self.error = None
-                return
+            async with self._lock():
+                cfg = load()
+                if not cfg["on"] or self.listening:
+                    return
+                if self._start(cfg["address"]):
+                    return
 
     async def start(self, app: Any) -> None:
         self.app = app
         await self.apply()
 
     async def stop(self) -> None:
-        self._stop_retry()
-        await self._stop_server()
+        async with self._lock():
+            self._stop_retry()
+            await self._stop_server()
 
 
 listener = Listener()
