@@ -388,7 +388,11 @@ def default_builder(sc: StageContext, params: dict[str, Any]) -> tuple[str, str 
 
 
 async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
-    """Native C++/GGML Pixal3D single-view build (P2.1). Frees ComfyUI VRAM first so the full GPU is available."""
+    """Native C++/GGML Pixal3D build (P2.1, vgac/pixal3d_native.py): single view, front + back, or four views by the
+    asset's build views. Frees ComfyUI VRAM first so the full GPU is available. Aims at the same triangle target and
+    texture size as the ComfyUI builders (resolve_targets) through post-replay; when that cannot run, the full model is
+    kept and metrics.native_decimation says the clean-up step decimates it. Provenance names the native weight set
+    used (pixal3d_native_sv or pixal3d_native_mv)."""
     from .. import pixal3d_native
 
     bv = getattr(sc.asset, "build_views", None) or reference.DEFAULT_BUILD_VIEWS
@@ -417,6 +421,8 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
     seed = int(params.get("seed") or random_seed())
     fov_deg = camera_angle_of(params)
     rec = stage_recipe(sc)
+    targets = resolve_targets(rec, params, sc.budget, sc.asset.category)
+    target_faces, tex = targets["target_faces"], targets["texture_size"]
 
     # Free ComfyUI VRAM on the target card before launching native trellis-cli.exe
     inst_name = sc.ctx.instance if sc.ctx.instance in sc.ctx.clients else sc.settings.stage_instances.get("mesh", "a")
@@ -427,9 +433,12 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
     inst_cfg = sc.settings.instances.get(inst_name)
     cuda_dev = getattr(inst_cfg.engine, "cuda_device", None) if inst_cfg and inst_cfg.engine else None
 
-    sc.set_params(engine="trellis", builder="pixal3d_native", input_view=input_view, seed=seed, upsample=1024)
+    sc.set_params(engine="trellis", builder="pixal3d_native", input_view=input_view, seed=seed, upsample=1024,
+                  target_faces=target_faces, texture_size=tex, target_faces_source=targets["target_faces_source"],
+                  texture_source=targets["texture_source"], head_room=targets.get("head_room"))
+    if targets.get("full_budget"):
+        sc.set_params(full_budget=True)
     sc.register("input", sc.copy_in(src, "input_image.png"))
-    sc.use_model("pixal3d_mv")
     out_glb = sc.dir / "model.glb"
 
     sc.progress(0.05, "Starting Pixal3D native")
@@ -442,11 +451,14 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
             seed=seed,
             fov_deg=fov_deg,
             cuda_device=cuda_dev,
+            target_faces=target_faces,
+            atlas=tex,
             progress_cb=lambda frac, msg: sc.progress(frac, msg),
             check_cancelled=sc.ctx.check_cancelled,
             register_process=sc.ctx.register_process,
         )
 
+    sc.use_model("pixal3d_native_mv" if res.get("mode") == "mv" else "pixal3d_native_sv")
     sc.register("glb", res["glb"])
     if res.get("base_color") is not None:
         base_dest = sc.dir / "base_color.png"
@@ -455,10 +467,9 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
 
     tris = None
     try:
-        import trimesh
+        from .. import glb_turn
 
-        loaded = trimesh.load(str(out_glb), force="scene", process=False)
-        tris = int(sum(len(g.faces) for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh)))
+        tris = glb_turn.triangle_count(out_glb.read_bytes())
     except Exception:  # noqa: BLE001
         pass
 
@@ -466,6 +477,13 @@ async def _pixal3d_native(sc: StageContext, params: dict[str, Any]) -> None:
         builder="pixal3d_native",
         engine="trellis",
         triangles=tris,
+        target_faces=target_faces,
+        texture_size=tex,
+        target_faces_source=targets["target_faces_source"],
+        texture_source=targets["texture_source"],
+        native_mode=res.get("mode"),
+        native_decimation=res.get("decimation"),
+        facing=res.get("facing"),
         camera_fov_deg=res["fov_deg"],
         camera_fov_source="chosen",
         pixal3d_native_seconds=res["elapsed_s"],

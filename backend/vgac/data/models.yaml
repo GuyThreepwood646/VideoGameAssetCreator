@@ -34,6 +34,16 @@ models:
   upscale_wood: {name: 4x-PBRify UpscalerV4 (wood upscaler), file: 4x-PBRify_UpscalerV4.pth, licence: CC0-1.0, version: "4", source: "https://github.com/Kim2091/Kim2091-Models/releases/tag/4x-PBRify_UpscalerV4"}
   trellis2: {name: TRELLIS.2, file: trellis_2_int8_convrot.safetensors, licence: MIT, version: "2", source: "https://huggingface.co/Comfy-Org/TRELLIS.2"}
   pixal3d_mv: {name: Pixal3D multi-view, file: pixal3d_multiview_int8_convrot.safetensors, licence: MIT, version: "1.0", source: "https://github.com/TencentARC/Pixal3D", note: "Repository README: MIT. Third-party components keep their own terms (NOTICE file, not read 2026-11-24)."}
+  # Native Pixal3D (pixal3d.cpp, vgac/pixal3d_native.py): GGUF weight sets the extras box installs into
+  # local/pixal3d-native/models (pins in setup/pixal3d-native-lock.json). Not ComfyUI files.
+  pixal3d_native_sv: {name: Pixal3D native single-view (pixal3d.cpp Q8_0), file: models/sv (raven38/pixal3d-sv-q8_0-v1 GGUF set),
+    licence: "MIT (code, flow and decoder weights); its image encoder dinov3.gguf is under Meta's DINOv3 License", version: "q8_0-v1 rev 46d399a",
+    source: "https://huggingface.co/raven38/pixal3d-sv-q8_0-v1", description: "Optional native 3D builder that builds the shape and colours from one picture, without ComfyUI.",
+    note: "Run by pixal3d.cpp's trellis-cli (https://github.com/raven38/pixal3d.cpp, MIT), the CUDA 12 Windows build of release pixal3d-nvidia-c89126d-r2 on Bingeljell/image-to-3dlab. Pixal3D by Tencent ARC (MIT). The set's LICENSE.md and DINOV3_LICENSE.md are installed beside the files."}
+  pixal3d_native_mv: {name: Pixal3D native multi-view (pixal3d.cpp Q8_0), file: models/mv (raven38/pixal3d-q8_0-v1 GGUF set),
+    licence: "MIT (code, flow and decoder weights); its image encoder dinov3.gguf is under Meta's DINOv3 License", version: "q8_0-v1 rev 1c4f4bd",
+    source: "https://huggingface.co/raven38/pixal3d-q8_0-v1", description: "Optional native 3D builder that builds the shape and colours from the front and back, or all four side pictures, without ComfyUI.",
+    note: "Shares its image encoder and decoders with the single-view set (the same files, linked). Run by pixal3d.cpp's trellis-cli as pixal3d_native_sv."}
   hy3d_mv: {name: Hunyuan3D-2mv, file: Hunyuan3D-2mv.fp16.safetensors, licence: Tencent Hunyuan Community Licence, version: "2.0", source: "https://huggingface.co/tencent/Hunyuan3D-2mv"}
   skintoken: {name: SkinToken, file: grpo_1400.ckpt, licence: MIT, version: grpo_1400, source: "https://huggingface.co/VAST-AI/SkinTokens", note: "Code MIT (repository licence). A collaborator, not a maintainer, said only the michelangelo subfolder is GPL. Weights and training-data rights are unanswered (SkinTokens issue 9, open). Risk accepted by the project 2026-11-23."}
   blender: {name: Blender, file: "", licence: GPL (tool), version: "5.2.3", source: "https://www.blender.org/about/license/"}
