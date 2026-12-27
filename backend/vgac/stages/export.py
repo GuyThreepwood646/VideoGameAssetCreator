@@ -2002,15 +2002,28 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
             sc.set_metrics(unity_project_import={"ok": False, "state": "failed", "format": "glb_gltfast",
                                                  "project": str(proj), "error": "no GLB available for glTFast copy"})
             return
+        package = gltfast_package(proj)
+        if package is None:
+            # without the package Unity ignores a .glb, so nothing would import: say so instead of copying
+            sc.set_metrics(unity_project_import={"ok": False, "state": "failed", "format": "glb_gltfast", "project": str(proj),
+                                                 "error": "The Unity project does not have the glTFast package "
+                                                          f"({GLTFAST_PACKAGES[0]}). Add it in Unity's Package Manager, "
+                                                          "or switch the import format back to FBX."})
+            return
         root = unity_asset_root(unity_cfg, getattr(sc.asset, "category", None),
                                 _project_folder_name(sc) if unity_cfg.get("by_folder") else None)
         dest_dir = proj / root / name
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_glb = dest_dir / f"{name}.glb"
         shutil.copy2(glb_src, dest_glb)
-        sc.set_metrics(unity_project_import={"ok": True, "state": "copied_glb", "format": "glb_gltfast",
-                                             "project": str(proj), "file": str(dest_glb),
-                                             "note": "Copied GLB directly for Unity glTFast (com.unity.cloud.gltfast)."})
+        left_over = sorted(p.name for p in dest_dir.iterdir() if p.suffix.lower() in (".fbx", ".prefab"))
+        sc.set_metrics(unity_project_import={
+            "ok": True, "state": "copied_glb", "format": "glb_gltfast", "package": package,
+            "project": str(proj), "file": str(dest_glb), "left_over": left_over,
+            "note": ("Copied the GLB for glTFast to import. The FBX route's prefab, colliders, LOD group, sockets, spring "
+                     "and drive scripts and preview scene are not made in this mode."
+                     + (f" An earlier FBX import stays beside it ({', '.join(left_over)}); delete it in Unity if it is no "
+                        "longer wanted." if left_over else ""))})
         return
     editor_dir = proj / "Assets" / "Editor"
     editor_dir.mkdir(parents=True, exist_ok=True)
@@ -2064,11 +2077,26 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
         sc.set_metrics(unity_project_import={"ok": False, "project": str(proj), "error": str(e)[-500:], "importer": importer})
 
 
+GLTFAST_PACKAGES = ("com.unity.cloud.gltfast", "com.atteneder.gltfast")  # Unity's package, and its earlier name
+
+
+def gltfast_package(proj: Path) -> str | None:
+    """The glTFast package the Unity project at `proj` lists in Packages/manifest.json, else None."""
+    try:
+        deps = (json.loads((proj / "Packages" / "manifest.json").read_text(encoding="utf-8")).get("dependencies") or {})
+    except (OSError, ValueError, AttributeError):
+        return None
+    return next((p for p in GLTFAST_PACKAGES if p in deps), None)
+
+
 async def send_to_unity(sc: StageContext) -> None:
     """"Export to Unity" on a finished Hand off version: the same import as the step's own, from the version's files."""
     if not getattr(sc.project, "unity_project_path", None):
         raise RuntimeError("This project has no Unity project.")
-    if sc.file("fbx") is None:
+    gltfast = (getattr(sc.project, "unity_settings", None) or {}).get("import_format") == "glb_gltfast"
+    if gltfast and sc.file("glb") is None:
+        raise RuntimeError("This version has no GLB file to send to Unity.")
+    if not gltfast and sc.file("fbx") is None:
         raise RuntimeError("This version has no FBX file to send to Unity.")
     params = dict(redo.used(sc.version))
     kept = kept_export_name(sc)

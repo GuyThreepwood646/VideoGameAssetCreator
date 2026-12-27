@@ -1227,7 +1227,7 @@ export const api = {
   // Separate a fused arm (WP-26): the preview computes where each cut starts (no job, no version); the apply is a job.
   shapePreview: (vid: string, body: ShapeBody) => post<ShapePreview>(`/api/versions/${vid}/shape/preview`, body),
   shape: (vid: string, body: ShapeBody) => post<RunResult>(`/api/versions/${vid}/shape`, body),
-  splitProps: (vid: string, body: { names?: string[]; turns?: number[]; straighten?: boolean } = {}) =>
+  splitProps: (vid: string, body: { names?: string[]; turns?: Record<string, number>; straighten?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/split-props`, body),
   addSoftMotion: (vid: string, body: { preset?: 'off' | 'subtle' | 'bouncy'; spots?: SoftSpot[]; auto_suggest?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/soft-motion`, body),

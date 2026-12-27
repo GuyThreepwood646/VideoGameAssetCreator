@@ -208,6 +208,8 @@ def test_job_object_assign_process():
 def test_unity_gltfast_direct_copy(tmp_path: Path):
     proj = tmp_path / "UnityProj"
     (proj / "Assets").mkdir(parents=True)
+    (proj / "Packages").mkdir()
+    (proj / "Packages" / "manifest.json").write_text('{"dependencies": {"com.unity.cloud.gltfast": "6.19.0"}}')
     glb = tmp_path / "hero.glb"
     glb.write_bytes(b"glTF\x02\x00\x00\x00")
 
@@ -235,6 +237,15 @@ def test_unity_gltfast_direct_copy(tmp_path: Path):
     assert dest.is_file()
     assert recorded["unity_project_import"]["ok"] is True
     assert recorded["unity_project_import"]["format"] == "glb_gltfast"
+
+    # without the package Unity would ignore the file: nothing is copied and the outcome says why
+    dest.unlink()
+    (proj / "Packages" / "manifest.json").write_text('{"dependencies": {}}')
+    recorded.clear()
+    asyncio.run(export_stage.import_into_project(DummySC(), "hero_12345678", {}))
+    assert not dest.exists()
+    assert recorded["unity_project_import"]["ok"] is False
+    assert "glTFast" in recorded["unity_project_import"]["error"]
 
 
 # ---------------------------------------------------------------- FastAPI route registration & provenance policy

@@ -1,4 +1,9 @@
-"""Prop sheets (P2.6): one 3x3 grid prompt -> one 3D run -> up to 9 upright, bottom-centred prop GLBs."""
+"""Prop sheets (P2.6): one 3x3 grid prompt -> one 3D run -> up to 9 upright, bottom-centred prop GLBs.
+
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: viewer/props_api.py.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,10 @@ def split_sheet(settings: Settings, source_glb: Path | str, out_dir: Path | str,
     src = Path(source_glb)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # A new split replaces the last one: props from an earlier run with other names would otherwise stay behind.
+    for old in [*out.glob("*.glb"), out / "props.json"]:
+        if old.is_file():
+            old.unlink()
     args: list[Any] = [src, out]
     if names:
         args += ["--names", *names]
@@ -44,4 +53,5 @@ def split_sheet(settings: Settings, source_glb: Path | str, out_dir: Path | str,
     manifest = json.loads((out / "props.json").read_text(encoding="utf-8"))
     for entry in manifest.get("props") or []:
         entry["glb"] = str(out / f"{entry['name']}.glb")
+    manifest["output_dir"] = str(out)
     return manifest

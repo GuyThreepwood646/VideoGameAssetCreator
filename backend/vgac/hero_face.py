@@ -1,13 +1,12 @@
-"""Hero Face helpers (P2.3): square padded head crop, local Real-ESRGAN 4x upscale, and shrunk hair-liner math.
+"""Hero Face helpers (P2.3): square padded head crop and shrunk hair-liner math. The 4x upscale itself runs in the face
+pass on ComfyUI with VGAC's own upscale models (stages/face_detail.py, setting hero_face_esrgan).
 
-Ported from AssetFurnace's `image_to_3dlab/hero.py` (Apache-2.0) to complement VGAC's `headgraft.py`
+Ported from AssetFurnace (image-to-3dlab, https://github.com/Bingeljell/image-to-3dlab), `image_to_3dlab/hero.py` (Apache-2.0; changed for VGAC) to complement VGAC's `headgraft.py`
 and `stages/face_detail.py` without requiring generative Qwen close-up redraws that can drift identity.
 """
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +16,6 @@ from PIL import Image
 CROP_PAD = 1.3      # square crop side = CROP_PAD * max(head_w, head_h)
 CROP_DROP = 0.05    # shift crop centre slightly downward to keep neck collar in frame
 LINER_SHRINK = 0.04 # shrink back half of old body head by 4% as solid liner under thin hair
-
-_DEFAULT_ESRGAN_CLI = Path(r"F:\Projects\image-to-3dlab\vendor\realesrgan\realesrgan-ncnn-vulkan.exe")
-
 
 def head_crop_box(head_box: tuple[int, int, int, int], img_size: tuple[int, int], *,
                   pad: float = CROP_PAD, drop: float = CROP_DROP) -> tuple[int, int, int, int]:
@@ -47,26 +43,6 @@ def crop_head(image_path: Path | str, head_box: tuple[int, int, int, int], dest:
         out.parent.mkdir(parents=True, exist_ok=True)
         crop.save(out)
     return {"path": str(out), "box": list(box), "size": list(crop.size)}
-
-
-def find_esrgan_cli() -> Path | None:
-    env = os.environ.get("VGAC_ESRGAN_CLI")
-    p = Path(env) if env else _DEFAULT_ESRGAN_CLI
-    return p if p.is_file() else None
-
-
-def upscale_4x(src: Path | str, dest: Path | str, *, model: str = "realesrgan-x4plus") -> Path:
-    """Upscale a head crop 4x using local `realesrgan-ncnn-vulkan.exe` (BSD-3-Clause)."""
-    cli = find_esrgan_cli()
-    if cli is None:
-        raise FileNotFoundError("realesrgan-ncnn-vulkan.exe not found; set VGAC_ESRGAN_CLI.")
-    out = Path(dest)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [str(cli), "-i", str(src), "-o", str(out), "-n", model, "-s", "4"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if proc.returncode != 0 or not out.is_file():
-        raise RuntimeError(f"Real-ESRGAN 4x failed (exit {proc.returncode}): {proc.stderr.strip()[-300:]}")
-    return out
 
 
 def shrink_liner_vertices(positions: np.ndarray, center: np.ndarray, shrink: float = LINER_SHRINK) -> np.ndarray:

@@ -377,7 +377,7 @@ function ExtraExportTools({ version }: { version: Version }) {
               void run(
                 'split',
                 () => api.splitProps(version.id),
-                (r) => `Split into ${Array.isArray(r.parts) ? r.parts.length : '?'} prop GLBs in ${r.output_dir ?? 'props/'}`,
+                (r) => `Split into ${Array.isArray(r.props) ? r.props.length : 0} prop GLBs in ${String(r.output_dir ?? 'props')}`,
               )
             }
           >

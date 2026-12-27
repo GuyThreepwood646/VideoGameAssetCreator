@@ -135,8 +135,8 @@ export function UnityProjectPanel({ project, notice, onSaved }: { project: Proje
             value={settings.import_format ?? 'fbx'}
             onChange={(e) => setSettings({ ...settings, import_format: e.target.value as 'fbx' | 'glb_gltfast' })}
           >
-            <option value="fbx">FBX (Default — Unity Humanoid &amp; URP Prefab)</option>
-            <option value="glb_gltfast">GLB via glTFast (Direct GLB copy for Generic rigs / glTFast projects)</option>
+            <option value="fbx">FBX (default: Unity Humanoid, URP prefab, colliders, LODs)</option>
+            <option value="glb_gltfast">GLB for glTFast (copies the GLB only: no prefab, colliders, LODs or scripts; needs the glTFast package)</option>
           </select>
         </label>
         <p className="muted small unity-path">

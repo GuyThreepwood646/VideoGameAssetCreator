@@ -1,5 +1,9 @@
 """Prepare a mesh for 3D printing and export it as indexed .3MF or binary .STL.
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/print_export.py.
+
 What this does, and why:
 
 * Drops tiny floating specks (default: under 0.5% of the largest part's face count,

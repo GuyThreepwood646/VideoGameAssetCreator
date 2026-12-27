@@ -1,5 +1,9 @@
 """Face-weighted volume-preserving Taubin surface smoothing (P2.5 — Surface Calm).
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/surface_calm.py.
+
 Pixal3D/TRELLIS.2 meshes can carry small front-facing ridges and dents (eyelid shelves,
 lip bumps) that the painted picture already shades cleanly. Ten rounds of position-welded
 Taubin smoothing (LAMBDA=0.5, MU=-0.53) weighted by how squarely each vertex faces the

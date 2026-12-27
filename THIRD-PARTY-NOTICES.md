@@ -2,6 +2,14 @@
 
 Every package that ships with Video Game Asset Creator, with its licence, read from the installed Python packages in backend/.venv and from the lock files of frontend/ and desktop/. Names and licence identifiers only; each package carries its own full licence text (in its folder or on its project page). Keep this file with the app when you share it. This is information, not legal advice.
 
+## Code ported from other projects
+
+### image-to-3dlab (AssetFurnace)
+
+Copyright 2026 Bingeljell and image-to-3dlab contributors. https://github.com/Bingeljell/image-to-3dlab. Licensed under the Apache License, Version 2.0. Its NOTICE asks that anyone who builds on it and shares the result keeps the notice and credits image-to-3dlab with a link to the repository; that is this entry.
+
+Ported and changed for VGAC (each file names its source at the top): `backend/vgac/winding.py`, `surface_calm.py`, `gauges.py`, `glb_compress.py`, `print_export.py`, `roblox_export.py`, `leg_check.py`, `job_object.py`, `hero_face.py`, `propsheet.py`, `blender/split_props.py`, the cut-out functions `fill_inner_holes` and `clean_edges` in `imaging.py`, the soft motion solver, the native Pixal3D runner and the Ultra Detail node. Model weights are not part of this code: each keeps its own licence, listed in `backend/vgac/data/models.yaml` and in every asset's provenance file.
+
 ## Python packages (backend)
 
 | Package | Version | Licence |

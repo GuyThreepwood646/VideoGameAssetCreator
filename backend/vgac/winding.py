@@ -1,5 +1,9 @@
 """Turn round inverted triangles that exterior cameras see from behind.
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/winding.py.
+
 Decoded and simplified 3D meshes (Pixal3D / TRELLIS.2) can carry a small share of
 triangles wound inward, which flattens normal-map relief during baking (PL-329)
 and leaves dark chips or back-face holes in picture projection and game engines.

@@ -109,8 +109,9 @@ METHOD_GUIDED = ("painted picture's colour and light with the fine detail of a c
                  "texture layout")
 METHOD_OWN = ("painted picture's colour and light with the fine detail of your own close-up of the face, lined up with the "
               "painting, fitted to the 3D face and painted on through the texture layout")
-METHOD_ESRGAN = ("painted head crop upscaled 4x with Real-ESRGAN (zero generative identity drift), fitted to the 3D face "
-                 "and painted on through the texture layout")
+METHOD_ESRGAN = ("painted head crop enlarged by an upscale model (no redraw, so the face cannot drift), fitted to the 3D "
+                 "face and painted on through the texture layout")
+HERO_UPSCALE_SIDE = 1024  # the close-up size the rest of the face pass works at (closeup_guard reads at 1024)
 
 # --- A close-up source picture when the painted face is small ---------------------------------------------------
 # The painted head in a full-body concept is small (the knight's face is about 68 of the concept's pixels across),
@@ -1853,17 +1854,36 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         if merged is not None:
             closeup.update(mine)
             picture, colour_source, method, source = merged, merged, METHOD_OWN, "closeup"
-    if params.get("hero_face_esrgan") and source == "painting":
-        from .. import hero_face
+    if params.get("hero_face_esrgan") and source == "painting" and reachable:
+        # Hero Face: the painted head itself, enlarged by an upscale model on ComfyUI (VGAC's own photo or art upscaler,
+        # models.yaml upscale_photo / upscale_art), instead of a redrawn close-up that can drift from the face.
+        from .concept import UPSCALE_ART_MODEL, UPSCALE_PHOTO_MODEL, upscale_graph
 
-        if hero_face.find_esrgan_cli() is not None:
-            sc.progress(0.77, "Upscaling painted head crop 4x with Real-ESRGAN (Hero Face)")
-            try:
-                esrgan_out = await asyncio.to_thread(hero_face.upscale_4x, crop, out_dir / "painted_head_esrgan4x.png")
-                closeup["esrgan_4x"] = True
-                picture, colour_source, method, source = esrgan_out, esrgan_out, METHOD_ESRGAN, "closeup"
-            except Exception as e:  # noqa: BLE001
-                closeup["esrgan_error"] = str(e)[:200]
+        sc.progress(0.77, "Upscaling the painted head (Hero Face)")
+        home = None
+        try:
+            with Image.open(crop) as im:
+                cw, ch = im.size
+            factor = max(1.0, min(4.0, HERO_UPSCALE_SIDE / float(max(cw, ch))))
+            model = UPSCALE_PHOTO_MODEL if photo else UPSCALE_ART_MODEL
+            # held like the close-up redraw (hold_card), so the upscale never runs on top of another step's build
+            card, home = await hold_card(sc, "hero face upscale", "Waiting for a free graphics card to upscale the face",
+                                         first=instance)
+            card = card or instance
+            name = await sc.stage_input(crop, f"vgac_{sc.version.id[:8]}_hero_head.png", card)
+            entry = await sc.comfy(upscale_graph(name, model, int(round(cw * factor)), int(round(ch * factor)), sc.prefix("hero_head")),
+                                   instance=card, message="upscaling the painted head", base=0.77, span=0.02)
+            upscaled = await sc.download_image(entry, "save", out_dir / "painted_head_upscaled.png", card)
+            sc.use_model("upscale_photo" if photo else "upscale_art")
+            closeup.update(hero_upscale={"model": model, "factor": round(factor, 3)})
+            picture, colour_source, method, source = upscaled, upscaled, METHOD_ESRGAN, "closeup"
+        except (JobCancelled, asyncio.CancelledError):
+            raise
+        except Exception as e:  # noqa: BLE001  (the painted crop stays the source, as without the setting)
+            closeup["hero_upscale_error"] = str(e)[:200]
+        finally:
+            if home is not None:
+                await home.end()
     if guide is not None and source == "painting":
         sc.progress(0.77, "Drawing a close-up of the face, guided by your picture of it")
         closeup.update(guided=True, guide=guide[1])

@@ -220,8 +220,8 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Front-weighted Taubin smoothing before painting; applies only at 40,000+ triangles so low-poly details stay sharp"),
         _param("ultra_detail", "boolean", False, categories=["humanoid", "prop_rigid", "quadruped"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",
                description="Refines starter geometry with Direct3D-V3 1.1 before baking; experimental high-detail pass"),
-        _param("hero_face_esrgan", "boolean", False, categories=["humanoid"], label="Hero Face 4x Real-ESRGAN (no generative redraw)",
-               description="Upscales the painted head crop 4x with local Real-ESRGAN instead of Qwen redraw to avoid identity drift"),
+        _param("hero_face_esrgan", "boolean", False, categories=["humanoid"], label="Hero Face: upscale the painted head (no redraw)",
+               description="Enlarges the painted head up to 4 times with VGAC's upscale model instead of redrawing a close-up, so the face cannot drift"),
         _param("face_sides", "boolean", True, categories=["humanoid"], label="Paint the cheeks from the side views (optional)",
                description="Hides the seam where the front painting ends on the cheek; turn off if it leaves smudges by the ears or neck"),
         # The hair detail pass (stages/hair_detail.py): humanoids; skipped by itself for flat looks.

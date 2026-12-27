@@ -1,5 +1,9 @@
 """Re-encode a GLB's embedded textures without touching its geometry, skins, or morph targets.
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: scripts/compress_glb_textures.py.
+
 Supports:
 * JPEG (default, core glTF — universal engine compatibility)
 * WebP (`EXT_texture_webp` for web/three.js delivery)

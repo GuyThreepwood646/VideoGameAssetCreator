@@ -1010,6 +1010,8 @@ CUTOUT_HOLE_MAX_SHARE = 0.02
 CUTOUT_BACKDROP_DISTANCE = 40.0
 
 
+# fill_inner_holes and clean_edges: ported from AssetFurnace (image-to-3dlab), image_to_3dlab/matte.py,
+# https://github.com/Bingeljell/image-to-3dlab, Apache-2.0; changed for VGAC.
 def fill_inner_holes(rgba: np.ndarray, rgb: np.ndarray, max_share: float = CUTOUT_HOLE_MAX_SHARE,
                      backdrop_distance: float = CUTOUT_BACKDROP_DISTANCE) -> tuple[np.ndarray, int]:
     """Restore closed interior holes that BiRefNet cut out of the subject when their pixels do not match the picture's

@@ -1,5 +1,9 @@
 """Objective mesh & normal-map diagnostic gauges (P1.4 — reports only, no hard gates).
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: scripts/normal_map_facets.py and scripts/strand_score.py.
+
 Two pure-NumPy/trimesh measurements ported from AssetFurnace for diagnosing open VGAC faults:
 1. `measure_ribbons`: share of position-welded faces touching an open boundary edge. Catches
    torn "mesh of ribbons" decodes before wasting time on finishing.

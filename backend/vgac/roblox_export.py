@@ -1,5 +1,9 @@
 """A copy of a GLB that Roblox Studio imports cleanly, plus a check against Roblox's limits.
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/roblox_export.py.
+
 What changes, and why (limits from create.roblox.com's mesh, accessory and texture specs):
 
 * **Size.** Roblox's 3D Importer reads a file's units as studs unless told otherwise, and

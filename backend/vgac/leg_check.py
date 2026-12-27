@@ -1,5 +1,9 @@
 """Quadruped leg-separation pre-check (ported from AssetFurnace `leg_check.py`, Apache-2.0).
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/leg_check.py.
+
 Checks whether a four-legged subject's legs stand apart in a cut-out picture before spending
 GPU time on 3D generation. Where legs touch in the outline, 3D builders fuse them into a lump.
 """

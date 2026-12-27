@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 from contextlib import asynccontextmanager
 from email.utils import formatdate
@@ -22,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -2280,10 +2281,34 @@ def not_modified(headers: Any, tag: str) -> bool:
     return tag in [t.strip().removeprefix("W/") for t in if_none_match.split(",")]
 
 
+_PROP_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,39}$")  # becomes a file name (blender/split_props.py NAME_RE)
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+
+
+def _prop_name_ok(n: str) -> bool:
+    return bool(_PROP_NAME.match(n)) and n.casefold() not in _RESERVED_NAMES
+
+
 class SplitPropsIn(BaseModel):
     names: list[str] = Field(default_factory=list, max_length=25)
-    turns: dict[str, float] = Field(default_factory=dict)
+    turns: dict[str, float] = Field(default_factory=dict, max_length=25)
     straighten: bool = True
+
+    @field_validator("names")
+    @classmethod
+    def _names_are_file_names(cls, v: list[str]) -> list[str]:
+        for n in v:
+            if not _prop_name_ok(n):
+                raise ValueError(f"prop name {n!r}: letters, digits, _ and - only, up to 40")
+        return v
+
+    @field_validator("turns")
+    @classmethod
+    def _turns_name_props(cls, v: dict[str, float]) -> dict[str, float]:
+        for n, deg in v.items():
+            if not _prop_name_ok(n) or not -360.0 <= float(deg) <= 360.0:
+                raise ValueError(f"turn {n!r}={deg}: a prop name and -360 to 360 degrees")
+        return v
 
 
 @app.post("/api/versions/{vid}/split-props")
@@ -2493,13 +2518,12 @@ def export_version_roblox(vid: str, body: RobloxExportIn | None = None,
 
 class HeroFaceCropIn(BaseModel):
     head_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
-    upscale: bool = False
 
 
 @app.post("/api/versions/{vid}/hero-face-crop")
 def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
                            db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Crop (and optionally 4x ESRGAN-upscale) the head region of a version's front/concept picture."""
+    """Crop the head region of a version's front/concept picture. The 4x upscale runs in the face pass (hero_face_esrgan)."""
     from . import hero_face
 
     body = body or HeroFaceCropIn()
@@ -2526,12 +2550,7 @@ def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
     crop_out = img.with_name(f"{img.stem}_head.png")
     try:
         meta = hero_face.crop_head(img, head_box, crop_out)
-        result: dict[str, Any] = {"source": str(img), "crop": meta["path"], "box": meta["box"], "size": meta["size"], "upscaled": None}
-        if body.upscale:
-            up_out = img.with_name(f"{img.stem}_head_4x.png")
-            hero_face.upscale_4x(crop_out, up_out)
-            result["upscaled"] = str(up_out)
-        return result
+        return {"source": str(img), "crop": meta["path"], "box": meta["box"], "size": meta["size"]}
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
     except Exception as e:

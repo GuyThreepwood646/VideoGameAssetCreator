@@ -1,6 +1,10 @@
 """Windows Job Object process-tree guard (ported from AssetFurnace `processes.py`).
 
-Assigning spawned GPU/Blender/native worker processes to a Windows Job Object with
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: image_to_3dlab/processes.py.
+
+Assigning the native worker processes VGAC starts itself (not ComfyUI or Blender) to a Windows Job Object with
 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK` guarantees that
 if the VGAC backend exits or crashes, Windows immediately cleans up every child GPU
 worker process tree so VRAM is never stranded by orphan processes.

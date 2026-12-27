@@ -1,5 +1,9 @@
 """Split a multi-prop GLB (prop sheet) into one upright, bottom-centred, named GLB per prop, headless.
 
+Ported from AssetFurnace (image-to-3dlab), https://github.com/Bingeljell/image-to-3dlab, Apache-2.0;
+changed for VGAC.
+Source file: scripts/blender_split_props.py.
+
 Run via VGAC's `tools.run_blender(settings, "split_props.py", args, log_path)`:
     blender -b --factory-startup --python-exit-code 1 -P split_props.py -- IN.glb OUT_DIR [--names barrel crate ...]
 
@@ -12,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import struct
 import sys
 from pathlib import Path
@@ -38,7 +43,7 @@ def _glb_faces_front(data: bytes) -> bool:
         jlen = struct.unpack_from("<I", data, 12)[0]
         doc = json.loads(data[20:20 + jlen].decode("utf-8"))
         extras = (doc.get("asset") or {}).get("extras") or {}
-        return bool(extras.get("faces_front") or extras.get("turned_front"))
+        return bool(extras.get("faces_front") or extras.get("turned_front") or extras.get("image_to_3dlab_facing") == "+Z")
     except Exception:
         return False
 
@@ -55,6 +60,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--no-straighten", dest="straighten", action="store_false")
     parser.add_argument("--yaw-threshold", type=float, default=YAW_THRESHOLD)
     parser.add_argument("--min-share", type=float, default=MIN_SHARE)
+    # VGAC's step 3 to step 6 models all face +Z (stages/face.py), so "front" is the default; "raw" is for an unturned
+    # Pixal3D build, which reads its rows the other way round.
+    parser.add_argument("--facing", choices=("front", "raw"), default="front")
     args = parser.parse_args(argv)
     args.turn = parse_turns(args.turn)
     check_names(args.names)
@@ -78,11 +86,17 @@ def parse_turns(items: list[str]) -> dict[str, float]:
     return turns
 
 
+# A prop name becomes a file name in the output folder: letters, digits, "_" and "-" only, so it cannot carry a drive
+# ("C:x"), a stream ("a:b"), a path or a leading "-" that argparse would read as an option.
+NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,39}$")
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+
+
 def check_names(names: list[str]) -> None:
     seen: dict[str, str] = {}
     for name in names:
-        if not name or name.startswith(".") or "/" in name or "\\" in name:
-            raise SystemExit(f"--names: {name!r} can't be a file name")
+        if not NAME_RE.match(name or "") or name.casefold() in RESERVED:
+            raise SystemExit(f"--names: {name!r} can't be a file name (letters, digits, _ and - only, up to 40)")
         key = name.casefold()
         if key in seen:
             raise SystemExit(f"--names: {seen[key]!r} and {name!r} would be the same file")
@@ -261,7 +275,7 @@ def main() -> int:
 
     args = parse_args(list(sys.argv))
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    front = _glb_faces_front(args.source.read_bytes())
+    front = args.facing == "front" or _glb_faces_front(args.source.read_bytes())
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(args.source), merge_vertices=True)
