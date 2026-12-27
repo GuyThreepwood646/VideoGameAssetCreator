@@ -2694,7 +2694,7 @@ def link_textures(sc: StageContext) -> None:
 
 def _carry_soft_spots(sc: StageContext) -> None:
     """Carry over any saved `.soft.json` sidecar from the asset's most recent prior rig version."""
-    from .. import soft_tissue
+    from .. import soft_tissue, softgate
     from ..db import Version
     from sqlalchemy import select
 
@@ -2717,16 +2717,31 @@ def _carry_soft_spots(sc: StageContext) -> None:
             p = library.version_file(prev, key, sc.settings)
             if p is None:
                 continue
-            src = soft_tissue.sidecar_path_for(p)
-            spots = soft_tissue.load_spots_sidecar(src)
-            if spots:
-                soft_tissue.write_spots_sidecar(spots, dest)
+            saved = softgate.read_sidecar(p)
+            spots = saved["spots"]
+            if saved["source"] == "person" and spots:
+                softgate.write(target_glb, spots, "person")
                 sc.set_metrics(soft_spots_carried=len(spots))
                 return
 
 
-async def judge(sc: StageContext) -> None:
+async def _soft_motion(sc: StageContext) -> None:
+    """Soft motion by default (vgac/softgate.py): a person's saved spots are carried over, else the spots the asset's
+    materials and parts allow are applied, and baked into the copy of the animated model that export takes."""
+    from .. import softgate
+
+    anim = sc.file("anim_glb")
+    db = getattr(sc, "db", None)
+    if anim is None or db is None or not Path(anim).is_file():
+        return
     _carry_soft_spots(sc)
+    sc.progress(0.97, "soft motion")
+    record = await asyncio.to_thread(softgate.run, db, sc.version, sc.asset, sc.category, sc.settings, Path(anim))
+    sc.set_metrics(soft_motion=record)
+
+
+async def judge(sc: StageContext) -> None:
+    await _soft_motion(sc)
     info_path = sc.file("rig_info")
     if sc.version.metrics.get("rigid"):
         checks = quality.rig_checks({"bones": sc.version.metrics.get("bones", 0)}, rig_expected=False,

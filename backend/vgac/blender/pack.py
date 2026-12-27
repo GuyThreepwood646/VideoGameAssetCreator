@@ -439,6 +439,8 @@ for i, ratio in enumerate(lods, start=1):
     lod = bpy.context.active_object
     lod.name = f"{name}_LOD{i}"
     lod.data.name = lod.name
+    if lod.data.shape_keys is not None:  # soft motion stays on LOD0: a mesh with shape keys cannot be decimated
+        lod.shape_key_clear()
     if library_hair and hair_kind == "cards":
         decimate_body_keep_cards(lod, ratio, drop_cards=i >= 2)
     else:
@@ -943,7 +945,8 @@ def export_glb(path, objects, animations=True):
     for o in objects:
         o.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
-    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_apply=True,
+    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
+                              export_apply=not any(getattr(o.data, "shape_keys", None) for o in objects),  # keeps soft motion
                               export_animations=animations, export_animation_mode="NLA_TRACKS", export_force_sampling=True)
 
 

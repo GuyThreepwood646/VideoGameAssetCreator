@@ -610,6 +610,11 @@ def _input_glb(sc: StageContext) -> tuple[Path, str]:
     for key, stages in (("anim_glb", ("rig",)), ("glb", ("rig",)), ("glb", ("prep",)), ("glb", ("mesh",))):
         p = sc.lineage_file(key, stages)
         if p is not None:
+            if key == "anim_glb" and getattr(getattr(sc, "asset", None), "soft_motion", None) is not False:
+                # the copy with soft motion baked in (vgac/softgate.py), when there is one
+                soft = p.with_name(f"{p.stem}_soft.glb")
+                if soft.is_file():
+                    return soft, f"{stages[0]}.{key}"
             return p, f"{stages[0]}.{key}"
     raise FileNotFoundError("no mesh to export in lineage")
 

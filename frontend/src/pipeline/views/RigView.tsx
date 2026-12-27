@@ -215,7 +215,7 @@ export function RigView({ version, category }: { version: Version; category?: st
   const regionHighlight = useMemo(() => {
     const base = highlightOf(viewerModel, stiffPoints, movingGroups, cutRows)
     if (!showSoftOverlay || !softSpots.length) return base
-    return [...base, ...softSpotHighlightOf(viewerModel, softSpots)]
+    return [...base, ...softSpotHighlightOf(viewerModel, softSpots.filter((s) => s.applied !== false))]
   }, [viewerModel, stiffPoints, movingGroups, cutRows, showSoftOverlay, softSpots])
   const clipInfo = useMemo(() => (Array.isArray(clipData?.clips) ? clipData.clips.filter((c) => c && typeof c.name === 'string') : null), [clipData])
 

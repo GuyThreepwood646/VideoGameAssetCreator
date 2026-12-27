@@ -2340,36 +2340,40 @@ class SoftMotionIn(BaseModel):
 
 
 class SoftSpotsSaveIn(BaseModel):
-    spots: list[dict[str, Any]] = Field(default_factory=list)
+    spots: list[dict[str, Any]] | None = None
+    enabled: bool | None = None  # the asset's soft motion switch
+
+
+def _soft_glb_source(db: Session, vid: str) -> tuple[Any, Path | None]:
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    return v, glb if glb is not None and glb.is_file() else None
 
 
 @app.get("/api/versions/{vid}/soft-spots")
 def get_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Return saved `.soft.json` spots for a version (empty list if none saved yet)."""
-    from . import soft_tissue
+    """The version's soft spots (applied and left off), whether soft motion is on and whether it is baked in."""
+    from . import soft_tissue, softgate
 
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
-        return {"spots": [], "saved": False, "solver_available": soft_tissue.available()}
-    sidecar = soft_tissue.sidecar_path_for(glb)
-    spots = soft_tissue.load_spots_sidecar(sidecar)
-    return {"spots": spots, "saved": sidecar.is_file(), "sidecar": str(sidecar), "solver_available": soft_tissue.available()}
+    v, glb = _soft_glb_source(db, vid)
+    on = v.asset.soft_motion is not False
+    if glb is None:
+        return {"spots": [], "saved": False, "enabled": on, "baked": False, "solver_available": soft_tissue.available()}
+    saved = softgate.read_sidecar(glb)
+    return {"spots": saved["spots"], "saved": saved["source"] == "person", "enabled": on,
+            "baked": softgate.soft_glb_of(glb).is_file(), "solver_available": soft_tissue.available()}
 
 
 @app.post("/api/versions/{vid}/soft-spots/suggest")
 def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Auto-suggest likely soft-tissue spots (belly, chest, seat, hat tip, hair, tail) from the version's GLB."""
-    from . import soft_tissue
-
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
+    """Suggest soft spots and say which of them the asset's materials and parts allow."""
+    from . import soft_tissue, softgate
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
         raise HTTPException(400, "version has no GLB to inspect for soft spots")
     try:
-        spots = soft_tissue.suggest_spots(glb)
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
         return {"spots": spots, "count": len(spots), "solver_available": soft_tissue.available()}
     except Exception as e:
         raise HTTPException(500, f"soft-spot suggestion failed: {e}") from None
@@ -2377,38 +2381,42 @@ def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> 
 
 @app.put("/api/versions/{vid}/soft-spots")
 def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Save the user's soft-tissue spots to `<glb>.soft.json` sidecar."""
-    from . import soft_tissue
+    """Save the person's own spot list, and or the asset's soft motion switch (off removes the baked copy)."""
+    from . import softgate
 
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
         raise HTTPException(400, "version has no GLB to attach soft spots to")
-    sidecar = soft_tissue.write_spots_sidecar(body.spots, soft_tissue.sidecar_path_for(glb))
-    return {"saved": True, "count": len(body.spots), "sidecar": str(sidecar), "spots": body.spots}
+    if body.enabled is not None:
+        v.asset.soft_motion = body.enabled
+        db.commit()
+        if not body.enabled:
+            softgate.soft_glb_of(glb).unlink(missing_ok=True)
+    if body.spots is not None:
+        softgate.write(glb, body.spots, "person")
+    spots = softgate.read_sidecar(glb)["spots"]
+    return {"saved": True, "count": len(spots), "spots": spots, "enabled": v.asset.soft_motion is not False}
 
 
 @app.post("/api/versions/{vid}/soft-motion")
 def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
                             db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Add soft-tissue morph-target follow-through to a rigged/animated GLB."""
-    from . import soft_tissue
+    """Bake soft motion into the animated model's `_soft.glb` copy, from the given or saved spots."""
+    from . import soft_tissue, softgate
 
     body = body or SoftMotionIn()
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
         raise HTTPException(400, "version has no GLB for soft motion")
     spots = body.spots
     if spots is None:
-        spots = soft_tissue.load_spots_sidecar(soft_tissue.sidecar_path_for(glb))
+        spots = softgate.read_sidecar(glb)["spots"]
         if not spots and body.auto_suggest:
             spots = soft_tissue.suggest_spots(glb)
-    out_glb = glb.with_name(f"{glb.stem}_soft.glb")
     try:
-        return soft_tissue.apply_soft_motion(glb, out_glb, spots, preset=body.preset)
+        if body.spots is not None:
+            softgate.write(glb, body.spots, "person")
+        return softgate.bake(glb, spots, preset=body.preset)
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
     except ValueError as e:

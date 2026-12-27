@@ -904,6 +904,8 @@ export type SoftSpot = {
   at: [number, number, number]
   size: number
   softness?: number
+  applied?: boolean
+  reason?: string
 }
 
 export type ShapeBody = { operation: 'separate'; side: 'L' | 'R' | 'both'; gap: number; start: number }
@@ -1232,11 +1234,11 @@ export const api = {
   addSoftMotion: (vid: string, body: { preset?: 'off' | 'subtle' | 'bouncy'; spots?: SoftSpot[]; auto_suggest?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/soft-motion`, body),
   getSoftSpots: (vid: string) =>
-    get<{ spots: SoftSpot[]; saved: boolean; sidecar?: string; solver_available: boolean }>(`/api/versions/${vid}/soft-spots`),
+    get<{ spots: SoftSpot[]; saved: boolean; enabled: boolean; baked: boolean; solver_available: boolean }>(`/api/versions/${vid}/soft-spots`),
   suggestSoftSpots: (vid: string) =>
     post<{ spots: SoftSpot[]; count: number; solver_available: boolean }>(`/api/versions/${vid}/soft-spots/suggest`),
-  saveSoftSpots: (vid: string, spots: SoftSpot[]) =>
-    put<{ saved: boolean; count: number; sidecar: string; spots: SoftSpot[] }>(`/api/versions/${vid}/soft-spots`, { spots }),
+  saveSoftSpots: (vid: string, body: { spots?: SoftSpot[]; enabled?: boolean }) =>
+    put<{ saved: boolean; count: number; spots: SoftSpot[]; enabled: boolean }>(`/api/versions/${vid}/soft-spots`, body),
   export3dPrint: (vid: string, body: { height_mm?: number; format?: '3mf' | 'stl'; y_up_to_z_up?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/export-3dprint`, body),
   compressGlb: (vid: string, body: { format?: 'jpeg' | 'webp' | 'png'; quality?: number; max_size?: number; drop_surface_maps?: boolean } = {}) =>
