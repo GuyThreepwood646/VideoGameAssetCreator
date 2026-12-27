@@ -1160,6 +1160,7 @@ def create_variant(aid: str, body: VariantIn, db: Session = Depends(get_session)
     a.build_views = base.build_views
     a.wears_armour = base.wears_armour
     a.body_is_metal = base.body_is_metal
+    a.soft_motion = base.soft_motion
     a.build = base.build
     db.add(a)
     db.commit()
@@ -2340,81 +2341,118 @@ class SoftMotionIn(BaseModel):
 
 
 class SoftSpotsSaveIn(BaseModel):
-    spots: list[dict[str, Any]] = Field(default_factory=list)
+    spots: list[dict[str, Any]] | None = None
+    enabled: bool | None = None  # the asset's soft motion switch
+    preset: Literal["subtle", "bouncy"] | None = None
+
+
+def _soft_glb_source(db: Session, vid: str) -> tuple[Any, Path | None]:
+    v = _version(db, vid)
+    settings = get_settings()
+    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
+    return v, glb if glb is not None and glb.is_file() else None
 
 
 @app.get("/api/versions/{vid}/soft-spots")
 def get_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Return saved `.soft.json` spots for a version (empty list if none saved yet)."""
-    from . import soft_tissue
+    """The version's soft spots (applied and left off), whether soft motion is on and whether it is baked in."""
+    from . import soft_tissue, softgate
 
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
-        return {"spots": [], "saved": False, "solver_available": soft_tissue.available()}
-    sidecar = soft_tissue.sidecar_path_for(glb)
-    spots = soft_tissue.load_spots_sidecar(sidecar)
-    return {"spots": spots, "saved": sidecar.is_file(), "sidecar": str(sidecar), "solver_available": soft_tissue.available()}
+    v, glb = _soft_glb_source(db, vid)
+    out = {"spots": [], "saved": False, "enabled": v.asset.soft_motion is not False, "baked": False, "preset": "subtle",
+           "solver_available": soft_tissue.available()}
+    if glb is None:
+        return out
+    saved = softgate.read_sidecar(glb)
+    return {**out, "spots": saved["spots"], "saved": saved["source"] == "person", "preset": saved["preset"],
+            "baked": softgate.soft_glb_of(glb).is_file()}
 
 
 @app.post("/api/versions/{vid}/soft-spots/suggest")
 def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Auto-suggest likely soft-tissue spots (belly, chest, seat, hat tip, hair, tail) from the version's GLB."""
-    from . import soft_tissue
+    """Suggest soft spots and say which of them the asset's materials and parts allow."""
+    from . import soft_tissue, softgate
 
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
         raise HTTPException(400, "version has no GLB to inspect for soft spots")
     try:
-        spots = soft_tissue.suggest_spots(glb)
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
         return {"spots": spots, "count": len(spots), "solver_available": soft_tissue.available()}
     except Exception as e:
         raise HTTPException(500, f"soft-spot suggestion failed: {e}") from None
 
 
-@app.put("/api/versions/{vid}/soft-spots")
-def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Save the user's soft-tissue spots to `<glb>.soft.json` sidecar."""
-    from . import soft_tissue
+def _bake_soft(glb: Path, spots: list[dict[str, Any]], preset: str, source: str = "person") -> dict[str, Any]:
+    """Bake and then save the list: a person's list the solver refuses changes nothing on disk."""
+    from . import softgate
 
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
-        raise HTTPException(400, "version has no GLB to attach soft spots to")
-    sidecar = soft_tissue.write_spots_sidecar(body.spots, soft_tissue.sidecar_path_for(glb))
-    return {"saved": True, "count": len(body.spots), "sidecar": str(sidecar), "spots": body.spots}
-
-
-@app.post("/api/versions/{vid}/soft-motion")
-def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
-                            db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Add soft-tissue morph-target follow-through to a rigged/animated GLB."""
-    from . import soft_tissue
-
-    body = body or SoftMotionIn()
-    v = _version(db, vid)
-    settings = get_settings()
-    glb = library.version_file(v, "anim_glb", settings) or library.version_file(v, "glb", settings)
-    if glb is None or not glb.is_file():
-        raise HTTPException(400, "version has no GLB for soft motion")
-    spots = body.spots
-    if spots is None:
-        spots = soft_tissue.load_spots_sidecar(soft_tissue.sidecar_path_for(glb))
-        if not spots and body.auto_suggest:
-            spots = soft_tissue.suggest_spots(glb)
-    out_glb = glb.with_name(f"{glb.stem}_soft.glb")
     try:
-        return soft_tissue.apply_soft_motion(glb, out_glb, spots, preset=body.preset)
+        record = softgate.bake(glb, spots, preset=preset, drop_refused=source != "person")
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     except Exception as e:
         raise HTTPException(500, f"soft motion failed: {e}") from None
+    softgate.write(glb, spots, source, preset)
+    return record
+
+
+@app.put("/api/versions/{vid}/soft-spots")
+def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Save the person's own spot list and or the asset's soft motion switch; the baked copy follows at once."""
+    from . import soft_tissue, softgate
+
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
+        raise HTTPException(400, "version has no GLB to attach soft spots to")
+    enabled = body.enabled if body.enabled is not None else v.asset.soft_motion is not False
+    saved = softgate.read_sidecar(glb)
+    spots, preset = saved["spots"] if body.spots is None else body.spots, body.preset or saved["preset"]
+    source = "person" if body.spots is not None else saved["source"]
+    reason, baked = None, False
+    try:
+        if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
+            spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+            source = "auto" if spots else None
+        if enabled and soft_tissue.available() and source:
+            _bake_soft(glb, spots, preset, source)
+            baked = True
+    except (HTTPException, ValueError) as e:
+        if body.spots is not None or getattr(e, "status_code", 400) != 400:
+            raise
+        reason = str(getattr(e, "detail", e))      # the switch and softness are still saved
+    if not baked:
+        if not enabled:
+            softgate.soft_glb_of(glb).unlink(missing_ok=True)
+        if source and (body.spots is not None or body.preset or saved["source"] is None):
+            softgate.write(glb, spots, source, preset)
+    if body.enabled is not None:
+        v.asset.soft_motion = body.enabled
+        db.commit()
+    return {"saved": True, "count": len(spots), "spots": spots, "enabled": enabled,
+            "baked": softgate.soft_glb_of(glb).is_file(), **({"reason": reason} if reason else {})}
+
+
+@app.post("/api/versions/{vid}/soft-motion")
+def add_version_soft_motion(vid: str, body: SoftMotionIn | None = None,
+                            db: Session = Depends(get_session)) -> dict[str, Any]:
+    """Bake soft motion into the animated model's `_soft.glb` copy, from the given or saved spots."""
+    from . import soft_tissue, softgate
+
+    body = body or SoftMotionIn()
+    v, glb = _soft_glb_source(db, vid)
+    if glb is None:
+        raise HTTPException(400, "version has no GLB for soft motion")
+    if body.preset == "off":
+        return {"applied": False, "reason": "softness off"}
+    saved = softgate.read_sidecar(glb)
+    spots, source = (saved["spots"], saved["source"]) if body.spots is None else (body.spots, "person")
+    if not spots and body.auto_suggest and saved["source"] is None:      # a saved empty list means none
+        spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
+        source = "auto"
+    return _bake_soft(glb, spots, body.preset, source or "auto")
 
 
 class PrintExportIn(BaseModel):

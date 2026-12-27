@@ -118,7 +118,7 @@ def test_the_top_lags_behind_and_the_rest_stays_put():
     out, report = sm.add_soft_motion(glb, [HAT], loop=True)
     moved, points = np.linalg.norm(_movement(out), axis=2).max(0), column()[0]
     assert moved[points[:, 1] == HEIGHT].max() > 0.01 * HEIGHT
-    far = np.linalg.norm(points - HAT.at, axis=1) > HAT.size * HEIGHT
+    far = np.linalg.norm(points - HAT.at, axis=1) > (1 + sm.SMOOTH) * HAT.size * HEIGHT
     assert far.sum() > 100 and (moved[far] == 0).all()
     assert report["spots"][0]["moves"][0]["peak_percent_of_height"] == pytest.approx(100 * moved.max() / HEIGHT, abs=0.02)
 
@@ -414,3 +414,23 @@ def test_spots_that_cannot_work_are_explained():
             sm.add_soft_motion(glb, [spot])
     with pytest.raises(ValueError, match="animate it first"):
         sm.add_soft_motion(animated_glb(animated=False), [HAT])
+
+
+def test_evening_out_fades_into_what_is_held_and_carries_a_trim_along():
+    """Movement stops over a distance, not at one edge; a layer lying on the area moves with it; another bone does not."""
+    line = np.array([[x, 0.0, 0.0] for x in np.arange(0, 2.01, 0.1)])      # 21 points; the first 10 move
+    trim, hand = [[0.3, 0.001, 0.0]], [[0.3, 0.0, 0.002]]
+    points = np.vstack([line, trim, hand])
+    bone = np.r_[np.zeros(len(line) + 1, int), 1]
+    vertices = np.arange(10)
+    radius = 0.3 / sm.SMOOTH
+    away = np.linalg.norm(points - [0.45, 0, 0], axis=1)
+    moved = np.tile([0.0, 0.0, 1.0], (1, len(vertices), 1))
+    out, at = sm.even_out(points, np.array([[i, i + 1, i + 1] for i in range(len(line) - 1)]), moved, vertices, bone[:, None], np.ones((len(points), 1)), away, radius)
+    z = np.zeros(len(points))
+    z[at] = out[0, :, 2]
+    assert z[0] > 0.7
+    assert np.abs(np.diff(z[:len(line)])).max() < 0.3           # was a step of 1
+    assert z[len(line)] == pytest.approx(z[3], abs=0.01)        # the trim
+    assert z[len(line) + 1] == 0                                # the hand beside it
+    assert z[len(line) - 1] == 0                                # far from the area

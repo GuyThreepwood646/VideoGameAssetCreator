@@ -23,8 +23,9 @@ type SoftSpotsProps = {
 }
 
 export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onTogglePlacing, showOverlay, onToggleOverlay }: SoftSpotsProps) {
-  const [preset, setPreset] = useState<'off' | 'subtle' | 'bouncy'>('subtle')
+  const [preset, setPreset] = useState<'subtle' | 'bouncy'>('subtle')
   const [solverAvailable, setSolverAvailable] = useState<boolean>(true)
+  const [enabled, setEnabled] = useState<boolean>(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [status, setStatus] = useState<string>('')
   const [error, setError] = useState<string>('')
@@ -37,6 +38,8 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
         if (!alive) return
         onSpotsChange(res.spots ?? [])
         setSolverAvailable(res.solver_available)
+        setEnabled(res.enabled)
+        setPreset(res.preset)
       })
       .catch(() => undefined)
     return () => {
@@ -65,8 +68,8 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setError('')
     setStatus('')
     try {
-      const res = await api.saveSoftSpots(version.id, spots)
-      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} to .soft.json (carried across re-rigs).`)
+      const res = await api.saveSoftSpots(version.id, { spots, preset })
+      setStatus(`Saved ${res.count} soft spot${res.count === 1 ? '' : 's'} (kept when you rig again). Export again to ship the change.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -80,6 +83,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setStatus('')
     try {
       const res = await api.addSoftMotion(version.id, { preset, spots, auto_suggest: spots.length === 0 })
+      if (spots.length === 0) onSpotsChange((await api.getSoftSpots(version.id)).spots ?? [])
       setStatus(res.applied ? `Baked soft motion (${res.spots} spots, ${res.preset}) -> ${res.glb}` : `Skipped: ${res.reason ?? 'no spots'}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -88,16 +92,34 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     }
   }
 
+  const toggleEnabled = async (next: boolean) => {
+    setEnabled(next)
+    setError('')
+    setStatus('')
+    try {
+      const res = await api.saveSoftSpots(version.id, { enabled: next })
+      if (spots.length === 0) onSpotsChange(res.spots ?? [])      // switching on may have suggested some
+      if (res.reason) setError(`Soft motion is on, but nothing was baked: ${res.reason}`)
+      else setStatus(next ? 'Soft motion is on for this asset. Export again to ship it.' : 'Soft motion is off for this asset. Export again to ship the change.')
+    } catch (e) {
+      setEnabled(!next)
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const updateSpot = (idx: number, patch: Partial<SoftSpot>) => {
     onSpotsChange(spots.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
   }
 
   return (
-    <Disclosure label={`Soft tissue spots (${spots.length})`}>
+    <Disclosure label={`Soft motion (${enabled ? spots.filter((s) => s.applied !== false).length : 'off'})`}>
       <div className="stack-sm">
         <p className="muted small">
-          Volumetric flesh &amp; soft-part follow-through (baked morph targets). Click the 3D model to place spots, or auto-suggest and tune radius with live 3D highlight.
+          Soft parts lag and settle after the body moves. It is added when rigging finishes, on the spots the materials allow, and goes into the export. Untick a spot to leave it off.
         </p>
+        <label className="small tile-toggle">
+          <input type="checkbox" checked={enabled} onChange={(e) => void toggleEnabled(e.target.checked)} /> Soft motion for this asset
+        </label>
         <div className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
@@ -113,15 +135,14 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
           <label className="small tile-toggle">
             <input type="checkbox" checked={showOverlay} onChange={onToggleOverlay} /> Highlight on 3D model
           </label>
-          <select value={preset} onChange={(e) => setPreset(e.target.value as 'off' | 'subtle' | 'bouncy')} disabled={!!busy}>
-            <option value="off">Softness: Off</option>
+          <select value={preset} onChange={(e) => setPreset(e.target.value as 'subtle' | 'bouncy')} disabled={!!busy}>
             <option value="subtle">Softness: Subtle</option>
             <option value="bouncy">Softness: Bouncy</option>
           </select>
           <button type="button" className="small-btn" disabled={!!busy} onClick={() => void save()}>
             {busy === 'save' ? 'Saving...' : 'Save spots'}
           </button>
-          <button type="button" className="primary small-btn" disabled={!!busy || preset === 'off'} onClick={() => void bake()}>
+          <button type="button" className="primary small-btn" disabled={!!busy || !enabled} onClick={() => void bake()}>
             {busy === 'bake' ? 'Baking...' : 'Bake soft motion'}
           </button>
         </div>
@@ -136,6 +157,12 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
           <div className="stack-sm">
             {spots.map((spot, idx) => (
               <div key={idx} className="row-gap" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="checkbox"
+                  checked={spot.applied !== false}
+                  onChange={(e) => updateSpot(idx, { applied: e.target.checked, reason: undefined })}
+                  aria-label={`Apply ${spot.name}`}
+                />
                 <input
                   type="text"
                   value={spot.name}
@@ -182,6 +209,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
                 >
                   Remove
                 </button>
+                {spot.applied === false && spot.reason && <span className="muted small">Left off: {spot.reason}</span>}
               </div>
             ))}
           </div>

@@ -151,6 +151,8 @@ class Asset(Base):
     # "Show on the project tile" (the asset card's tick box): False keeps this asset's picture off the project's cover on
     # the Projects page. None (never changed) shows it.
     show_on_project: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Soft motion baked in at the end of step 5 (vgac/softgate.py): False turns it off; None (never changed) is on.
+    soft_motion: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # The project folder this asset is in (PL-195); None is no folder. Deleting the folder sets it back to None.
     folder_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # The name of this asset's export folder and files (stages/export.py), fixed at its first Hand off so that a rename
@@ -403,7 +405,7 @@ _ADDED_COLUMNS = {"project": {"unity_project_path": "TEXT", "unity_settings_json
                                                                                           "held_item_json": "TEXT", "equipment_json": "TEXT", "hair_json": "TEXT", "face_matters": "BOOLEAN",
                                                                                           "make_it_move": "BOOLEAN NOT NULL DEFAULT 1", "hover_json": "TEXT", "movement_json": "TEXT", "build_json": "TEXT", "size_json": "TEXT",
                                                                                           "wears_armour": "BOOLEAN", "body_is_metal": "BOOLEAN", "show_on_project": "BOOLEAN",
-                                                                                          "folder_id": "VARCHAR(36)", "export_name": "VARCHAR(40)", "build_views": "VARCHAR(20)"},
+                                                                                          "folder_id": "VARCHAR(36)", "export_name": "VARCHAR(40)", "build_views": "VARCHAR(20)", "soft_motion": "BOOLEAN"},
                   "job": {"result_json": "TEXT"}, "version": {"resolved_json": "TEXT"}}
 
 
