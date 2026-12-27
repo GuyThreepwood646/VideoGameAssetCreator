@@ -411,40 +411,94 @@ def test_licence_check_flags_by_licence_not_by_letters():
     assert not r["ok"] and any("DINOv3" in b["licence"] for b in r["blocked"])
 
 
-def test_soft_motion_calls_the_solver_with_its_own_arguments(tmp_path, monkeypatch):
-    # add_soft_motion.py takes `model --spots FILE --out FILE --amount N` and refuses spot keys it does not know.
+def test_soft_motion_bakes_morph_targets_in_process(tmp_path):
     import json
-    import subprocess as sp
+
+    from soft_fixtures import HEIGHT, animated_glb
+
+    from vgac import soft_tissue
+    from vgac.glb_compress import parse_glb
+
+    glb_in, glb_out = tmp_path / "in.glb", tmp_path / "in_soft.glb"
+    glb_in.write_bytes(animated_glb())
+    assert soft_tissue.available()
+    # "label" is a key the solver does not know: it must be dropped, not refused
+    spot = {"name": "hat", "at": [0, HEIGHT, 0], "size": 0.2, "softness": 0.6, "kind": "hanging", "label": "x"}
+    r = soft_tissue.apply_soft_motion(glb_in, glb_out, [spot], preset="subtle")
+    assert r == {"applied": True, "preset": "subtle", "spots": 1, "glb": str(glb_out),
+                 "sidecar": str(glb_out.with_suffix(".soft.json"))}
+    document, _ = parse_glb(glb_out.read_bytes())
+    primitive = document["meshes"][0]["primitives"][0]
+    assert primitive["targets"] and document["meshes"][0]["extras"]["targetNames"][0] == "soft_hat_1a"
+    assert any(c["target"]["path"] == "weights" for c in document["animations"][0]["channels"])
+    written = json.loads(glb_out.with_suffix(".soft.json").read_text(encoding="utf-8"))["spots"]
+    assert set(written[0]) == {"name", "at", "size", "softness", "kind"}
+    assert glb_in.read_bytes() == animated_glb()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["in.glb", "in_soft.glb", "in_soft.soft.json"]
+
+
+def test_soft_motion_presets_set_the_amount(tmp_path, monkeypatch):
+    from soft_fixtures import animated_glb
+
+    from vgac import soft_tissue
+    from vgac.softbody import solver
+
+    seen = []
+
+    def fake(glb, spots, *, amount, check):
+        seen.append(amount)
+        return glb, {"spots": [{}]}
+
+    monkeypatch.setattr(solver, "add_soft_motion", fake)
+    glb_in = tmp_path / "in.glb"
+    glb_in.write_bytes(animated_glb())
+    for preset in ("subtle", "bouncy"):
+        soft_tissue.apply_soft_motion(glb_in, tmp_path / "out.glb", [{"at": [0, 1, 0], "size": 0.1}], preset=preset)
+    assert seen == [0.5, 1.0]
+
+
+def test_soft_motion_failures_write_nothing(tmp_path):
+    from soft_fixtures import HEIGHT, animated_glb
 
     from vgac import soft_tissue
 
     glb_in, glb_out = tmp_path / "in.glb", tmp_path / "out.glb"
-    glb_in.write_bytes(b"x")
-    monkeypatch.setattr(soft_tissue, "find_script", lambda: tmp_path / "add_soft_motion.py")
-    monkeypatch.setattr(soft_tissue, "find_python", lambda: tmp_path / "python.exe")
-    seen = {}
+    glb_in.write_bytes(animated_glb())
+    hat = {"name": "hat", "at": [0, HEIGHT, 0], "size": 0.2, "kind": "hanging"}
+    for spots, message in (([{**hat, "size": 9}], "size"), ([{**hat, "at": [5, 5, 5]}], "not on the model"),
+                           (["hat"], "not a set of settings")):
+        with pytest.raises(ValueError, match=message):
+            soft_tissue.apply_soft_motion(glb_in, glb_out, spots)
+    with pytest.raises(RuntimeError, match="took longer"):
+        soft_tissue.apply_soft_motion(glb_in, glb_out, [hat], timeout=-1)
+    with pytest.raises(ValueError, match="new file"):
+        soft_tissue.apply_soft_motion(glb_in, glb_in, [hat])
+    assert soft_tissue.apply_soft_motion(glb_in, glb_out, [{**hat, "softness": 0}])["applied"] is False
+    assert [p.name for p in tmp_path.iterdir()] == ["in.glb"]
 
-    class FakeProc:
-        returncode, pid = 0, 1
 
-        def __init__(self, cmd, **kw):
-            seen["cmd"] = cmd
-            glb_out.write_bytes(b"y")
+def test_soft_motion_endpoint_reports_a_bad_spot_as_400(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from soft_fixtures import animated_glb
 
-        def communicate(self, timeout=None):
-            return "", ""
+    from vgac import library, main
 
-    monkeypatch.setattr(sp, "Popen", FakeProc)
-    monkeypatch.setattr("vgac.job_object.assign_process", lambda p: None)
-    spot = {"name": "belly", "at": [0, 1, 0.1], "size": 0.1, "softness": 0.6, "kind": "flesh", "label": "extra"}
-    r = soft_tissue.apply_soft_motion(glb_in, glb_out, [spot], preset="subtle")
-    cmd = seen["cmd"]
-    assert cmd[2] == str(glb_in)
-    assert cmd[cmd.index("--out") + 1] == str(glb_out)
-    assert cmd[cmd.index("--amount") + 1] == "0.5"
-    written = json.loads(open(cmd[cmd.index("--spots") + 1], encoding="utf-8").read())["spots"]
-    assert set(written[0]) <= {"name", "at", "size", "softness", "kind"}
-    assert r["applied"] is True
+    glb = tmp_path / "anim.glb"
+    glb.write_bytes(animated_glb())
+    monkeypatch.setattr(main, "_version", lambda db, vid: object())
+    monkeypatch.setattr(library, "version_file", lambda v, key, settings: glb)
+    with pytest.raises(HTTPException) as err:
+        main.add_version_soft_motion("v", main.SoftMotionIn(spots=[{"at": [0, 0, 0], "size": 9}]), db=None)
+    assert err.value.status_code == 400 and "size" in err.value.detail
+
+
+def test_soft_motion_needs_no_outside_project():
+    import inspect
+
+    from vgac import soft_tissue
+
+    source = inspect.getsource(soft_tissue)
+    assert "image-to-3dlab" not in source and "subprocess" not in source
 
 
 def test_soft_motion_off_bakes_nothing(tmp_path):
