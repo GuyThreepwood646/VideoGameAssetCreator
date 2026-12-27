@@ -52,6 +52,8 @@ POISSON = 0.4                   # how much it bulges sideways when squashed (0.5
 CELLS_ACROSS = 10               # boxes from a spot's middle to its edge; gaps under two boxes close up
 GRID_RANGE = (24, 140)          # boxes over the character's whole height, least and most
 OVERLAP = 0.0025                # extra overlap with body or floor allowed, a share of height
+SMOOTH = 0.45                   # how widely movement is evened out over the surface, a share of the spot's radius
+PINHOLE = 0.25                  # a held point with this share of moving surface about it moves with it
 SETTLE = 0.25                   # seconds over which a one-off move's leftover wobble fades out
 CHECKED_POINTS = 3000           # points a spot is checked against the body with
 FASTEST_HZ = 10.0               # no bend wobbles faster: a third of 30 frames a second, the most a move can draw
@@ -545,6 +547,32 @@ def furthest(strengths: np.ndarray, shapes: np.ndarray) -> np.ndarray:
     return np.array([np.linalg.norm(np.tensordot(row, shapes, 1), axis=1).max() for row in strengths])
 
 
+def even_out(points: np.ndarray, moved: np.ndarray, vertices: np.ndarray, reach: float,
+             bone: np.ndarray, inside: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(movement (b, v, 3), the v points it belongs to): each bend averaged over the surface about every point
+    (bell-shaped, about `reach` wide). Points held still count as still, so a moving part fades into a held one
+    instead of stopping in a crease; pieces that only lie on one another (a trim on a bib) or meet at a texture seam
+    move together. A held point close to much moving surface (a pinhole, the rim) moves a little too, but only
+    `inside` the spot and on a bone the area already moves with (`bone`: each point's joint), so a hand resting by a
+    belly stays still."""
+    if reach <= 0 or not len(vertices):
+        return moved, vertices
+    near = np.flatnonzero(np.isfinite(cKDTree(points[vertices]).query(points, distance_upper_bound=reach)[0]))
+    pairs = cKDTree(points[near]).sparse_distance_matrix(cKDTree(points), 2 * reach, output_type="coo_matrix")
+    weight = sp.csr_matrix((np.exp(-0.5 * (pairs.data / reach) ** 2), (pairs.row, pairs.col)),
+                           shape=(len(near), len(points)))
+    weight = sp.diags(1 / np.asarray(weight.sum(1)).ravel()) @ weight
+    moving = np.zeros(len(points))
+    moving[vertices] = 1
+    keep = (moving[near] > 0) | ((weight @ moving > PINHOLE) & inside[near] & np.isin(bone[near], bone[vertices]))
+    share = weight @ moving
+    ramp = np.where(moving[near] > 0, 1.0, np.clip((share - PINHOLE) / (0.5 - PINHOLE), 0, 1))    # no step at the rim
+    near, weight = near[keep], sp.diags(ramp[keep]) @ weight[np.flatnonzero(keep)]
+    field = np.zeros((len(points), 3 * len(moved)))
+    field[vertices] = moved.transpose(1, 0, 2).reshape(len(vertices), -1)
+    return (weight @ field).reshape(len(near), len(moved), 3).transpose(1, 0, 2), near
+
+
 def _spot_edges(mesh: Skinned, vertices: np.ndarray, height: float) -> tuple[np.ndarray, np.ndarray]:
     """(local edge pairs (e, 2), rest lengths (e,)) for non-tiny mesh edges inside `vertices`.
     Edges with one endpoint outside `vertices` map that endpoint to -1 (zero movement)."""
@@ -678,17 +706,19 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
         speeds, bends = natural_bends(area, spot.hertz)
         limit = LIMIT * spot.size * height
         moved = np.stack([area.spread @ b.reshape(-1, 3) for b in bends.T])
+        moved, vertices = even_out(mesh.points, moved, area.vertices, SMOOTH * spot.size * height, owner,
+                                  np.linalg.norm(mesh.points - spot.at, axis=1) <= spot.size * height)
         size = np.linalg.norm(moved, axis=2).max(1)
         moved *= (limit / size)[:, None, None]     # strength 1 = as far as this spot may go
         full = np.zeros((len(moved), len(mesh.points), 3))
-        full[:, area.vertices] = moved
+        full[:, vertices] = moved
         shapes.append(full)
         names += [f"{spot.name}_{i + 1}" for i in range(len(moved))]
-        joints, counts = np.unique(owner[area.vertices], return_counts=True)
-        own = set(joints[counts >= 0.05 * len(area.vertices)].tolist())
+        joints, counts = np.unique(owner[vertices], return_counts=True)
+        own = set(joints[counts >= 0.05 * len(vertices)].tolist())
         others = [c for c in capsules if c[0] not in own]
-        spot_edges, spot_lengths = _spot_edges(mesh, area.vertices, height)
-        line = {"name": spot.name, "wobbles_per_second": round(spot.hertz, 2), "points": len(area.vertices),
+        spot_edges, spot_lengths = _spot_edges(mesh, vertices, height)
+        line = {"name": spot.name, "wobbles_per_second": round(spot.hertz, 2), "points": len(vertices),
                 "moves": []}
         for clip, poses in enumerate(clips):
             check()
@@ -709,7 +739,7 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
             if not loop and settle > 0:
                 left = np.clip((poses.times[-1] - poses.times) / settle, 0, 1)
                 q = q * (left * left * (3 - 2 * left))[:, None]
-            q, eased = keep_clear(q, moved, mesh, area.vertices, poses, others,
+            q, eased = keep_clear(q, moved, mesh, vertices, poses, others,
                                   float(mesh.points[:, 1].min()) * scale, OVERLAP * height * scale, period)
             if period:
                 q[period:] = q[:frames - period]
