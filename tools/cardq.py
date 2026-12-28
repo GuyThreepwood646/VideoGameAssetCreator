@@ -3,7 +3,9 @@
 
 Usage:
   python tools/cardq.py run --card A|B|any --session NAME --minutes N [--quiet] -- COMMAND ...
+  python tools/cardq.py run --app-job ultra-detail|pixal3d-native|other --session NAME --minutes N -- COMMAND ...
   python tools/cardq.py status
+  python tools/cardq.py watch [--interval SECONDS] [--once]
 
 run:
   Waits (polling every 15 s) until the chosen card has nothing running or
@@ -24,10 +26,27 @@ run:
   The exit code is the command's. The command line is recorded in the claim
   note (cardq does not know the prompt id).
 
-Which card flag to use: a job sent to the app on 8765 is routed by the
-app itself. --card A locks card A for this session's own runner and scratch
-backends, but the app may still place its own jobs on either card; for app
-jobs use --card any or --quiet.
+Which flag to use: --card A|B|any and --quiet are for a script that drives a
+ComfyUI card itself (a scratch backend, a direct runner). A job sent to the app
+on 8765 is routed by the app, and the app's own queue does not read these locks,
+so a lock only tells other cardq callers which card is busy. Lock the card the
+app will really use:
+  --app-job ultra-detail    Ultra Detail sculpt: the app's mesh stage card (A by
+                            default, Settings.stage_instances["mesh"]). Locks A only.
+  --app-job pixal3d-native  native Pixal3D: the same mesh stage card. Locks A only.
+  --app-job other           any other app job, which the app may place on either
+                            card. Waits for a free card and takes no lock.
+The app's Ultra Detail step falls back to another card with 11 GB or more when
+the mesh card is busy; cardq does not model that fallback.
+
+watch:
+  Checks every 5 minutes (--interval SECONDS; --once runs one check). A card is
+  flagged when a live lock holds it, its ComfyUI queue is empty, no app job runs or
+  waits on it, and another cardq caller is waiting for it, and this has lasted 15
+  minutes. Each flag is appended once to bakeoff/cards/stalls.log and printed, with
+  the holder's session and pid. It never stops, unlocks or interrupts anything.
+  Waiting callers are listed as small files under bakeoff/cards/waiting/ (one per
+  pid, removed when the wait ends).
 
 Rules it keeps:
   - After 30 minutes of waiting it prints a line and keeps waiting.
@@ -62,6 +81,12 @@ POLL_SECONDS = 15
 LONG_WAIT_SECONDS = 30 * 60
 MIN_FREE_GB = 12.0
 EXIT_CARD_UNAVAILABLE = 75  # EX_TEMPFAIL: no card could be used; the command did not run
+# Ultra Detail and native Pixal3D run on the app's mesh stage card: stage_instances["mesh"], "a" in config.py
+# (the same card A as ComfyUI on 8188).
+APP_MESH_CARD = "A"
+APP_JOB_CARDS = {"ultra-detail": APP_MESH_CARD, "pixal3d-native": APP_MESH_CARD}
+WATCH_SECONDS = 5 * 60
+STALL_SECONDS = 15 * 60
 
 
 def log(msg):
@@ -149,6 +174,50 @@ def lock_path(card):
 
 def claims_path():
     return cards_dir() / "claims.jsonl"
+
+
+def stalls_path():
+    return cards_dir() / "stalls.log"
+
+
+def waiting_dir():
+    return cards_dir() / "waiting"
+
+
+def write_waiter(pid, session, wanted):
+    """Record that a cardq caller is waiting for these cards, so the watcher can tell an idle lock from a free one."""
+    d = waiting_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{pid}.json").write_text(json.dumps({"pid": pid, "session": session, "wanted": wanted,
+                                               "since": now().isoformat(timespec="seconds")}))
+
+
+def remove_waiter(pid):
+    try:
+        (waiting_dir() / f"{pid}.json").unlink()
+    except FileNotFoundError:
+        pass
+
+
+def live_waiters():
+    """Waiting callers whose process is still alive; entries of dead processes are removed."""
+    out = []
+    d = waiting_dir()
+    if not d.exists():
+        return out
+    for p in d.glob("*.json"):
+        try:
+            w = json.loads(p.read_text())
+        except (ValueError, OSError):
+            continue
+        if pid_alive(w.get("pid", -1)):
+            out.append(w)
+        else:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return out
 
 
 # ---- locks ----------------------------------------------------------------
@@ -292,9 +361,18 @@ def card_busy_reason(card, jobs, gpus=None):
 
 # ---- run ------------------------------------------------------------------
 
-def acquire(wanted, mode, session, command):
+def acquire(wanted, mode, session, command, lock=True):
     """Wait until the cards are free and locked; return the cards held. Raises CardUnavailable when a card that
-    must be used (all of them, or every card in "any") is off or stopped in the app."""
+    must be used (all of them, or every card in "any") is off or stopped in the app. With lock=False the wait is
+    the same but nothing is locked and nothing is returned (an app job the app places itself)."""
+    write_waiter(os.getpid(), session, list(wanted))
+    try:
+        return _wait_for_cards(wanted, mode, session, command, lock)
+    finally:
+        remove_waiter(os.getpid())
+
+
+def _wait_for_cards(wanted, mode, session, command, lock):
     start = now()
     next_notice = LONG_WAIT_SECONDS
     last = None
@@ -315,6 +393,8 @@ def acquire(wanted, mode, session, command):
             target = list(wanted)
         elif mode == "any" and free:
             target = [free[0]]
+        if target and not lock:
+            return []
         if target:
             held = []
             for c in target:
@@ -379,18 +459,28 @@ def cmd_run(args):
     if not command:
         log("no command given after --")
         return 2
-    if args.quiet:
-        wanted, mode = list(CARDS), "all"
+    if args.app_job:
+        if args.quiet:
+            log("--app-job and --quiet cannot be combined")
+            return 2
+        if args.app_job == "other":
+            wanted, mode, lock = list(CARDS), "any", False
+        else:
+            wanted, mode, lock = [APP_JOB_CARDS[args.app_job]], "all", True
+    elif args.quiet:
+        wanted, mode, lock = list(CARDS), "all", True
     elif args.card.upper() == "ANY":
-        wanted, mode = list(CARDS), "any"
+        wanted, mode, lock = list(CARDS), "any", True
     else:
-        wanted, mode = [args.card.upper()], "all"
+        wanted, mode, lock = [args.card.upper()], "all", True
     try:
-        held = acquire(wanted, mode, args.session, command)
+        held = acquire(wanted, mode, args.session, command, lock=lock)
     except CardUnavailable as e:
         log(f"not run: {e}. Switch the card on in the app (or start its engine), or use --card any "
             "to take the other card.")
         return EXIT_CARD_UNAVAILABLE
+    if not lock:
+        log("app job: no card lock taken; the app places it on a card of its own queue")
     try:
         for c in held:
             append_claim(c, args.session, args.minutes, command)
@@ -403,6 +493,54 @@ def cmd_run(args):
     for c in held:
         free_if_empty(c)
     return rc
+
+
+def watch_pass(state, at):
+    """One check of every card. A card is flagged once when its lock is held by a live process, its ComfyUI queue
+    is empty, no app job runs or waits on it, and another cardq caller is waiting for it, and this has lasted
+    STALL_SECONDS. state keeps "since" (idle start per card) and "flagged" between passes. Returns the new flags.
+    Nothing is stopped, unlocked or interrupted."""
+    gpus = app_gpus()
+    jobs = app_jobs()
+    waiters = live_waiters()
+    flags = []
+    for c in CARDS:
+        info = read_lock(c) or {}
+        holder_alive = info.get("pid", -1) > 0 and pid_alive(info["pid"])
+        counts = queue_counts(c)
+        if counts is None and card_stopped(c, gpus):
+            counts = (0, 0)
+        idle = holder_alive and counts == (0, 0) and not (jobs[c]["running"] or jobs[c]["queued"])
+        others = [w for w in waiters if c in w.get("wanted", []) and w.get("pid") != info.get("pid")]
+        if not (idle and others):
+            state["since"].pop(c, None)
+            state["flagged"].discard(c)
+            continue
+        state["since"].setdefault(c, at)
+        idle_s = (at - state["since"][c]).total_seconds()
+        if idle_s < STALL_SECONDS or c in state["flagged"]:
+            continue
+        state["flagged"].add(c)
+        waiting = ", ".join(f"{w.get('session')} (pid {w.get('pid')})" for w in others)
+        line = (f"{at:%Y-%m-%d %H:%M:%S} card {c} (port {CARDS[c]}) locked by {info.get('session')} "
+                f"(pid {info.get('pid')}) for {int(idle_s // 60)} min with an empty queue and no app job; "
+                f"waiting: {waiting}")
+        flags.append(line)
+        p = stalls_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        log(f"STALL {line}")
+    return flags
+
+
+def cmd_watch(args):
+    state = {"since": {}, "flagged": set()}
+    while True:
+        watch_pass(state, now())
+        if args.once:
+            return 0
+        sleep(args.interval)
 
 
 def cmd_status(_args):
@@ -430,7 +568,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="cardq")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--card", required=True, choices=["A", "B", "any", "a", "b", "ANY"])
+    which = r.add_mutually_exclusive_group(required=True)
+    which.add_argument("--card", choices=["A", "B", "any", "a", "b", "ANY"])
+    which.add_argument("--app-job", choices=["ultra-detail", "pixal3d-native", "other"])
     r.add_argument("--session", required=True)
     r.add_argument("--minutes", type=float, required=True)
     r.add_argument("--quiet", action="store_true")
@@ -438,6 +578,10 @@ def main(argv=None):
     r.set_defaults(fn=cmd_run)
     s = sub.add_parser("status")
     s.set_defaults(fn=cmd_status)
+    w = sub.add_parser("watch")
+    w.add_argument("--interval", type=float, default=WATCH_SECONDS)
+    w.add_argument("--once", action="store_true")
+    w.set_defaults(fn=cmd_watch)
     args = ap.parse_args(argv)
     return args.fn(args)
 
