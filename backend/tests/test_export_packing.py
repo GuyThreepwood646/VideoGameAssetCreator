@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from vgac.stages import export
@@ -192,3 +193,54 @@ def test_made_moves_counts_only_the_moves_that_were_made():
     assert export.made_moves(rig_v) == 3
     assert export.made_moves(SimpleNamespace(metrics={})) is None
     assert export.made_moves(None) is None
+
+
+def test_pack_gets_the_eye_maps_only_when_the_eyes_have_their_own_texture():
+    base = export.pack_args("head.glb", "out", "Name", [], "smooth", ["glb"], {"shading": "smooth"})
+    assert "--eye-base-color" not in base and "--eye-orm" not in base
+    own = export.pack_args("head.glb", "out", "Name", [], "smooth", ["glb"], {"shading": "smooth"},
+                           eye={"eye_base_color": "eye_base_color.png", "eye_orm": "eye_orm.png"})
+    assert own[own.index("--eye-base-color") + 1] == "eye_base_color.png"
+    assert own[own.index("--eye-orm") + 1] == "eye_orm.png"
+    assert "eye_base_color" in export.EYE_KEYS and "eye_base_color" in export.DELIVER_KEYS
+
+
+@pytest.mark.parametrize("uv_source", [False, True])  # the rig's GLB takes the eye faces from its prep GLB (--uv-source)
+def test_the_eyes_own_material_and_texture_reach_the_packed_glb(tmp_path, uv_source):
+    # pack.py keeps the eye faces in their own slot and gives it the eye texture: the GLB has a material of its own
+    # with that texture, and the eye faces point at it
+    import subprocess
+
+    import machine_tools
+
+    import test_eyes
+    from vgac import eyes as eye_plan
+
+    exe = machine_tools.blender()
+    if exe is None:
+        pytest.skip("Blender not found")
+    head = tmp_path / "head.glb"
+    job = test_eyes._tube_socket(head)
+    job["own_material"] = True
+    for i, eye in enumerate(job["eyes"]):
+        eye["eye_rect"], eye["rim_rect"] = eye_plan.OWN_RECTS[i], eye_plan.OWN_RECTS[2 + i]
+    report, cut = test_eyes._run_blender(tmp_path, head, job)
+    assert report["ok"]
+    eye_base, eye_orm = tmp_path / "eye_base_color.png", tmp_path / "eye_orm.png"
+    Image.new("RGB", (256, 256), (90, 60, 40)).save(eye_base)
+    Image.new("RGB", (256, 256), (255, 128, 0)).save(eye_orm)
+    out = tmp_path / "pack"
+    out.mkdir()
+    args = ["--lods", "none", "--collider", "none", "--formats", "glb", "--eye-base-color", str(eye_base), "--eye-orm", str(eye_orm)]
+    if uv_source:
+        args += ["--uv-source", str(cut)]
+    run = subprocess.run([str(exe), "-b", "--python-exit-code", "1", "--python", str(REPO / "backend" / "vgac" / "blender" / "pack.py"),
+                          "--", str(cut), str(out), "Head", *args], capture_output=True, text=True, timeout=900)
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    gltf = test_eyes._glb_json(out / "Head.glb")
+    names = [m.get("name", "") for m in gltf["materials"]]
+    assert "Head_Eyes" in names, names
+    eye_slot = names.index("Head_Eyes")
+    assert eye_slot == len(names) - 1, names  # the eyes come last, after the body and the hair's slot (pack.py apply_eye_slot)
+    assert any(p.get("material") == eye_slot for mesh in gltf["meshes"] for p in mesh["primitives"])
+    assert "baseColorTexture" in gltf["materials"][eye_slot]["pbrMetallicRoughness"]

@@ -230,3 +230,36 @@ def test_a_steep_socket_closes_without_an_open_edge_left_at_the_eye(tmp_path):
     assert report["ok"], report
     assert report["open_edges_after"] <= report["open_edges_before"]
     assert len(report["eyes"]) == 2 and report["triangles_added"] > 0
+
+
+def test_no_room_eyes_have_their_own_texture_squares_clear_of_each_other():
+    # the own texture (no room in the body's): two eyes and their two socket swatches, each square inside it and apart
+    boxes = [(u0, v0, u0 + side, v0 + side) for u0, v0, side in eyes.OWN_RECTS]
+    for u0, v0, u1, v1 in boxes:
+        assert 0 <= u0 and 0 <= v0 and u1 <= 1 and v1 <= 1
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+
+
+def test_no_room_eyes_take_their_own_material_slot_in_blender(tmp_path):
+    # the eye and socket faces of a full texture sit in a slot of their own: the second material, placed after the body's
+    job = _tube_socket(tmp_path / "head.glb")
+    job["own_material"] = True
+    for i, eye in enumerate(job["eyes"]):
+        eye["eye_rect"], eye["rim_rect"] = eyes.OWN_RECTS[i], eyes.OWN_RECTS[2 + i]
+    report, dst = _run_blender(tmp_path, tmp_path / "head.glb", job)
+    assert report["ok"], report
+    gltf = _glb_json(dst)
+    names = [m.get("name", "") for m in gltf["materials"]]
+    assert len(names) == 2 and names[1] == mesh_work.EYE_MATERIAL, names
+    used = {p.get("material") for mesh in gltf["meshes"] for p in mesh["primitives"]}
+    assert used == {0, 1}, used
+
+
+def _glb_json(path):
+    import struct
+
+    data = path.read_bytes()
+    jlen = struct.unpack_from("<I", data, 12)[0]
+    return json.loads(data[20:20 + jlen])

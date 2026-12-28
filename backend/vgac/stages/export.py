@@ -708,7 +708,8 @@ def socket_category(sc: Any) -> str | None:
 
 def pack_args(src: Any, out_dir: Any, name: str, lods: list[float], pack_mode: str, formats: list[str], look: dict[str, str],
               collider_obj: Any = None, base_color: Any = None, normal: Any = None, orm: Any = None, uv_source: Any = None,
-              socket_cat: str | None = None, hair: dict[str, Any] | None = None, emission: Any = None) -> list[Any]:
+              socket_cat: str | None = None, hair: dict[str, Any] | None = None, emission: Any = None,
+              eye: dict[str, Any] | None = None) -> list[Any]:
     """pack.py's command line. "none" for --lods asks for LOD0 only (leaving it out would fall back to pack.py's own
     default chain); --sockets only for a rigged character; the hair's own material when `hair` has its layout and
     base colour ({layout, base_color, normal, orm})."""
@@ -721,6 +722,8 @@ def pack_args(src: Any, out_dir: Any, name: str, lods: list[float], pack_mode: s
             args += [flag, p]
     if socket_cat:
         args += ["--sockets", socket_cat]
+    if eye and eye.get("eye_base_color") and eye.get("eye_orm"):
+        args += ["--eye-base-color", eye["eye_base_color"], "--eye-orm", eye["eye_orm"]]
     if hair and hair.get("library") and hair.get("mesh") and hair.get("base_color"):
         # hair from the library: the rig step's VGAC_Hair object joins as slot 1 (no layout)
         lib = hair["library"]
@@ -742,6 +745,23 @@ def pack_args(src: Any, out_dir: Any, name: str, lods: list[float], pack_mode: s
 
 
 HAIR_KEYS = ("hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow")
+EYE_KEYS = ("eye_base_color", "eye_orm")  # the eyes' own texture (clean-up step, no room in the body's texture)
+
+
+def eye_inputs(sc: Any) -> dict[str, Path]:
+    """The eyes' own texture from the clean-up step, copied in as eye_base_color.png and eye_orm.png (the Unity import
+    and pack.py read them); {} unless the eyes ran on their own texture (metrics eyes: ran, texture "own")."""
+    prep_v = sc.stage_version("prep") if hasattr(sc, "stage_version") else None
+    eyes_m = (getattr(prep_v, "metrics", None) or {}).get("eyes") or {}
+    if not eyes_m.get("ran") or eyes_m.get("texture") != "own":
+        return {}
+    out: dict[str, Path] = {}
+    for key in EYE_KEYS:
+        p = sc.lineage_file(key, ("prep",))
+        if p is None:
+            return {}
+        out[key] = sc.copy_in(p, f"{key}.png")
+    return out
 HAIR_PACK_KEYS = ("hair_metallic_smoothness", "hair_orm")
 
 
@@ -906,6 +926,8 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
         (sc.dir / "springs.json").unlink()
     for stale in sc.dir.glob("hair_*.png"):
         stale.unlink()
+    for stale in sc.dir.glob("eye_*.png"):
+        stale.unlink()
     # Hair as its own material: its maps and layout from the clean-up step, resolved before the texture packs await, so
     # the body maps and the hair come from one state of the version.
     hair_in = hair_inputs(sc, keep_normal)
@@ -923,6 +945,9 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
         hair_packs = {f"hair_{k}": p for k, p in hp.items()}
         for key, p in hair_packs.items():
             sc.register(key, p)
+    eye_in = eye_inputs(sc)
+    for key, p in eye_in.items():
+        sc.register(key, p)
     sc.progress(0.05, "Blender pack")
     # The rig stage's GLB has no UVs; pack.py copies them from the prep GLB (same faces) when the input lacks them.
     uv_src = sc.lineage_file("glb", ("prep",)) if src_key.startswith("rig.") else None
@@ -943,7 +968,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
         src = await join_hair_without_rig(sc, src, hair_in["hair_mesh"])
     args = pack_args(src, sc.dir, name, lods, pack_mode, formats, look, col_plan.get("obj") if pack_mode == "parts" else None,
                      textures.get("base_color"), textures.get("normal"), packs.get("orm"), uv_src, sock_cat, hair_arg,
-                     textures.get("emission"))
+                     textures.get("emission"), eye=eye_in)
     await sc.blender("pack.py", args, log_name="pack.log")
     if no_rig_hair:
         src.unlink(missing_ok=True)  # a working file: the packed files carry the hair
@@ -1946,7 +1971,8 @@ def write_provenance(sc: StageContext, name: str) -> Path:
 
 
 DELIVER_KEYS = ("fbx", "glb", "glb_godot", "manifest", "provenance", "sockets", "springs", "hitboxes", "anim_clips", "soft_curves", "colliders", "attachments", "glb_equipped", "grip", "base_color", "normal", "metallic", "roughness", "ao", "emission", "metallic_smoothness", "orm",
-                "hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_metallic_smoothness", "hair_orm", "readme",
+                "hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_metallic_smoothness", "hair_orm",
+                "eye_base_color", "eye_orm", "readme",
                 "height", "tile_preview", "sprite_atlas", "zip")
 
 

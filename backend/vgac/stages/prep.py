@@ -921,12 +921,19 @@ async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw:
         if not planned["ok"]:
             return planned["reason"], {}
         uvmesh = imaging.load_uv_mesh(glb)
-        rects = eyes.place(uvmesh, tex) if uvmesh is not None else None
-        if rects is None:
+        if uvmesh is None:
             return "no_room", {}
-        painted = eyes.paint_maps(maps, planned, picture, rects, out_dir)
-        (out_dir / "job.json").write_text(json.dumps(eyes.mesh_job(planned, rects)), encoding="utf-8")
-        return None, {"maps": painted, "rects": rects, "source": source}
+        rects = eyes.place(uvmesh, tex)
+        own = rects is None  # no free square in the body texture: the eyes get a texture of their own
+        if own:
+            rects = eyes.OWN_RECTS
+            eye_maps = eyes.paint_own_maps(planned, picture, rects, out_dir / "eye")
+            painted = eyes.paint_maps(maps, planned, picture, None, out_dir)  # the body's skin only (dress_lids)
+        else:
+            eye_maps = {}
+            painted = eyes.paint_maps(maps, planned, picture, rects, out_dir)
+        (out_dir / "job.json").write_text(json.dumps(eyes.mesh_job(planned, rects, own=own)), encoding="utf-8")
+        return None, {"maps": painted, "eye_maps": eye_maps, "rects": rects, "source": source, "own": own}
 
     new_glb = out_dir / "eyes.glb"
     try:
@@ -953,9 +960,11 @@ async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw:
         new_glb.unlink(missing_ok=True)
     for key, path in painted.items():
         sc.register(key, path)
+    for key, path in work["eye_maps"].items():  # the eyes' own texture (no room in the body's): eye_base_color, eye_orm, ...
+        sc.register(f"eye_{key}", path)
     added = int(rep.get("triangles_added") or 0)
     sc.set_metrics(eyes={"ran": True, "rects": work["rects"], "triangles_added": added, "picture": work["source"],
-                         "radius_mm": [e.get("radius_mm") for e in rep.get("eyes") or []]},
+                         "texture": "own" if work["own"] else "body", "radius_mm": [e.get("radius_mm") for e in rep.get("eyes") or []]},
                    triangles=int((sc.version.metrics or {}).get("triangles") or 0) + added)
     return {**maps, **painted}
 

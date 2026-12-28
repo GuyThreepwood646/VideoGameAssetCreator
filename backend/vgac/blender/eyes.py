@@ -29,6 +29,7 @@ LID_SAMPLES = 96
 RINGS = 3  # rows of the eye from its middle to the lid line (one more goes under the lids)
 SEGMENTS = 32
 SKIN, RIM, EYE = 0, 1, 2
+EYE_MATERIAL = "vgac_eyes"  # the eyes' own material slot (placeholder; pack.py gives it the eye maps)
 
 
 def lid_moves(points):
@@ -173,6 +174,13 @@ def main():  # pragma: no cover - runs inside Blender
 
     before = counts()
     uvl = bm.loops.layers.uv.active
+    # the eyes' own texture (no room in the body's): their faces (socket and eye) take a slot of their own
+    eye_index = 0
+    if job.get("own_material"):
+        if not old.materials:
+            old.materials.append(None)
+        old.materials.append(bpy.data.materials.new(EYE_MATERIAL))
+        eye_index = len(old.materials) - 1
     tag = bm.faces.layers.int.new("vgac_eye")
     report = {"ok": False, "eyes": [], "open_edges_before": before[0], "faces_before": before[2]}
 
@@ -328,12 +336,12 @@ def main():  # pragma: no cover - runs inside Blender
             loop = e.link_loops[0]
             a, b = loop.vert, loop.link_loop_next.vert
             a2, b2 = below(a), below(b)
-            face_of([b, a, a2], [swatch(b, False), swatch(a, False), swatch(a, True)], RIM)
-            face_of([b, a2, b2], [swatch(b, False), swatch(a, True), swatch(b, True)], RIM)
+            face_of([b, a, a2], [swatch(b, False), swatch(a, False), swatch(a, True)], RIM, eye_index)
+            face_of([b, a2, b2], [swatch(b, False), swatch(a, True), swatch(b, True)], RIM, eye_index)
             lower_edges.append((a2, b2, swatch(a, True), swatch(b, True)))
         floor = bm.verts.new(local(cu, cv, max(bottoms) + 0.003))
         for a2, b2, ua, ub in lower_edges:
-            face_of([b2, a2, floor], [ub, ua, (u0 + 0.5 * side, v0 + 0.05 * side)], RIM)
+            face_of([b2, a2, floor], [ub, ua, (u0 + 0.5 * side, v0 + 0.05 * side)], RIM, eye_index)
         # where the socket's wall is steep, neighbouring inner corners land on one spot: merge them, so no edge is shared by
         # three faces, and cap what is still open round the socket (the lid outline itself stays as cut)
         bmesh.ops.remove_doubles(bm, verts=list(inner.values()) + [floor], dist=SOCKET_WELD_M)
@@ -372,7 +380,7 @@ def main():  # pragma: no cover - runs inside Blender
         def tri(a, b, c):
             if turn < 0:
                 b, c = c, b
-            face_of([a[0], b[0], c[0]], [a[1], b[1], c[1]], EYE)
+            face_of([a[0], b[0], c[0]], [a[1], b[1], c[1]], EYE, eye_index)
 
         for j in range(SEGMENTS):
             k = (j + 1) % SEGMENTS

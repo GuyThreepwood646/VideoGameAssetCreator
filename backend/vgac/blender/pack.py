@@ -89,6 +89,10 @@ tex_normal = _common.opt("--normal", "")
 tex_orm = _common.opt("--orm", "")
 tex_emission = _common.opt("--emission", "")
 uv_source = _common.opt("--uv-source", "")
+# The eyes' own texture (clean-up step, no room in the body's texture): base colour and the ORM of the eye square.
+eye_base = _common.opt("--eye-base-color", "")
+eye_orm = _common.opt("--eye-orm", "")
+EYE_MATERIAL = "vgac_eyes"  # the eye material's name in the clean-up GLB (blender/eyes.py)
 shading = _common.opt("--shading", "smooth")
 socket_category = _common.opt("--sockets", "none")
 hair_layout = _common.opt("--hair-layout", "")
@@ -207,9 +211,83 @@ def transfer_uvs(target, path):
             bpy.data.objects.remove(o, do_unlink=True)
 
 
+def _is_eye_slot(m):
+    return m is not None and m.name.startswith(EYE_MATERIAL)
+
+
+def mark_eye_faces(target, path=None):
+    """Flag the target's faces that the clean-up gave the eyes' material: a face attribute vgac_eye, set from the
+    faces' material in the GLB at path (nearest face, as the UVs are) or from the target's own material slots. Kept
+    through the hair join and the layout, then applied by apply_eye_slot. -> report dict."""
+    td = target.data
+    if path is None:
+        slots = [i for i, m in enumerate(td.materials) if _is_eye_slot(m)]
+        flags = [p.material_index in slots for p in td.polygons]
+        src_info = {"source": "slots"}
+    else:
+        before = set(bpy.data.objects)
+        _common.import_glb(path)
+        new = [o for o in bpy.data.objects if o not in before]
+        try:
+            srcs = [o for o in new if o.type == "MESH"]
+            if not srcs:
+                return {"ok": False, "reason": "source has no mesh"}
+            src_o = max(srcs, key=lambda o: len(o.data.polygons))
+            sd = src_o.data
+            is_eye = [_is_eye_slot(sd.materials[p.material_index]) if p.material_index < len(sd.materials) else False
+                      for p in sd.polygons]
+            sc, ss = _box(src_o)
+            tc, ts = _box(target)
+            sw, tw = src_o.matrix_world, target.matrix_world
+            kd = KDTree(len(sd.polygons))
+            for poly in sd.polygons:
+                kd.insert((sw @ poly.center - sc) / ss, poly.index)
+            kd.balance()
+            flags = []
+            for poly in td.polygons:
+                _, si, _dist = kd.find((tw @ poly.center - tc) / ts)
+                flags.append(bool(is_eye[si]))
+            src_info = {"source": "prep"}
+        finally:
+            for o in new:
+                bpy.data.objects.remove(o, do_unlink=True)
+    count = sum(flags)
+    if count:
+        attr = td.attributes.get("vgac_eye") or td.attributes.new("vgac_eye", "BOOLEAN", "FACE")
+        attr.data.foreach_set("value", flags)
+    return {"ok": True, "eye_faces": count, **src_info}
+
+
+eye_slot = None  # the eye material's slot index in the body, once apply_eye_slot has made one
+eye_placeholder = None  # the slot's placeholder material (the GLB and FBX carry it when the eye maps are not given)
+
+
+def apply_eye_slot(target):
+    """Give the flagged faces their own material slot, after the hair (which keeps slots 0 and 1). The slot holds a
+    placeholder until the export gives it the eye maps. -> report dict."""
+    global eye_slot, eye_placeholder
+    attr = target.data.attributes.get("vgac_eye")
+    if attr is None:
+        return {"eye_faces": 0}
+    flags = [d.value for d in attr.data]
+    target.data.attributes.remove(attr)
+    if not any(flags):
+        return {"eye_faces": 0}
+    while not target.data.materials:
+        target.data.materials.append(None)
+    eye_placeholder = bpy.data.materials.new(name + "_Eyes_slot")  # the GLB's eye material is named <name>_Eyes
+    target.data.materials.append(eye_placeholder)
+    eye_slot = len(target.data.materials) - 1
+    for poly, f in zip(target.data.polygons, flags):
+        if f:
+            poly.material_index = eye_slot
+    return {"eye_faces": sum(flags), "slot": eye_slot}
+
+
 uv_report = None
 if not mesh.data.uv_layers and uv_source and os.path.isfile(uv_source):
     uv_report = transfer_uvs(mesh, uv_source)
+eye_mark = mark_eye_faces(mesh, uv_source if uv_source and os.path.isfile(uv_source) else None)
 
 
 def join_library_hair(body, hair, npz_path):
@@ -440,6 +518,9 @@ def decimate_lod(lod, ratio):
         bm.to_mesh(lod.data)
         bm.free()
 
+
+eye_apply = apply_eye_slot(mesh)  # after the hair: its slots 0 and 1 are set; the LODs keep the eye slot
+report["eye_material"] = {**eye_mark, **eye_apply}
 
 # LODs by decimation (keeps UVs and vertex groups).
 lod_objs = [mesh]
@@ -991,6 +1072,14 @@ if "glb" in formats:
             m.name = m.name + "_slot"  # the FBX already carries these names; the GLB's textured materials take them
     mat = build_material(mat_name=(name + "_Body") if two else None, tex_emit=tex_emission)
     hmat = build_material(hair_base, hair_normal, hair_orm, name + "_Hair", alpha=library_hair and hair_alpha == "cutout") if two else None
+    # the eyes' own material (its slot is eye_slot, after the body's and the hair's): the eye maps when given, else the
+    # placeholder from the clean-up
+    emat = build_material(tex_base=eye_base, tex_normal="", tex_orm=eye_orm, mat_name=name + "_Eyes") if eye_slot is not None else None
+    if eye_slot is not None and emat is None:
+        report["eye_material"]["textures"] = False
+        emat = eye_placeholder
+    elif eye_slot is not None:
+        report["eye_material"]["textures"] = True
     if mat is not None and hmat is not None:
         # every level kept both slots through the decimation: the slots get the textured materials, the faces keep
         # their slot numbers
@@ -1000,9 +1089,22 @@ if "glb" in formats:
             o.data.materials[0] = mat
             o.data.materials[1] = hmat
     elif mat is not None:
-        for o in lod_objs + [p for level in piece_lods for p in level]:
+        for o in lod_objs:
+            if eye_slot is None:
+                o.data.materials.clear()
+                o.data.materials.append(mat)
+            else:  # the body's slot 0 only; the eye slot follows
+                while not o.data.materials:
+                    o.data.materials.append(None)
+                o.data.materials[0] = mat
+        for o in [p for level in piece_lods for p in level]:
             o.data.materials.clear()
             o.data.materials.append(mat)
+    if eye_slot is not None and emat is not None:
+        for o in lod_objs:
+            while len(o.data.materials) <= eye_slot:
+                o.data.materials.append(None)
+            o.data.materials[eye_slot] = emat
     rig = ([arm] if arm is not None else []) + socket_objs  # the sockets ride on the skeleton in every GLB
     # The clean GLB: LOD0 only, named after the asset, no collider and no lower detail levels.
     lod0_name = mesh.name
