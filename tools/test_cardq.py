@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
 
@@ -293,6 +294,39 @@ class CardqTests(unittest.TestCase):
             self.assertEqual(cardq.main(["status"]), 0)
         self.assertEqual(pr.call_count, 2)
         self.assertEqual(self.world.posts, [])
+
+    def test_ultra_detail_app_job_locks_card_a_only(self):
+        held = {}
+
+        def fake_run(cmd):
+            held["A"], held["B"] = cardq.read_lock("A"), cardq.read_lock("B")
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(cardq.subprocess, "run", fake_run):
+            rc = self.run_cli("--app-job", "ultra-detail", "--", "x")
+        self.assertEqual(rc, 0)
+        self.assertEqual(held["A"]["pid"], os.getpid())
+        self.assertIsNone(held["B"])
+        self.assertEqual([c["card"] for c in self.claims()], [8188])
+
+    def test_watch_flags_idle_lock_while_another_caller_waits(self):
+        cardq.take_lock("B", "holder", ["x"])
+        holder_pid = cardq.read_lock("B")["pid"]
+        cardq.write_waiter(4242, "waiter", ["B"])
+        self.alive = {holder_pid, 4242}
+        state = {"since": {}, "flagged": set()}
+        t0 = datetime(2026, 12, 28, 3, 0)
+        self.assertEqual(cardq.watch_pass(state, t0), [])
+        self.assertEqual(cardq.watch_pass(state, t0 + timedelta(minutes=10)), [])
+        flags = cardq.watch_pass(state, t0 + timedelta(minutes=15))
+        self.assertEqual(len(flags), 1)
+        self.assertIn("card B", flags[0])
+        self.assertIn(f"locked by holder (pid {holder_pid})", flags[0])
+        self.assertEqual(cardq.watch_pass(state, t0 + timedelta(minutes=20)), [])  # logged once
+        logged = cardq.stalls_path().read_text().splitlines()
+        self.assertEqual(len(logged), 1)
+        self.assertIn("locked by holder", logged[0])
+        self.assertTrue(cardq.read_lock("B"))  # the watcher stops nothing and unlocks nothing
 
 
 if __name__ == "__main__":
