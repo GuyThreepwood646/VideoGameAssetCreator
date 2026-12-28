@@ -260,6 +260,7 @@ public static class VgacImport
         public int socketsAdded;               // sockets the FBX lacked, added from the file
         public string hairMaterial = "";       // Version 13: the hair's own material ("" when there is none)
         public string hairShader = "";
+        public string eyeMaterial = "";        // the eyes' own material asset ("" when the eyes use the body's texture)
         public int hairSubmeshes;              // renderers that got the hair material on their second sub-mesh
         public int hairTriangles;              // LOD0's hair sub-mesh
         public List<string> hairTexturesAssigned = new List<string>();
@@ -515,6 +516,11 @@ public static class VgacImport
                 if (a.hair && File.Exists(src) && (f != "hair_normal.png" || a.normalMap)) File.Copy(src, dst, true);
                 else if (File.Exists(dst)) AssetDatabase.DeleteAsset(dst);
             }
+            // the eyes' own texture (clean-up step, no room in the body's texture): BuildEyeMaterial reads it from here
+            var eyeSrc = Path.Combine(input, "eye_base_color.png");
+            var eyeDst = assetDir + "/eye_base_color.png";
+            if (File.Exists(eyeSrc)) File.Copy(eyeSrc, eyeDst, true);
+            else if (File.Exists(eyeDst)) AssetDatabase.DeleteAsset(eyeDst);
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
             ConfigureTextures(assetDir, msName, report, a);
@@ -576,6 +582,17 @@ public static class VgacImport
                 report.hairMaterial = staleHair;
             }
             else if (File.Exists(staleHair)) AssetDatabase.DeleteAsset(staleHair);
+            // The eyes' own material (clean-up step, no room in the body's texture): the eyes' sub-mesh samples its own texture.
+            Material eyeMat = null;
+            var staleEye = assetDir + "/" + name + "_Eyes.mat";
+            if (File.Exists(assetDir + "/eye_base_color.png"))
+            {
+                if (File.Exists(staleEye)) AssetDatabase.DeleteAsset(staleEye);
+                eyeMat = BuildEyeMaterial(assetDir, name);
+                AssetDatabase.CreateAsset(eyeMat, staleEye);
+                report.eyeMaterial = staleEye;
+            }
+            else if (File.Exists(staleEye)) AssetDatabase.DeleteAsset(staleEye);
 
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
             built = instance;  // removed below even when a later step throws (an open Editor keeps its scene)
@@ -586,11 +603,16 @@ public static class VgacImport
                 foreach (var r in instance.GetComponentsInChildren<Renderer>(true))
                 {
                     var sm = r is SkinnedMeshRenderer sk ? sk.sharedMesh : r.GetComponent<MeshFilter>()?.sharedMesh;
-                    if (hairMat != null && sm != null && sm.subMeshCount >= 2 && !IsColliderName(r.name))
+                    if ((hairMat != null || eyeMat != null) && sm != null && sm.subMeshCount >= 2 && !IsColliderName(r.name))
                     {
-                        // the FBX's slot order: <name>_Body, then <name>_Hair
-                        r.sharedMaterials = new[] { mat, hairMat };
-                        if (!count) continue;
+                        // the FBX's slot order: <name>_Body, then <name>_Hair (when there is hair), then <name>_Eyes last
+                        // (when there are eyes with their own texture)
+                        var slots = new Material[sm.subMeshCount];
+                        for (int i = 0; i < slots.Length; i++) slots[i] = mat;
+                        if (hairMat != null) slots[1] = hairMat;
+                        if (eyeMat != null) slots[slots.Length - 1] = eyeMat;
+                        r.sharedMaterials = slots;
+                        if (!count || hairMat == null) continue;
                         report.hairSubmeshes++;
                         if (r.name.EndsWith("_LOD0")) report.hairTriangles = (int)(sm.GetIndexCount(1) / 3);
                     }
@@ -1656,6 +1678,26 @@ public static class VgacImport
 
     const float HairLitSmoothness = 0.35f;  // VgacHair.shader's _IsoKeep default
 
+    // The eyes' own material: the eye texture alone (blender/eyes.py's eye squares, roughness 0.85 there), no metal, so the
+    // smoothness is 1 minus that roughness. Its flat normal is left out.
+    const float EyeSmoothness = 0.15f;
+
+    static Material BuildEyeMaterial(string assetDir, string name)
+    {
+        var mat = new Material(PickShader());
+        var baseTex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/eye_base_color.png");
+        if (baseTex)
+        {
+            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", baseTex);
+            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", baseTex);
+        }
+        if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", EyeSmoothness);
+        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", EyeSmoothness);
+        mat.name = name + "_Eyes";
+        return mat;
+    }
+
     static string[] HairTextures(string name) =>
         new[] { "hair_base_color.png", "hair_normal.png", "hair_ao.png", "hair_flow.png", "T_" + name + "_Hair_MetallicSmoothness.png" };
 
@@ -1794,11 +1836,12 @@ public static class VgacImport
         var names = new List<string> { "base_color.png", "normal.png", "metallic.png", "roughness.png", "ao.png", "emission.png", msName };
         var hairMs = "T_" + msName.Substring(2, msName.Length - 2 - "_MetallicSmoothness.png".Length) + "_Hair_MetallicSmoothness.png";
         names.AddRange(new[] { "hair_base_color.png", "hair_normal.png", "hair_ao.png", "hair_flow.png", hairMs });
+        names.AddRange(new[] { "eye_base_color.png", "eye_orm.png" });
         foreach (var t in names)
         {
             var ti = AssetImporter.GetAtPath(assetDir + "/" + t) as TextureImporter;
             if (ti == null) continue;
-            if (t == "base_color.png" || t == "hair_base_color.png" || t == "emission.png")
+            if (t == "base_color.png" || t == "hair_base_color.png" || t == "eye_base_color.png" || t == "emission.png")
             {
                 ti.textureType = TextureImporterType.Default;
                 ti.sRGBTexture = true;
@@ -1834,7 +1877,7 @@ public static class VgacImport
             ti.GetSourceTextureWidthAndHeight(out sw, out sh);
             var need = Mathf.Min(16384, Mathf.NextPowerOfTwo(Mathf.Max(sw, sh)));
             if (need > ti.maxTextureSize) ti.maxTextureSize = need;
-            var sharpColour = t == "base_color.png" || t == "hair_base_color.png";
+            var sharpColour = t == "base_color.png" || t == "hair_base_color.png" || t == "eye_base_color.png";
             var quality = "";
             if (sharpColour)
             {

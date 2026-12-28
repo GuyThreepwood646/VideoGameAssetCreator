@@ -28,6 +28,8 @@ CATEGORY = "humanoid"
 LOOKS = ("painted", "realistic_pbr")  # cartoon and flat looks keep their drawn eyes
 TRIANGLE_RESERVE = 1200  # triangles the clean-up's budget leaves free for the cut, the sockets and the two eyes
 RENDER = 1024
+OWN_PX = 256  # the eyes' own texture, used when the body texture has no free square for them
+OWN_RECTS = [[0.0, 0.5, 0.5], [0.5, 0.5, 0.5], [0.0, 0.0, 0.25], [0.25, 0.0, 0.25]]  # eye L, eye R, rim L, rim R (u0, v0, side)
 # MediaPipe's numbering: each lid outline (16 points, from one corner round to the other) and its iris (centre first)
 RINGS = ((33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246),
          (362, 382, 381, 380, 374, 373, 390, 249, 263, 466, 388, 387, 386, 385, 384, 398))
@@ -483,9 +485,29 @@ def write_square(path: Path | str, rect: list[float], pixels: np.ndarray) -> Non
     Image.fromarray(arr, mode).save(path)
 
 
-def paint_maps(maps: dict[str, Path], planned: dict[str, Any], picture: np.ndarray, rects: list[list[float]],
+def _write_squares(maps: dict[str, Path], planned: dict[str, Any], picture: np.ndarray, rects: list[list[float]]) -> None:
+    """Write both eyes and their socket swatches into the squares of the maps (any of base_color, normal, metallic,
+    roughness, ao, orm)."""
+    for i, eye in enumerate(planned["eyes"]):
+        for kind, rect in (("eye", rects[i]), ("rim", rects[2 + i])):
+            if kind == "eye":
+                colour = tone_to_face(paint(picture, eye, planned["px_m"], 256), planned["render"], eye)
+                colour = blend_edge(colour, planned["render"], eye, planned["px_m"])
+            else:
+                colour = rim_swatch(planned["render"], eye, planned["px_m"], 32)
+            rough = SHADE_ROUGHNESS[kind]
+            values = {"base_color": colour, "normal": np.array([[0.5, 0.5, 1.0]]), "metallic": np.array([[0.0, 0.0, 0.0]]),
+                      "roughness": np.array([[rough] * 3]), "ao": np.array([[1.0, 1.0, 1.0]]),
+                      "orm": np.array([[1.0, rough, 0.0]] * 3)}
+            for key, path in maps.items():
+                v = values[key]
+                write_square(path, rect, v[0] if v.ndim == 2 else v)
+
+
+def paint_maps(maps: dict[str, Path], planned: dict[str, Any], picture: np.ndarray, rects: list[list[float]] | None,
                out_dir: Path) -> dict[str, Path]:
-    """Copies of the texture maps in out_dir with the eyes and socket swatches written into their squares. -> {key: path}."""
+    """Copies of the texture maps in out_dir with the eyes and socket swatches written into their squares (rects None:
+    only the skin beside the openings is changed). -> {key: path}."""
     out: dict[str, Path] = {}
     for key in ("base_color", "normal", "metallic", "roughness", "ao"):
         src = maps.get(key)
@@ -496,25 +518,30 @@ def paint_maps(maps: dict[str, Path], planned: dict[str, Any], picture: np.ndarr
         out[key] = dest
     if "base_color" in out:
         dress_lids(out["base_color"], planned)
-    for i, eye in enumerate(planned["eyes"]):
-        for kind, rect in (("eye", rects[i]), ("rim", rects[2 + i])):
-            if kind == "eye":
-                colour = tone_to_face(paint(picture, eye, planned["px_m"], 256), planned["render"], eye)
-                colour = blend_edge(colour, planned["render"], eye, planned["px_m"])
-            else:
-                colour = rim_swatch(planned["render"], eye, planned["px_m"], 32)
-            values = {"base_color": colour, "normal": np.array([[0.5, 0.5, 1.0]]), "metallic": np.array([[0.0, 0.0, 0.0]]),
-                      "roughness": np.array([[SHADE_ROUGHNESS[kind]] * 3]), "ao": np.array([[1.0, 1.0, 1.0]])}
-            for key, path in out.items():
-                v = values[key]
-                write_square(path, rect, v[0] if v.ndim == 2 else v)
+    if rects is not None:
+        _write_squares(out, planned, picture, rects)
     return out
 
 
-def mesh_job(planned: dict[str, Any], rects: list[list[float]]) -> dict[str, Any]:
-    """What blender/eyes.py needs (plain numbers)."""
+def paint_own_maps(planned: dict[str, Any], picture: np.ndarray, rects: list[list[float]], out_dir: Path) -> dict[str, Path]:
+    """The eyes' own texture (OWN_PX square, flat normal, occlusion 1, roughness, no metal) with the two eyes and their
+    socket swatches in OWN_RECTS. Used when the body texture has no room for them. -> {key: path}."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Path] = {}
+    for key, rgb in (("base_color", (128, 128, 128)), ("normal", (128, 128, 255)), ("orm", (255, 128, 0))):
+        dest = out_dir / f"{key}.png"
+        Image.new("RGB", (OWN_PX, OWN_PX), rgb).save(dest)
+        out[key] = dest
+    _write_squares(out, planned, picture, rects)
+    return out
+
+
+def mesh_job(planned: dict[str, Any], rects: list[list[float]], own: bool = False) -> dict[str, Any]:
+    """What blender/eyes.py needs (plain numbers). own: the eyes' squares are in their own texture (OWN_RECTS) and their
+    faces get the eye material."""
     keys = ("outline", "centre", "width", "half", "lid")
-    return {"camera": planned["camera"],
+    return {"own_material": own, "camera": planned["camera"],
             "eyes": [{**{k: eye[k] for k in keys}, "outline": rounded(eye["outline"]), "eye_rect": rects[i],
                       "rim_rect": rects[2 + i]}
                      for i, eye in enumerate(planned["eyes"])]}
