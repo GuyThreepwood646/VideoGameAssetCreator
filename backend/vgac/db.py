@@ -54,7 +54,8 @@ class Base(DeclarativeBase):
     pass
 
 
-UNITY_SETTINGS_DEFAULTS: dict[str, Any] = {"folder": "VGAC", "by_type": False, "by_folder": False, "preview_scene": True}
+UNITY_SETTINGS_DEFAULTS: dict[str, Any] = {"folder": "VGAC", "by_type": False, "by_folder": False, "preview_scene": True,
+                                           "import_format": "fbx"}
 
 
 class Project(Base):

@@ -20,6 +20,7 @@ RIM_BEHIND_M = 0.0004  # the socket wall ends this far behind the eye's front
 UNDER_LID_M = 0.0012  # the eye reaches this far past the opening, under the lids
 DEPTH_WINDOW_M = 0.02
 WELD_M = 0.00005
+SOCKET_WELD_M = 0.0006  # socket corners this close together on a steep wall are one corner
 RADIUS_OF_WIDTH = (0.8, 2.2)  # the ball's radius is fitted within these shares of the eye's width
 EDGE_SHARE = 0.35  # the ball is set so this share of the lid edge is in front of it
 LID_REACH_M = 0.007  # skin this near the opening moves onto the ball, easing out to nothing
@@ -333,6 +334,14 @@ def main():  # pragma: no cover - runs inside Blender
         floor = bm.verts.new(local(cu, cv, max(bottoms) + 0.003))
         for a2, b2, ua, ub in lower_edges:
             face_of([b2, a2, floor], [ub, ua, (u0 + 0.5 * side, v0 + 0.05 * side)], RIM)
+        # where the socket's wall is steep, neighbouring inner corners land on one spot: merge them, so no edge is shared by
+        # three faces, and cap what is still open round the socket (the lid outline itself stays as cut)
+        bmesh.ops.remove_doubles(bm, verts=list(inner.values()) + [floor], dist=SOCKET_WELD_M)
+        bm.edges.ensure_lookup_table()
+        rim_open = [e for e in bm.edges if e.is_valid and e.is_boundary and all(
+            (MW @ v.co - (T + R * cu + U * cv + F * lid)).length < 0.05 for v in e.verts)]
+        if rim_open:
+            bmesh.ops.holes_fill(bm, edges=rim_open, sides=0)
 
         # 4. the eye: a front the shape of the opening (a little wider), closed behind
         e0, f0, eside = eye["eye_rect"]

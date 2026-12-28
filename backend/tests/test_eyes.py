@@ -78,7 +78,7 @@ def test_writing_a_square_changes_only_that_part(tmp_path):
 
 
 def test_every_skip_reason_has_plain_words():
-    for reason in ("no_face", "no_eyes", "closed", "covered", "odd_shape", "no_room"):
+    for reason in ("no_face", "no_eyes", "closed", "covered", "odd_shape", "no_room", "no_base_colour"):
         assert guidance.eyes_skipped(reason) != guidance.EYES_SKIPPED_OTHER
     assert guidance.eyes_skipped("not_closed") == guidance.EYES_SKIPPED_OTHER
 
@@ -172,3 +172,61 @@ def test_the_early_decision_keeps_the_reserve_without_an_own_colour_or_a_cutout(
     assert eyes.early_reason(glb, None, tmp_path / "cutout.png", 0.0) is None  # no own colour (a Hunyuan3D mesh)
     assert eyes.early_reason(glb, tmp_path / "base.png", None, 0.0) is None  # no cutout to read the picture from
     assert eyes.early_reason(glb, tmp_path / "base.png", tmp_path / "missing.png", 0.0) is None
+
+
+def _tube_socket(path, R=0.02, depth=0.025, seg=48):
+    """A front with a round socket: the lid outline lies on a tube wall with a middle ring, so the rim has several corners
+    in one place (the steep socket of a built head)."""
+    import trimesh
+
+    verts, faces = [], []
+
+    def add(p):
+        verts.append(p)
+        return len(verts) - 1
+
+    ang = [2 * math.pi * k / seg for k in range(seg)]
+    top = [add([R * math.cos(a), R * math.sin(a), 0.1]) for a in ang]
+    mid = [add([R * math.cos(a), R * math.sin(a), 0.1 - depth / 2]) for a in ang]
+    bottom = [add([R * math.cos(a), R * math.sin(a), 0.1 - depth]) for a in ang]
+    centre = add([0.0, 0.0, 0.1 - depth])
+    rings = [top] + [[add([r * math.cos(a), r * math.sin(a), 0.1]) for a in ang] for r in (0.03, 0.045, 0.06, 0.08)]
+    for k in range(seg):
+        k2 = (k + 1) % seg
+        faces += [[top[k], mid[k], mid[k2]], [top[k], mid[k2], top[k2]], [mid[k], bottom[k], bottom[k2]],
+                  [mid[k], bottom[k2], mid[k2]], [bottom[k], centre, bottom[k2]]]
+    for a, b in zip(rings, rings[1:]):
+        for k in range(seg):
+            k2 = (k + 1) % seg
+            faces += [[a[k], b[k], b[k2]], [a[k], b[k2], a[k2]]]
+    v = np.array(verts, dtype=float)
+    uv = np.clip((v[:, :2] + 0.1) / 0.2 * 0.6 + 0.05, 0, 1)
+    material = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.new("RGB", (64, 64), (180, 140, 120)))
+    trimesh.Trimesh(v, np.array(faces), process=False,
+                    visual=trimesh.visual.TextureVisuals(uv=uv, material=material)).export(path)
+    outline = [[R * math.cos(a), R * math.sin(a)] for a in ang]
+    eyes_ = [{"outline": [[u + x, y] for x, y in outline], "centre": [u, 0.0], "width": 0.02, "half": 0.01, "lid": 0.0,
+              "eye_rect": [0.7 + 0.1 * i, 0.7, 0.08], "rim_rect": [0.7 + 0.1 * i, 0.85, 0.02]} for i, u in enumerate((-0.04, 0.04))]
+    return {"camera": {"target": [0.0, 0.0, 0.1], "right": [1, 0, 0], "up": [0, 1, 0], "forward": [0, 0, -1]}, "eyes": eyes_}
+
+
+def _run_blender(tmp_path, src, job):
+    exe = machine_tools.blender()
+    if exe is None:
+        pytest.skip("Blender not found")
+    (tmp_path / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    dst = tmp_path / "out.glb"
+    run = subprocess.run([str(exe), "-b", "--python-exit-code", "1", "--python", mesh_work.__file__, "--", str(src), str(dst),
+                          "--job", str(tmp_path / "job.json"), "--report", str(tmp_path / "report.json")],
+                         capture_output=True, text=True, timeout=600)
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    return json.loads((tmp_path / "report.json").read_text(encoding="utf-8")), dst
+
+
+def test_a_steep_socket_closes_without_an_open_edge_left_at_the_eye(tmp_path):
+    # the open-socket case: the cut must close with no open edge added at the socket (the failing build had one left)
+    src = tmp_path / "head.glb"
+    report, _dst = _run_blender(tmp_path, src, _tube_socket(src))
+    assert report["ok"], report
+    assert report["open_edges_after"] <= report["open_edges_before"]
+    assert len(report["eyes"]) == 2 and report["triangles_added"] > 0
