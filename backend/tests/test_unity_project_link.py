@@ -75,9 +75,9 @@ def test_importer_reads_the_new_arguments():
 
 def test_project_unity_settings_api(client, tmp_path):
     p = client.post("/api/projects", json={"name": "U"}).json()
-    assert p["unity_settings"] == {"folder": "VGAC", "by_type": False, "by_folder": False, "preview_scene": True}
+    assert p["unity_settings"] == {"folder": "VGAC", "by_type": False, "by_folder": False, "preview_scene": True, "import_format": "fbx"}
     r = client.put(f"/api/projects/{p['id']}", json={"unity_settings": {"folder": "Assets/Art", "by_type": True, "by_folder": True, "preview_scene": False}})
-    assert r.json()["unity_settings"] == {"folder": "Art", "by_type": True, "by_folder": True, "preview_scene": False}
+    assert r.json()["unity_settings"] == {"folder": "Art", "by_type": True, "by_folder": True, "preview_scene": False, "import_format": "fbx"}
     bad = client.put(f"/api/projects/{p['id']}", json={"unity_settings": {"folder": "Editor"}})
     assert bad.status_code == 400 and "Editor" in bad.json()["detail"]
 
