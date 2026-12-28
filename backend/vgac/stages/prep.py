@@ -385,8 +385,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     # painted model) keeps the reserve, so the model ends that much under its budget: recorded as eye_reserve.
     wanted_eyes = eyes_wanted(sc, params)
     own_base = own_texture_maps(mesh_v, ["base_color"], sc.settings)[0].get("base_color") if wanted_eyes else None
-    early_skip = (await asyncio.to_thread(eyes.early_reason, src, own_base, sc.lineage_file("cutout", ("concept",)),
-                                          face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg")))) if own_base else None
+    if wanted_eyes and own_base is None and not own_texture_maps(mesh_v, TEXTURE_KEYS, sc.settings)[0]:
+        early_skip = "no_base_colour"  # the mesh has no texture maps: prep leaves its surface as it is, so no colour follows
+    else:
+        early_skip = (await asyncio.to_thread(eyes.early_reason, src, own_base, sc.lineage_file("cutout", ("concept",)),
+                                              face_detail.head_yaw_from_remainder(facing_.get("face_remainder_deg")))) if own_base else None
     eye_room = eyes.reserve_for(early_skip, wanted_eyes)
     if wanted_eyes:
         sc.set_metrics(eye_reserve=eye_room, eye_early_skip=early_skip)
@@ -636,8 +639,12 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final = await remove_light(sc, out, final, hf)
         if cheek is not None:  # after the face and hair passes and the light removal (unless filled before the hair, above)
             final = await fill_cheeks(sc, out, final, cheek)
-        if eyes_wanted(sc, params) and final.get("base_color"):
-            final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))
+        if eyes_wanted(sc, params):
+            if final.get("base_color"):
+                final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))
+            else:  # no painted colour map to set the eyes in: said in metrics, not left silent (the reserve stays, as for any late skip)
+                sc.set_metrics(eyes={"ran": False, "reason": "no_base_colour",
+                                     "message": guidance.eyes_skipped("no_base_colour")})
         # The light evened out in the finished colours (vgac/evenfinish.py): after the cheeks and the eyes, which are measured
         # on and painted from the lit picture, and after a Low-poly building's signs, repainted from it; before the facets and
         # the shrink. Their decisions and the glow keep reading the colour as painted (base_color_lit).

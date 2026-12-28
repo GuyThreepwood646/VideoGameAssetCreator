@@ -560,6 +560,7 @@ EYES_SKIPPED = {
     "covered": "Something covers an eye, such as hair or glasses, so the painted eyes were kept.",
     "odd_shape": "The eyes did not have a usable shape, so the painted eyes were kept.",
     "no_room": "The texture had no room left for the eyes, so the painted eyes were kept.",
+    "no_base_colour": "This 3D model has no painted colour map, so separate eyes could not be set in it.",
 }
 EYES_SKIPPED_OTHER = "Setting separate eyes did not work on this head, so the painted eyes were kept."
 
