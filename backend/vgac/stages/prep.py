@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
+from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -892,6 +892,56 @@ def eyes_wanted(sc: StageContext, params: dict[str, Any]) -> bool:
                        getattr(sc.asset, "face_matters", None) is not False)
 
 
+async def remove_lid_fins(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw: float, tex: int) -> dict[str, Path]:
+    """The surface standing out round the eyes replaced by a smooth lid patch (vgac/lidfins.py, blender/lidfins.py), on a
+    head over the fin limit only. metrics.lid_fins: {ran, mm} or {ran: False, reason}; a failure leaves the model as it
+    was. -> the maps from here."""
+    from ..jobs import JobCancelled
+
+    out_dir = sc.dir / "lidfins"
+    new_glb = out_dir / "lidfins.glb"
+
+    def prepare() -> tuple[float | None, dict[str, Any] | None, dict[str, Path]]:
+        mm = lidfins.needed(glb, maps.get("base_color"))
+        planned = None if mm is None else lidfins.plan(glb, maps["base_color"], head_yaw, tex)
+        if planned is None:
+            return mm, None, {}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "job.json").write_text(json.dumps(planned["job"]), encoding="utf-8")
+        return mm, planned, lidfins.paint_maps(maps, planned, out_dir)
+
+    try:
+        mm, planned, painted = await asyncio.to_thread(prepare)
+        if mm is None:
+            return maps
+        if planned is None:
+            sc.set_metrics(lid_fins={"ran": False, "mm": mm, "reason": "no_plan"})
+            return maps
+        report = out_dir / "report.json"
+        await sc.blender("lidfins.py", [glb, new_glb, "--job", out_dir / "job.json", "--report", report], log_name="lidfins.log",
+                         timeout=sc.settings.blender_timeout_seconds)
+        rep = json.loads(report.read_text(encoding="utf-8"))
+        if not rep.get("ok") or not new_glb.is_file():
+            sc.set_metrics(lid_fins={"ran": False, "mm": mm, "reason": rep.get("reason") or "error"})
+            return maps
+        await asyncio.to_thread(imaging.glb_replace_images, new_glb, base_color=painted.get("base_color"),
+                                metallic=painted.get("metallic"), roughness=painted.get("roughness"), normal=painted.get("normal"),
+                                occlusion=painted.get("ao"))
+        shutil.copy2(new_glb, glb)
+    except (JobCancelled, asyncio.CancelledError):
+        raise
+    except Exception as e:  # noqa: BLE001  (never fails the step: the model then stays as it was)
+        sc.set_metrics(lid_fins={"ran": False, "reason": "error", "error": str(e)[:300]})
+        return maps
+    finally:
+        new_glb.unlink(missing_ok=True)
+    for key, path in painted.items():
+        sc.register(key, path)
+    added = sum(int(e.get("added") or 0) - int(e.get("removed") or 0) for e in rep.get("eyes") or [])
+    sc.set_metrics(lid_fins={"ran": True, "mm": mm}, triangles=int((sc.version.metrics or {}).get("triangles") or 0) + added)
+    return {**maps, **painted}
+
+
 async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw: float, tex: int,
                    face_record: dict[str, Any]) -> dict[str, Path]:
     """Separate eyes (vgac/eyes.py, blender/eyes.py) on the finished clean-up: the lid openings cut into the head, a closed
@@ -904,6 +954,7 @@ async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw:
         return maps
 
     sc.progress(0.96, "Setting the eyes")
+    maps = await remove_lid_fins(sc, glb, maps, head_yaw, tex)
     out_dir = sc.dir / "eyes"
     out_dir.mkdir(parents=True, exist_ok=True)
     closeup = sc.dir / "face" / "painted_head_closeup_merged.png"

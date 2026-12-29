@@ -425,8 +425,10 @@ def early_reason(glb: Path | str, base_color: Path | str | None, cutout: Path | 
         planned = plan(glb, base_color, picture, head_yaw)
     except Exception:  # noqa: BLE001
         return None
-    if planned["ok"]:
-        return None
+    from . import lidfins
+
+    if planned["ok"] or (planned["reason"] == "covered" and lidfins.needed(glb, base_color) is not None):
+        return None  # a fin over the lids is removed before the eyes are set (vgac/lidfins.py)
     return planned["reason"] if planned["reason"] in EARLY_SETTLED else None
 
 
