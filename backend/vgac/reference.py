@@ -69,8 +69,8 @@ MAX_EDIT_LORAS = 2
 # The knobs that take the person's LoRAs for a picture-edit use; the schema read adds their catalogue (_schema).
 EDIT_ADDON_KNOBS = ("edit_addons", "view_addons", "pose_addons", "face_addons")
 SHADING_OPTIONS = ("auto", "smooth", "flat")
-# Step 3's builders (stages/mesh.py): TRELLIS.2 from one picture (the default), Pixal3D from four views, or native C++/GGML Pixal3D.
-MESH_BUILDERS = ("trellis2", "pixal3d", "pixal3d_native")
+# Step 3's builders (stages/mesh.py): TRELLIS.2 from one picture (the default), or Pixal3D from four views.
+MESH_BUILDERS = ("trellis2", "pixal3d")
 
 
 def _param(name: str, type_: str, default: Any, label: str | None = None, description: str | None = None, **extra: Any) -> dict[str, Any]:
@@ -576,11 +576,9 @@ def _schema(stage: str) -> list[dict[str, Any]]:
         if entry["name"] in EDIT_ADDON_KNOBS:
             entry = {**entry, "catalog": [addon_public(a) for a in addons() if a.get("stage") == "edit"]}
         if stage == "mesh" and entry["name"] == "builder":
-            from . import pixal3d, pixal3d_native
+            from . import pixal3d
 
-            entry = {**entry, "options": [b for b in entry["options"]
-                                          if (b != "pixal3d" or pixal3d.available())
-                                          and (b != "pixal3d_native" or pixal3d_native.available())],
+            entry = {**entry, "options": [b for b in entry["options"] if b != "pixal3d" or pixal3d.available()],
                      # What each category builds with when none is chosen (the category's builder_default); the knob shows it.
                      "by_category": {cid: {"default": c.get("builder_default") or entry["default"]} for cid, c in _data()["categories"].items()}}
         if stage == "prep" and entry["name"] == "ultra_detail":
