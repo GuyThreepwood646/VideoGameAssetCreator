@@ -15,7 +15,9 @@ def _view(name: str, zone: np.ndarray | None = None) -> SimpleNamespace:
     return SimpleNamespace(name=name, cam=None, cos_cut=srcproject.COS_CUT, zone_img=zone)
 
 
-def test_head_front_limits_knob_is_humanoid_only_and_off_by_default():
+def test_head_front_limits_knob_is_humanoid_only_and_on_by_default():
+    knob = next(p for p in reference.STAGE_SCHEMAS["prep"] if p["name"] == "head_front_limits")
+    assert knob["default"] is True
     v_hum = reference.validate_params("prep", {"head_front_limits": False}, "humanoid")
     assert v_hum["head_front_limits"] is False
     on = reference.validate_params("prep", {"head_front_limits": True}, "humanoid")
@@ -107,7 +109,7 @@ def test_the_clean_up_stage_reads_the_option_from_its_params():
     import inspect
 
     src = inspect.getsource(srcproject)
-    assert 'head_front_limits=params.get("head_front_limits") is True' in src
+    assert 'head_front_limits=(params.get("head_front_limits") is not False' in src
 
 
 def test_paint_calls_the_limits_only_when_the_option_is_on(monkeypatch):

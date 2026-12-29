@@ -3737,7 +3737,8 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
                                     category=getattr(getattr(sc, "asset", None), "category", None), colours=colours,
                                     camera_fov_deg=camera_fov_deg,
                                     front_face_priority=params.get("front_face_priority") is True,
-                                    head_front_limits=params.get("head_front_limits") is True)
+                                    head_front_limits=(params.get("head_front_limits") is not False
+                                                       and getattr(getattr(sc, "asset", None), "category", None) == "humanoid"))
     except Exception as e:  # noqa: BLE001  (the pass never fails a run: the colour stays as it was)
         sc.set_metrics(srcproject_applied=False, srcproject_reason=f"failed: {str(e)[:200]}")
         return current

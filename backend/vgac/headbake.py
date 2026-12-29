@@ -1,0 +1,529 @@
+"""The whole head of a humanoid baked from seven close-up redraws of the built model, after the picture paint (clean-up
+option head_bake, on by default).
+
+The painter lays separate pictures over the head, which can leave a doubled face and patches of unpainted or differently
+coloured hair. Here the head is redrawn from renders of the model itself and laid straight back on:
+
+    1. The head's frame from the eyes of the painter's front head picture (headframe.py).
+    2. A clean guide: hair is painted only with hair and face only with face. When hair hangs in front of the face the
+       bake is skipped, because the redraws cannot hold the eyes and mouth in place.
+    3. Seven close-ups in order (front, two three-quarters, left, right, behind, above), each drawn from a model that
+       already shows the earlier ones.
+    4. The front and three-quarters are checked on eyes and mouth, the others on their outline; a second seed follows a
+       fail and a view that fails twice is left out. A front that fails twice skips the bake.
+    5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
+       no view sees take the nearest painted colour.
+
+Every skip leaves the painter's head as it was and is recorded in the metrics (head_bake).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import numpy as np
+from PIL import Image
+from scipy.spatial import cKDTree
+
+from . import face, facemarks, headframe, imaging, lipmarks, modelviews as mv, srcproject as sp
+
+EYE_MM, MOUTH_MM = 4.0, 5.0         # how far a redraw's eyes and mouth may sit from where they belong
+HAIR_OVER_FACE_MAX = 0.07           # share of the face's front that hair may cover
+CHIN = 1.9                          # eye spacings below eye height: hair is read above this only
+NECK_END = (1.9, 2.15)              # eye spacings below eye height: the bake fades out over this band
+SKIN_FROM = 1.0                     # below this (eye spacings) only what the builder coloured as skin or hair is baked
+LIPS_DOWN, LIPS_SIDE = 1.45, 0.7    # the lips are neither colour, and belong to the bake
+SKIN_AB, SKIN_LAB = 14.0, 30.0      # how near (Lab a-b, and Lab) a builder texel is to the face's colour to be skin
+HAIR_LAB = 16.0                     # and how near the crown's colour a hair texel must be down there
+PARTING_UP, PARTING_SIDE, PARTING_PALE = 0.7, 0.8, 18.0     # hair this high and near the middle, this much paler, is darkened
+POWER, FULL_AT = 6.0, 0.05          # Laydown's weight power and full-cover weight for the head
+FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no picture may paint, on a 1.7 m figure
+HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
+HAIR_NEAR = 20.0                    # or this close (Lab) to the pictures' hair colour
+FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many eye spacings of an eye are the eye, not hair
+NO_EYES, NO_FRAME = "no eyes in the front head picture", "no front head picture was painted"
+HAIR_OVER_FACE = "hair over the face"
+FRONT_FAILED = "the front close-up did not hold the eyes and mouth"
+
+
+class Skip(Exception):
+    """The bake does not apply to this asset; the painter's head stays."""
+
+
+@dataclass
+class HeadPicture:
+    """One placed head picture of the painter: its camera, the picture and the pixels that belong to the figure."""
+    camera: face.Camera
+    picture: np.ndarray
+    subject: np.ndarray
+
+
+@dataclass
+class ViewSpec:
+    name: str
+    camera: face.Camera
+    kind: str                       # "face", "side" or "back" (modelviews.head_prompt)
+    where: str = ""
+    placed: HeadPicture | None = None
+    front: bool = False
+
+
+Draw = Callable[[str, mv.Render, str, int], Awaitable[np.ndarray]]     # (view name, render, prompt, seed) -> redraw
+
+
+def real_scale(mesh: dict[str, np.ndarray]) -> float:
+    """Metres of a 1.7 m figure per model unit."""
+    return mv.FIGURE_HEIGHT_M / float(np.ptp(mesh["verts"][:, 1]))
+
+
+def placed_pictures(mesh: dict[str, np.ndarray], views: list[Any]) -> tuple[headframe.HeadFrame, dict[str, HeadPicture]]:
+    """The painter's head views (srcproject keep["views"]) as cameras of the redraws' size, and the head's frame from the
+    front one's eyes. Raises Skip without them."""
+    by_name = {v.name: v for v in views if v.name.startswith(sp.HEAD_VIEW)}
+    head = by_name.get(sp.HEAD_VIEW)
+    if head is None:
+        raise Skip(NO_FRAME)
+    frame = headframe.head_frame(sp.eyes_on_mesh(mesh, head), head.cam.yaw_deg)
+    if frame is None:
+        raise Skip(NO_EYES)
+    out = {}
+    for name, v in by_name.items():
+        c = v.cam
+        camera = face.Camera(target=c.target, yaw_deg=c.yaw_deg, scale=c.scale, size=mv.SIZE, tilt_deg=c.tilt_deg, lens_mm=c.lens_mm)
+        out[name] = HeadPicture(camera, face.resize(np.clip(v.pic_aligned, 0, 1), mv.SIZE, Image.LANCZOS),
+                                face.resize(np.asarray(v.alpha_img, dtype=np.float64), mv.SIZE, Image.BILINEAR) > 0.5)
+    return frame, out
+
+
+# --- the clean guide -------------------------------------------------------------------------------------------------
+
+
+def _from_lab(lab: np.ndarray) -> np.ndarray:
+    import cv2  # noqa: PLC0415
+
+    rgb = cv2.cvtColor(lab.astype(np.float32).reshape(-1, 1, 3), cv2.COLOR_LAB2RGB).reshape(lab.shape)
+    return np.clip(rgb, 0, 1).astype(np.float64)
+
+
+def _lab(rgb: np.ndarray) -> np.ndarray:
+    return mv._lab(rgb.reshape(-1, 1, 3)).reshape(rgb.shape)
+
+
+def _in_frame(frame: headframe.HeadFrame, pos: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per point: distance from the centre line, how far ahead along the face's direction, how far to the side."""
+    a = np.radians(frame.yaw_deg)
+    dx, dz = pos[:, 0] - frame.centre[0], pos[:, 2] - frame.centre[1]
+    return np.hypot(dx, dz), dx * np.sin(a) + dz * np.cos(a), np.abs(dx * np.cos(a) - dz * np.sin(a))
+
+
+def hair_texels(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, on_head: np.ndarray, real: float) -> np.ndarray:
+    """Per texel: hair, by the builder's own colour. A head texel is hair when its colour is nearer the builder's hair (read
+    at the crown) than its face (read under the eyes), then tidied by a vote of its neighbours."""
+    s, eye_y = frame.spacing, frame.eye_y
+    pos = atlas.pos
+    lab = _lab(builder.reshape(-1, 3)[atlas.idx])
+    r, ahead, side = _in_frame(frame, pos)
+    crown = (pos[:, 1] > eye_y + 0.9 * s) & (r < 2.4 * s)
+    cheeks = _cheeks(frame, pos)
+    if not crown.any() or not cheeks.any():
+        raise Skip("the head's colours could not be read")
+    hair_c, skin_c = np.median(lab[crown], 0), np.median(lab[cheeks], 0)
+    a = np.radians(frame.yaw_deg)
+    ahead_v, side_v = np.array([np.sin(a), 0.0, np.cos(a)]), np.array([np.cos(a), 0.0, -np.sin(a)])
+    mid = np.array([frame.centre[0], eye_y, frame.centre[1]]) + ahead_v * headframe.BACK * s
+    near_eye = np.minimum(np.linalg.norm(pos - mid - side_v * s / 2, axis=1), np.linalg.norm(pos - mid + side_v * s / 2, axis=1)) < EYE_REACH * s
+    raw = ((on_head > 0.3) & (np.linalg.norm(lab - hair_c, axis=1) < np.linalg.norm(lab - skin_c, axis=1))
+           & ~(near_eye & (lab[:, 0] < FEATURE_L)) & (pos[:, 1] > eye_y - CHIN * s))
+    head = np.nonzero(on_head > 0.3)[0]
+    sub = head[:: max(1, len(head) // 400000)]
+    _, j = cKDTree(pos[sub]).query(pos[head], k=9, distance_upper_bound=0.006 / real)
+    ok = j < len(sub)
+    vote = np.where(ok, raw[sub[np.minimum(j, len(sub) - 1)]], False).sum(1) / np.maximum(ok.sum(1), 1)
+    hair = np.zeros(len(lab), bool)
+    hair[head] = vote > 0.5
+    return hair
+
+
+def _cheeks(frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
+    """The texels under the eyes, where the face's own colour is read."""
+    s, eye_y = frame.spacing, frame.eye_y
+    _, ahead, side = _in_frame(frame, pos)
+    return (ahead > 1.0 * s) & (side < 1.2 * s) & (pos[:, 1] < eye_y - 0.35 * s) & (pos[:, 1] > eye_y - 1.5 * s)
+
+
+def bake_region(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, hair: np.ndarray, real: float) -> np.ndarray:
+    """Per texel 0..1: what the close-ups may paint. The head, ending just below the chin, and from the mouth down only what
+    the builder coloured as skin or hair: clothing that stands up round the chin keeps the painter's paint."""
+    s, pos = frame.spacing, atlas.pos
+    below = (frame.eye_y - pos[:, 1]) / s
+    _, ahead, side = _in_frame(frame, pos)
+    lab = _lab(builder.reshape(-1, 3)[atlas.idx])
+    skin_c = np.median(lab[_cheeks(frame, pos)], 0)
+    skin = (np.linalg.norm(lab[:, 1:] - skin_c[1:], axis=1) < SKIN_AB) & (np.linalg.norm(lab - skin_c, axis=1) < SKIN_LAB)
+    lips = (ahead > 1.0 * s) & (side < LIPS_SIDE * s) & (below < LIPS_DOWN)
+    # the hair map only says nearer hair than skin, which grey cloth is too when the hair is black
+    hair_c = np.median(lab[(pos[:, 1] > frame.eye_y + 0.9 * s) & (_in_frame(frame, pos)[0] < 2.4 * s)], 0)
+    keep = (below < SKIN_FROM) | skin | (hair & (np.linalg.norm(lab - hair_c, axis=1) < HAIR_LAB)) | lips
+    out = headframe.head_region(frame, pos) * (1 - face.smoothstep(NECK_END[0], NECK_END[1], below))
+    near = np.nonzero(out > 0)[0]
+    if len(near):
+        sub = near[:: max(1, len(near) // 400000)]
+        _, j = cKDTree(pos[sub]).query(pos[near], k=9, distance_upper_bound=0.008 / real)
+        ok = j < len(sub)
+        vote = np.where(ok, keep[sub[np.minimum(j, len(sub) - 1)]], False).sum(1) / np.maximum(ok.sum(1), 1)
+        out[near] *= vote                  # a short blend where skin meets cloth
+    return out
+
+
+def darken_parting(col: np.ndarray, atlas: Any, hair: np.ndarray, frame: headframe.HeadFrame, reach: float) -> int:
+    """A redraw's parting is a pale line of skin, and reads as a seam on the model: pale texels of the builder's hair on top
+    of the head, near the middle, take the nearest hair colour. col is per texel and changed."""
+    s, pos = frame.spacing, atlas.pos
+    _, _, side = _in_frame(frame, pos)
+    top = hair & (pos[:, 1] > frame.eye_y + PARTING_UP * s)
+    if not top.any():
+        return 0
+    light = _lab(col)[:, 0]
+    usual = np.median(light[top])
+    need = np.nonzero(top & (side < PARTING_SIDE * s) & (light > usual + PARTING_PALE))[0]
+    have = np.nonzero(top & (light <= usual + PARTING_PALE / 2))[0]
+    return _fill_nearest(col, pos, need, have, reach)
+
+
+def face_hair_share(mesh: dict[str, np.ndarray], atlas: Any, hair: np.ndarray, frame: headframe.HeadFrame, side: int,
+                    size: int = 512) -> float:
+    """The share of the face, seen straight on, that hair covers: from just above the eyes to below the mouth and one eye
+    spacing either side of the middle (the forehead and a fringe are left out)."""
+    s = frame.spacing
+    a = np.radians(frame.yaw_deg)
+    target = np.array([frame.centre[0] + np.sin(a) * headframe.BACK * s, frame.eye_y - 0.65 * s,
+                       frame.centre[1] + np.cos(a) * headframe.BACK * s])
+    camera = sp._camera(target, frame.yaw_deg, 2.0 * s, size)
+    label = np.zeros(side * side * 3).reshape(-1, 3)
+    label[atlas.idx] = hair[:, None]
+    raster = sp.Raster(mesh, camera)
+    seen = sp.render_colour(raster, label.reshape(side, side, 3), bg=0.0)[..., 0]
+    box = np.zeros((size, size), bool)
+    box[int(size * (0.5 - 0.85 / 2)):int(size * (0.5 + 0.85 / 2)), :] = True     # eyes + 0.2 to eyes - 1.5 spacings
+    mask = raster.mask & box
+    return float((seen[mask] > 0.5).mean()) if mask.any() else 1.0
+
+
+def _feature_mask(marks: dict[str, Any], n: int) -> np.ndarray:
+    """Eyes, brows, nose and mouth: face however dark they are."""
+    import cv2  # noqa: PLC0415
+
+    eyes, mouth = np.array(marks["eyes"]), np.array(marks["mouth"])
+    d = max(float(np.linalg.norm(eyes[0] - eyes[1])), 30.0)
+    out = np.zeros((n, n), np.uint8)
+    nose = eyes.mean(0) + 0.62 * (mouth - eyes.mean(0))
+    shapes = [((e[0], e[1] - 0.10 * d), (0.40, 0.30)) for e in eyes] + [(mouth, (0.42, 0.22)), (nose, (0.24, 0.14))]
+    for (x, y), (w, h) in shapes:
+        cv2.ellipse(out, (int(x), int(y)), (int(w * d), int(h * d)), 0, 0, 360, 1, -1)
+    return out > 0
+
+
+def marks(picture: np.ndarray) -> dict[str, Any] | None:
+    """{eyes (2, 2) left to right, mouth (2)} of the one face in a picture, or None."""
+    found = lipmarks.find((np.clip(picture, 0, 1) * 255).astype(np.uint8))
+    if found is None:
+        return None
+    return {"eyes": np.array(sorted(tuple(e) for e in found["eyes"])), "mouth": np.array(found["mouth"])}
+
+
+def clean_guide(mesh: dict[str, np.ndarray], atlas: Any, painted: np.ndarray, builder: np.ndarray, hair: np.ndarray,
+                on_head: np.ndarray, frame: headframe.HeadFrame, pictures: dict[str, HeadPicture], real: float) -> np.ndarray:
+    """The painted texture with the head redone like-for-like: hair texels in the pictures' hair colour and painted only by
+    a picture's hair, face texels only by its face, and a face texel no picture may paint taking the nearest face."""
+    s, eye_y = frame.spacing, frame.eye_y
+    built, col = _lab(builder.reshape(-1, 3)[atlas.idx]), painted.reshape(-1, 3)[atlas.idx].copy()
+    r, _, _ = _in_frame(frame, atlas.pos)
+    crown = (atlas.pos[:, 1] > eye_y + 0.9 * s) & (r < 2.4 * s)
+    lab = _lab(col)
+    moved = crown & (np.linalg.norm(lab - built, axis=1) > 12)     # crown texels the painter painted
+    hair_c = np.median(built[crown], 0)
+    want = np.median(lab[moved], 0) if moved.sum() > 20 else hair_c
+    lab[hair] = built[hair] + (want - hair_c)
+    col = _from_lab(lab)
+    covered = np.zeros(len(col))
+    head_t = on_head > 0.3                     # the bake region: clothing keeps the painter's paint
+    for name in sorted(pictures, key=lambda k: (k != sp.HEAD_VIEW, k)):
+        p_ = pictures[name]
+        cam, pic, n = p_.camera, p_.picture, p_.camera.size
+        subject = face.erode(p_.subject, 3)
+        pl = _lab(pic)
+        hair_p = subject & ((pl[..., 0] < HAIR_L_DARK) | (np.linalg.norm(pl - want, axis=2) < HAIR_NEAR))
+        m = marks(pic)
+        if m is not None:
+            hair_p &= ~_feature_mask(m, n)
+        raster = sp.Raster(mesh, cam)
+        p, depth = cam.project(atlas.pos)
+        xi, yi = np.clip(p[:, 0].astype(int), 0, n - 1), np.clip(p[:, 1].astype(int), 0, n - 1)
+        cos = cam.cos_to_camera(atlas.nrm, atlas.pos)
+        tol = 2.5 * (cam.scale / n) / np.maximum(np.abs(cos), 0.15)
+        seen = ((p[:, 0] >= 0) & (p[:, 0] < n) & (p[:, 1] >= 0) & (p[:, 1] < n) & (depth <= raster.z[yi, xi] + tol)
+                & (cos > 0.3) & subject[yi, xi])
+        agree = seen & (hair == hair_p[yi, xi])
+        w = np.clip(np.where(agree, np.clip(cos, 0, 1) ** 4, 0.0) * on_head / 0.3, 0, 1) * (1 - covered) * head_t
+        col = col * (1 - w[:, None]) + sp._sample(pic, p[:, 0], p[:, 1]) * w[:, None]
+        covered = np.maximum(covered, w)
+    need = np.nonzero(head_t & ~hair & (covered < 0.5))[0]
+    have = np.nonzero(head_t & ~hair & (covered > 0.9))[0]
+    _fill_nearest(col, atlas.pos, need, have, FACE_FILL_M / real)
+    flat = painted.reshape(-1, 3).copy()
+    flat[atlas.idx[head_t]] = col[head_t]
+    return flat.reshape(painted.shape)
+
+
+def _fill_nearest(col: np.ndarray, pos: np.ndarray, need: np.ndarray, have: np.ndarray, reach: float) -> int:
+    """Each texel in need takes the colour of the nearest one in have, within reach. col is per texel and changed."""
+    if not len(need) or not len(have):
+        return 0
+    sub = have[:: max(1, len(have) // 400000)]
+    dist, j = cKDTree(pos[sub]).query(pos[need], k=1, distance_upper_bound=reach)
+    ok = np.isfinite(dist)
+    col[need[ok]] = col[sub[j[ok]]]
+    return int(ok.sum())
+
+
+# --- the views and their checks --------------------------------------------------------------------------------------
+
+
+def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> list[ViewSpec]:
+    """The seven close-ups in the order they are drawn. A three-quarter with no head picture is drawn at 45 degrees."""
+    yaw = frame.yaw_deg
+    front = pictures[sp.HEAD_VIEW]
+    quarters = [(n, p) for n, p in sorted(pictures.items()) if n != sp.HEAD_VIEW][:2]
+    specs = [ViewSpec("front", front.camera, "face", placed=front, front=True)]
+    turns = [float((p.camera.yaw_deg - yaw + 180) % 360 - 180) for _, p in quarters]
+    specs += [ViewSpec(n, p.camera, "face", placed=p) for n, p in quarters]
+    for name, turn in (("quarter_left", 45.0), ("quarter_right", -45.0)):
+        if not any(t * turn > 0 for t in turns):
+            specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn), "face"))
+    specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90), "side"),
+              ViewSpec("side_right", mv.head_camera(frame, yaw - 90), "side"),
+              ViewSpec("back", mv.head_camera(frame, yaw + 180), "back", ", seen from directly behind"),
+              ViewSpec("above", mv.head_camera(frame, yaw + 180, tilt=62.0, above_eyes=0.6), "back", ", seen from above and behind")]
+    return specs
+
+
+def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> dict[str, Any]:
+    if got is None:
+        return {"face_found": False, "ok": False}
+    eyes = [round(float(np.linalg.norm(a - b) * mm), 1) for a, b in zip(got["eyes"], ref["eyes"])]
+    mouth = round(float(np.linalg.norm(got["mouth"] - ref["mouth"]) * mm), 1)
+    return {"face_found": True, "eyes_off_mm": eyes, "mouth_off_mm": mouth, "ok": bool(max(eyes) <= EYE_MM and mouth <= MOUTH_MM)}
+
+
+def check_outline(picture: np.ndarray, guide_mask: np.ndarray) -> dict[str, Any]:
+    outline = round(sp.iou(mv.redraw_mask(picture, guide_mask), guide_mask), 4)
+    return {"outline": outline, "ok": bool(outline >= mv.MIN_OUTLINE)}
+
+
+async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: str) -> tuple[np.ndarray | None, list[dict[str, Any]]]:
+    """Redraw one view, a second seed after a failed check. The front and three-quarters are held to the eyes and mouth
+    of the head picture as the painter placed it (the model's own render when that picture has no face); the front must
+    have one to compare with. The others are held to their outline."""
+    prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
+    ref = None
+    if spec.kind == "face":
+        ref = (marks(spec.placed.picture) if spec.placed is not None else None) or marks(render.image)
+    tries: list[dict[str, Any]] = []
+    for seed in mv.SEEDS:
+        started = time.monotonic()
+        picture = await draw(spec.name, render, prompt, seed)
+        if ref is not None:
+            result = check_face(ref, marks(picture), render.mm_per_px)
+        elif spec.front:
+            result = {"ok": False, "why": "no face to compare with"}
+        else:
+            result = check_outline(picture, render.mask)
+        tries.append({"seed": seed, "seconds": round(time.monotonic() - started, 1), **result})
+        if result["ok"]:
+            return picture, tries
+    return None, tries
+
+
+def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, covered: np.ndarray) -> np.ndarray:
+    """The redraw's hair moved to the colour the model's head already has, read where this view overlaps earlier ones."""
+    import cv2  # noqa: PLC0415
+
+    lr, lg = _lab(redraw), _lab(guide)
+    sel = hair_px & (covered > 0.8)
+    if sel.sum() < 800:
+        return redraw
+    off = np.median(lg[sel] - lr[sel], 0)
+    off *= min(1.0, 20.0 / max(float(np.linalg.norm(off)), 1e-6))
+    soft = cv2.GaussianBlur(hair_px.astype(np.float32), (0, 0), 2.0)[..., None]
+    return _from_lab(lr + off * soft)
+
+
+async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: np.ndarray, frame: headframe.HeadFrame,
+               specs: list[ViewSpec], draw: Draw, folder: Path | None = None,
+               region: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+    """Draw the views in order, each from the texture that shows the earlier ones, lay them on the head of `base` and fill
+    what none sees. Returns the texture and the record; raises Skip when the front fails twice."""
+    side = base.shape[0]
+    on_head = headframe.head_region(frame, atlas.pos) if region is None else region
+    down = mv.Laydown(atlas, power=POWER)
+    hair_tex = np.zeros((side * side, 3))
+    hair_tex[atlas.idx] = hair[:, None]
+    hair_tex = hair_tex.reshape(side, side, 3)
+    work, cover = base, np.zeros(len(atlas.idx))
+    record: dict[str, Any] = {}
+    for spec in specs:
+        render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
+        picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.")
+        record[spec.name] = {"tries": tries, "used": tries[-1]["seed"] if picture is not None else None}
+        if picture is None:
+            if spec.front:
+                raise Skip(FRONT_FAILED)
+            continue
+        if folder is not None:
+            await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
+
+        def lay() -> tuple[np.ndarray, np.ndarray]:
+            nonlocal picture
+            if not spec.front:
+                cov = np.zeros((side * side, 3))
+                cov[atlas.idx] = cover[:, None]
+                cov_px = sp.render_colour(render.raster, cov.reshape(side, side, 3), bg=0.0)[..., 0]
+                hair_px = render.mask & (sp.render_colour(render.raster, hair_tex, bg=0.0)[..., 0] > 0.5)
+                picture = match_hair(picture, render.image, hair_px, cov_px)
+            down.add(render, picture, mv.cutout(picture, render.mask))
+            return down.apply(base, region=on_head, full_at=FULL_AT)
+
+        work, cover = await asyncio.to_thread(lay)
+
+    def fill() -> tuple[np.ndarray, int]:
+        flat = work.reshape(-1, 3).copy()
+        col = flat[atlas.idx]
+        seen = np.clip(down.wsum / FULL_AT, 0, 1)
+        need = np.nonzero((on_head > 0.5) & (seen < 0.5))[0]
+        have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
+        n = _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
+        parting = darken_parting(col, atlas, hair & (on_head > 0.5), frame, FILL_REACH_M / real_scale(mesh))
+        flat[atlas.idx] = col
+        return flat.reshape(work.shape), n, parting
+
+    out, filled, parting = await asyncio.to_thread(fill)
+    return out, {"views": record, "texels_filled": filled, "parting_texels": parting}
+
+
+def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarray, views: list[Any]) -> dict[str, Any]:
+    """Everything before the first redraw: the frame, the hair map, the skip rule and the clean guide."""
+    frame, pictures = placed_pictures(mesh, views)
+    atlas = sp.Atlas(mesh, painted.shape[0])
+    real = real_scale(mesh)
+    on_head = headframe.head_region(frame, atlas.pos)
+    hair = hair_texels(atlas, builder, frame, on_head, real)
+    share = face_hair_share(mesh, atlas, hair, frame, painted.shape[0])
+    out = {"frame": frame, "pictures": pictures, "atlas": atlas, "hair": hair, "share": share}
+    if share > HAIR_OVER_FACE_MAX:
+        return out
+    out["region"] = bake_region(atlas, builder, frame, hair, real)
+    out["guide"] = clean_guide(mesh, atlas, painted, builder, hair, out["region"], frame, pictures, real)
+    return out
+
+
+async def run(sc: Any, glb: Path, current: dict[str, Path], builder: Path | None,
+              kept: dict[str, Any]) -> tuple[dict[str, Path], headframe.HeadFrame | None]:
+    """The clean-up's pass. Returns the maps (base colour replaced when the bake applied) and the head's frame when it did,
+    which keep_head needs. Never fails the step: a failure or a skip leaves the painter's head."""
+    from .jobs import JobCancelled
+    from .stages import face_detail
+
+    started = time.time()
+    record: dict[str, Any] = {"applied": False}
+
+    def done(reason: str | None = None) -> tuple[dict[str, Path], None]:
+        record.update(seconds=round(time.time() - started, 1), **({"reason": reason} if reason else {}))
+        sc.set_metrics(head_bake=record)
+        return current, None
+
+    base = current.get("base_color")
+    if base is None or builder is None:
+        return done("no builder colour to read the hair from")
+    if not kept.get("views"):
+        return done("no pictures were painted")
+    cut = sc.lineage_file("cutout", ("concept",))
+    if cut is None:
+        return done("no step 1 picture")
+    folder = sc.dir / "headbake"
+    folder.mkdir(parents=True, exist_ok=True)
+    token = facemarks.use_local()       # the eyes and mouth are read on the processor, as the paint reads them
+    try:
+        def load() -> tuple[Any, ...]:
+            mesh = face.load_mesh(glb)
+            if mesh is None:
+                raise Skip("the model has no texture layout")
+            with Image.open(cut) as im:
+                head = mv.head_picture(im)
+            face.save_rgb(head, folder / "head.png")
+            return mesh, prepare(mesh, face.read_rgb(base), face.read_rgb(builder, Image.open(base).width), kept["views"])
+
+        mesh, p = await asyncio.to_thread(load)
+        record["face_hair_share"] = round(p["share"], 3)
+        if p["share"] > HAIR_OVER_FACE_MAX:
+            return done(HAIR_OVER_FACE)
+        inst = await face_detail.live_image_instance(sc)
+        if inst is None:
+            return done("no card to draw on")
+        client = sc.client(inst)
+
+        async def draw(name: str, render: mv.Render, prompt: str, seed: int) -> np.ndarray:
+            guide_png = folder / f"guide_{name}.png"
+            await asyncio.to_thread(face.save_rgb, render.image, guide_png)
+
+            def on_poll(elapsed: float) -> None:
+                sc.ctx.progress(None, f"Redrawing the head on {inst}: {name}, {int(elapsed)} s")
+                sc.ctx.check_cancelled()
+
+            path = await mv.redraw(client, guide_png, folder / f"redraw_{name}_s{seed}.png", prompt=prompt, seed=seed,
+                                   prefix=sc.prefix(f"head_{name}_s{seed}"), staged=f"vgac_{sc.version.id[:8]}_head_{name}",
+                                   head_png=None if "do not draw a face" in prompt else folder / "head.png",
+                                   size=render.camera.size, timeout=sc.settings.job_timeout_seconds, on_poll=on_poll)
+            return await asyncio.to_thread(face.read_rgb, path, render.camera.size)
+
+        out, info = await bake(mesh, p["atlas"], p["guide"], p["hair"], p["frame"],
+                               view_specs(p["frame"], p["pictures"]), draw, folder, region=p["region"])
+        record.update(info, applied=True)
+        dest = folder / "base_color.png"
+        await asyncio.to_thread(face.save_rgb, out, dest)
+        await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=dest)
+        sc.register("base_color", dest)
+        done()
+        return {**current, "base_color": dest}, p["frame"]
+    except Skip as e:
+        return done(str(e))
+    except (JobCancelled, asyncio.CancelledError):
+        raise
+    except Exception as e:  # noqa: BLE001  (the pass never fails a run: the colour stays as it was)
+        return done(f"failed: {str(e)[:200]}")
+    finally:
+        facemarks.done_local(token)
+
+
+def blend_head(mesh: dict[str, np.ndarray], frame: headframe.HeadFrame, baked: np.ndarray, painted: np.ndarray) -> np.ndarray:
+    """`painted` with the head of `baked` kept: both on the same layout."""
+    atlas = sp.Atlas(mesh, painted.shape[0])
+    w = headframe.head_region(frame, atlas.pos)[:, None]
+    flat = painted.reshape(-1, 3).copy()
+    flat[atlas.idx] = flat[atlas.idx] * (1 - w) + baked.reshape(-1, 3)[atlas.idx] * w
+    return flat.reshape(painted.shape)
+
+
+async def keep_head(glb: Path, relaid: Path, repainted: Path, frame: headframe.HeadFrame) -> None:
+    """When the texture is laid out again and the pictures painted again onto it, the head keeps the baked paint the new
+    layout carried across. Changes `repainted` and the model's picture in place."""
+    def work() -> None:
+        mesh = face.load_mesh(glb)
+        out = face.read_rgb(repainted)
+        face.save_rgb(blend_head(mesh, frame, face.read_rgb(relaid, out.shape[0]), out), repainted)
+
+    await asyncio.to_thread(work)
+    await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=repainted)

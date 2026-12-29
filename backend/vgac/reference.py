@@ -213,8 +213,15 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Keeps the front picture dominant across the eyes, nose and cheeks so three-quarter views stay on the ears and side hair. Off by default: a hand-over this low has creased the cheek before"),
         # The painter's two limits (vgac/srcproject.py limit_head_front): head pictures stay within the head, front
         # pictures within 55 degrees of head-on. Off keeps the painter as it was.
-        _param("head_front_limits", "boolean", False, categories=["humanoid"], label="Keep the painted head and front within the head (trial)",
-               description="Head pictures paint only within the head and front pictures only close to head-on, so the shoulders keep their own colour and no plate is painted twice. Off by default until it has passed on three humanoid types"),
+        _param("head_front_limits", "boolean", True, categories=["humanoid"], label="Keep the painted head and front within the head",
+               description="Head pictures paint only within the head and front pictures only close to head-on, so the shoulders keep their own colour and no plate is painted twice. Turn it off to let every picture paint as far as it reaches"),
+        # The body texture from the built model (vgac/bodybake.py): materials from redraws of the model, fine detail from the
+        # pictures, the head left alone. Off keeps the painter's body.
+        _param("body_from_model", "boolean", True, categories=["humanoid"], label="Body materials from the model",
+               description="Redraws the model from six sides and takes each material from those redraws, keeping fine detail from your pictures where they fit. The head is not changed. Needs a graphics card and adds several minutes"),
+        # The head from close-up redraws (vgac/headbake.py), after the picture paint and before the face pass.
+        _param("head_bake", "boolean", True, categories=["humanoid"], label="Redraw the whole head from close-ups",
+               description="Redraws the head from seven close-up pictures of your model, for one clean face and one hair colour from every side; needs a graphics card and takes several minutes. Skipped when hair hangs over the face. Turn it off for a quicker clean-up that keeps the painted head"),
         _param("winding_fix", "boolean", False, label="Turn inward-facing triangles out (trial)",
                description="Flips triangles the build cameras see from behind before the bake. Off by default: it can flip thin "
                            "one-sided parts such as capes, signs and hair cards"),

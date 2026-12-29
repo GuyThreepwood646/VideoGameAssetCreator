@@ -461,7 +461,11 @@ for _stage, _part, _keys in (("turnaround", "files", ["quarter2", "quarter2_cuto
                              # when no face is found, as here, and then no check is made). Not a hair key.
                              ("prep", "metrics", ["eye_hair"]),
                              # A skin tag by the eyes folded in (vgac/eyefold.py): its record on every character clean-up.
-                             ("prep", "metrics", ["eye_fold"])):
+                             ("prep", "metrics", ["eye_fold"]),
+                             # The body from the built model, on by default for people (vgac/bodybake.py): its record, applied or not.
+                             ("prep", "metrics", ["body_from_model"]),
+                             # People's heads are baked from close-ups by default (vgac/headbake.py): asked for and recorded.
+                             ("prep", "params", ["head_bake"]), ("prep", "metrics", ["head_bake"])):
     GOLDEN_OFF[_stage][_part] = sorted(GOLDEN_OFF[_stage][_part] + _keys)
 # Today's checks that stand back when the model is bald on purpose.
 GONE_ON = {"prep": {"checks": {"hair_matches_picture"}}}
@@ -598,6 +602,7 @@ def test_library_chain_bald_pictures_mesh_and_prep(settings, engines, lane1):
     assert prep_call[prep_call.index("--budget") + 1] == 20000 - allow - eyes.TRIANGLE_RESERVE
     assert prep.metrics["triangle_limit"] == 20000 - allow
     assert prep.metrics["hair_detail"]["skipped"] == "library" and "hair_material" not in prep.metrics
+    assert "body_from_model" in prep.metrics   # on by default: the humanoid clean-up with no such setting ran the step
     at = lane1.attach_calls[0]
     assert at["style"] == CARDS and at["params"] == {"volume": 1.5} and at["tex"] == 256  # min(library 256, hair texture)
     assert at["bald_cutout"] == path_of(turn, "bald_front_cutout", settings)
@@ -1496,3 +1501,24 @@ def test_the_bald_step_measures_a_bearded_description_as_bearded(settings, engin
     plain = World(settings, hair={"source": "library", "pick": None})
     p = plain.run("turnaround", "run", plain.new("turnaround", plain.concept))
     assert p.metrics["bald"]["bearded"] is False and p.metrics["bald"]["beard_change"] is None
+
+
+@pytest.mark.parametrize("params, on", [(None, True), ({"prep": {"head_bake": False, "head_front_limits": False}}, False)])
+def test_a_humanoid_clean_up_runs_the_head_bake_and_the_limits_unless_turned_off(settings, engines, lane1, monkeypatch, params, on):
+    from vgac import headbake, srcproject
+
+    baked, limits = [], []
+    paint = srcproject.apply_files
+
+    async def bake(sc, glb, current, builder, kept):
+        baked.append(True)
+        return current, None
+
+    def apply_files(*args, **kwargs):
+        limits.append(kwargs["head_front_limits"])
+        return paint(*args, **kwargs)
+
+    monkeypatch.setattr(headbake, "run", bake)
+    monkeypatch.setattr(srcproject, "apply_files", apply_files)
+    World(settings).chain(params)
+    assert limits == [on] and bool(baked) is on
