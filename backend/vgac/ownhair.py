@@ -16,6 +16,10 @@ as its own alpha-cutout piece:
     comb_hair                 H8: mean colour and strand grain along flow lines
     smooth_hair_shape         H10: Taubin shape smoothing with open edges sliding along the boundary + 5 mm push-out
     unify_hair_colour         H10: pull chroma three quarters toward median and clamp highlights above the 90th pct
+    rebuild_closed_hair_skin  H11: 3 mm cell skin joined with head, 2-cell closing, hollow fill, smoothed, nearest-hair colour
+    blend_cap_and_tail_skin   H12: closed skin behind ears/off head (tail) + tidied H10 hair for cap, front, and face locks
+    smooth_carried_flow       H13: carry old-hair flow onto skin texels and smooth 40 rounds as per-triangle tensors
+    recomb_tail_skin          H13: re-comb tail skin texture along carried flow with fine strand and clump grain
 
 Coordinates are glTF (Y up, character faces +Z), images are float RGB in 0..1, and lengths in metres assume a
 FIGURE_HEIGHT_M (1.7 m) standing figure. Heavy calls are pure CPU (NumPy/SciPy/OpenCV) for asyncio.to_thread.
@@ -78,6 +82,38 @@ HEAD_SMOOTH_WEIGHT = 0.3
 HEAD_SMOOTH_DIST_M = 0.012
 AB_PULL = 0.75
 HIGHLIGHT_PULL = 0.70
+
+# H11 closed tail skin
+SKIN_CELL_M = 0.003
+SKIN_CLOSE_RADIUS_CELLS = 2.0
+SKIN_HEAD_BAND_M = 0.03
+SKIN_HEAD_DROP_M = 0.004
+SKIN_HEAD_MAX_GAP_M = 0.012
+SKIN_MIN_COMPONENT_TRIS = 400
+SKIN_SMOOTH_PRE_ROUNDS = 15
+SKIN_SMOOTH_POST_ROUNDS = 40
+SKIN_PRE_MU = 1.0 / (0.1 - 1.0 / TAUBIN_LAMBDA)
+SKIN_INSET_M = 0.003
+SKIN_CLEARANCE_M = 0.004
+SKIN_TEX_SIZE = 2048
+
+# H12 cap and tail blend
+BLEND_OLD_AHEAD_IOD = -0.6
+BLEND_OLD_HEAD_M = 0.020
+BLEND_SKIN_AHEAD_IOD = -0.3
+BLEND_SKIN_HEAD_M = 0.012
+BLEND_MIN_FRONT_TRIS = 300
+
+# H13 carried flow smoothing and tail re-comb
+CARRIED_FLOW_NEIGHBOURS = 12
+CARRIED_FLOW_ROUNDS = 40
+RECOMB_STEPS = 14
+RECOMB_STEP_M = 0.0012
+RECOMB_MAX_GAP_M = 0.0025
+RECOMB_FINE_GRAIN = 0.10
+RECOMB_CLUMP_GRAIN = 0.09
+RECOMB_CLUMP_NEIGHBOURS = 8
+RECOMB_SEED = 5
 
 
 # --- data records ----------------------------------------------------------------------------------------------------
@@ -156,6 +192,46 @@ class FlowResult:
     reached_mask: np.ndarray    # (N,) bool: texels reached from roots by geodesic walk
     tree: cKDTree
     neighbours: np.ndarray      # (N, k) nearest-neighbour indices
+
+
+@dataclass
+class SkinResult:
+    skin_mesh: dict[str, np.ndarray]
+    texture: np.ndarray             # (RT, RT, 3) float RGB in 0..1
+    hair_cells: int
+    closed_added_cells: int
+    dropped_components: int
+    open_edges: int
+
+
+@dataclass
+class BlendResult:
+    front_mesh: dict[str, np.ndarray]
+    tail_mesh: dict[str, np.ndarray]
+    kept_front_tris: int
+    dropped_stub_count: int
+    dropped_stub_tris: int
+    kept_tail_tris: int
+
+
+@dataclass
+class CarriedFlowResult:
+    points_m: np.ndarray            # (16 * nF, 3) skin texel positions in metres
+    normals: np.ndarray             # (16 * nF, 3) triangle normals per texel
+    directions: np.ndarray          # (16 * nF, 3) carried (and optionally smoothed) flow directions
+    tri_directions: np.ndarray      # (nF, 3) per-triangle tangent flow directions
+    raw_tri_directions: np.ndarray  # (nF, 3) per-triangle unsmoothed carried directions
+    texel_coords: np.ndarray        # (16 * nF, 2) int64 (row, col) in the skin texture
+    turn_deg: np.ndarray            # (nF,) smoothing direction change in degrees
+
+
+@dataclass
+class RecombResult:
+    texture: np.ndarray             # (RT, RT, 3) float RGB in 0..1
+    carried_flow: CarriedFlowResult
+    combed_texels: int
+    median_turn_deg: float
+    p90_turn_deg: float
 
 
 # --- geometry and frame helpers --------------------------------------------------------------------------------------
@@ -1087,6 +1163,42 @@ def compute_hair_flow(
     )
 
 
+def _comb_along_flow(
+    points_m: np.ndarray,
+    directions: np.ndarray,
+    tree: cKDTree,
+    colours: np.ndarray,
+    noises: Sequence[np.ndarray],
+    steps: int,
+    step_m: float,
+    max_gap_m: float,
+) -> tuple[np.ndarray, list[np.ndarray], np.ndarray]:
+    """Accumulate colour and noise channels forward and backward along 3D tangent flow lines."""
+    n_pts = len(points_m)
+    acc_c = colours.copy()
+    acc_n = [n.copy() for n in noises]
+    acc_w = np.ones(n_pts, dtype=np.float64)
+
+    for sign in (1.0, -1.0):
+        q = points_m.copy()
+        dv = sign * directions
+        alive = np.ones(n_pts, dtype=bool)
+        for k in range(1, steps + 1):
+            q = q + step_m * dv
+            dq, j = tree.query(q)
+            alive &= dq < max_gap_m
+            aj = directions[j]
+            aj = np.where(((aj * dv).sum(axis=1) < 0)[:, None], -aj, aj)
+            dv = aj
+            wk = (0.5 + 0.5 * math.cos(math.pi * k / (steps + 1))) * alive
+            acc_c += wk[:, None] * colours[j]
+            for idx_n, n_arr in enumerate(noises):
+                acc_n[idx_n] += wk * n_arr[j]
+            acc_w += wk
+
+    return acc_c / acc_w[:, None], acc_n, acc_w
+
+
 def comb_hair(
     tex: np.ndarray,
     opacity: np.ndarray,
@@ -1108,25 +1220,9 @@ def comb_hair(
     col = np.clip(tex.reshape(-1, 3)[atlas.idx[flow.texel_indices]], 0.0, 1.0).astype(np.float64)
     rng = np.random.default_rng(seed)
     noise = rng.standard_normal(n_pts)
-    acc_c, acc_n, acc_w = col.copy(), noise.copy(), np.ones(n_pts, dtype=np.float64)
-
-    for sign in (1.0, -1.0):
-        q = flow.points_m.copy()
-        dv = sign * flow.directions
-        alive = np.ones(n_pts, dtype=bool)
-        for k in range(1, steps + 1):
-            q = q + step_m * dv
-            dq, j = flow.tree.query(q)
-            alive &= dq < max_gap_m
-            aj = flow.directions[j]
-            aj = np.where(((aj * dv).sum(axis=1) < 0)[:, None], -aj, aj)
-            dv = aj
-            wk = (0.5 + 0.5 * np.cos(math.pi * k / (steps + 1))) * alive
-            acc_c += wk[:, None] * col[j]
-            acc_n += wk * noise[j]
-            acc_w += wk
-
-    combed = acc_c / acc_w[:, None]
+    combed, [acc_n], acc_w = _comb_along_flow(
+        flow.points_m, flow.directions, flow.tree, col, [noise], steps, step_m, max_gap_m
+    )
     grain = acc_n / np.sqrt(acc_w)
     grain = (grain - grain.mean()) / max(float(grain.std()), 1e-9)
     out = np.clip(combed * (1.0 + grain_strength * np.clip(grain, -GRAIN_CLIP, GRAIN_CLIP))[:, None], 0.0, 1.0)
@@ -1144,6 +1240,42 @@ def comb_hair(
 
 
 # --- H10: Taubin shape smoothing and one-hair-colour pull ------------------------------------------------------------
+
+
+def _taubin_smooth_vertices(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    rounds: int,
+    lam: float,
+    mu: float,
+    *,
+    slide_open_edges: bool = True,
+    weight: np.ndarray | None = None,
+) -> np.ndarray:
+    """Taubin smoothing on indexed vertices, optionally sliding open edges along the boundary."""
+    n_v = len(verts)
+    if n_v == 0 or len(faces) == 0 or rounds <= 0:
+        return verts.copy()
+    edges = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    ue, ecount = np.unique(edges, axis=0, return_counts=True)
+    adj = sparse.coo_matrix((np.ones(len(ue)), (ue[:, 0], ue[:, 1])), shape=(n_v, n_v))
+    adj = (adj + adj.T).tocsr()
+    if slide_open_edges:
+        be = ue[ecount == 1]
+        badj = sparse.coo_matrix((np.ones(len(be)), (be[:, 0], be[:, 1])), shape=(n_v, n_v))
+        badj = (badj + badj.T).tocsr()
+        on_edge = np.asarray(badj.sum(axis=1)).reshape(-1) > 0
+        m_mat = (sparse.diags((~on_edge).astype(float)) @ adj + sparse.diags(on_edge.astype(float)) @ badj).tocsr()
+    else:
+        m_mat = adj
+    live = (np.asarray(adj.sum(axis=1)).reshape(-1) > 0).astype(np.float64)[:, None]
+    w = live if weight is None else live * weight
+    deg = np.maximum(np.asarray(m_mat.sum(axis=1)).reshape(-1), 1.0)[:, None]
+    x = verts.copy()
+    for _ in range(rounds):
+        for step in (lam, mu):
+            x = x + step * w * ((m_mat @ x) / deg - x)
+    return x
 
 
 def smooth_hair_shape(
@@ -1176,28 +1308,12 @@ def smooth_hair_shape(
     np.add.at(cntv, wl.reshape(-1), 1.0)
     x /= np.maximum(cntv[:, None], 1.0)
 
-    edges = np.sort(np.concatenate([wl[:, [0, 1]], wl[:, [1, 2]], wl[:, [2, 0]]]), axis=1)
-    ue, ecount = np.unique(edges, axis=0, return_counts=True)
-    adj = sparse.coo_matrix((np.ones(len(ue)), (ue[:, 0], ue[:, 1])), shape=(n_w, n_w))
-    adj = (adj + adj.T).tocsr()
-
-    be = ue[ecount == 1]
-    badj = sparse.coo_matrix((np.ones(len(be)), (be[:, 0], be[:, 1])), shape=(n_w, n_w))
-    badj = (badj + badj.T).tocsr()
-    on_edge = np.asarray(badj.sum(axis=1)).reshape(-1) > 0
-
-    m_mat = (sparse.diags((~on_edge).astype(float)) @ adj + sparse.diags(on_edge.astype(float)) @ badj).tocsr()
-    deg = np.maximum(np.asarray(m_mat.sum(axis=1)).reshape(-1), 1.0)
-
     tree = bald_tree if bald_tree is not None else cKDTree(bald_mesh["verts"])
     dh, _ = tree.query(x)
     wv = np.where(dh < head_dist_m / real_b, head_weight, 1.0)[:, None]
 
     x0 = x.copy()
-    for _ in range(rounds):
-        for step in (lam, mu):
-            x = x + step * wv * ((m_mat @ x) / deg[:, None] - x)
-
+    x = _taubin_smooth_vertices(x, wl, rounds, lam, mu, slide_open_edges=True, weight=wv)
     x, _ = push_outside_head(x, bald_mesh, real_b, min_clearance_m=min_clearance_m, bald_tree=tree)
     moved_m = np.linalg.norm(x - x0, axis=1) * real_b
 
@@ -1249,3 +1365,468 @@ def unify_hair_colour(
     if pad_mask is not None and pad_iy is not None and pad_ix is not None:
         tex2[pad_mask] = tex2[pad_iy[pad_mask], pad_ix[pad_mask]]
     return tex2
+
+
+# --- H11: rebuild hair as one closed skin ----------------------------------------------------------------------------
+
+
+def _extract_voxel_surface(closed: np.ndarray, lo: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray]:
+    """Extract oriented boundary faces of a boolean 3D voxel grid as indexed vertices and triangles."""
+    dims = closed.shape
+    ny1, nz1 = dims[1] + 1, dims[2] + 1
+
+    def _vid(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
+        return (x * ny1 + y) * nz1 + z
+
+    tris: list[np.ndarray] = []
+    for ax in range(3):
+        a0 = np.take(closed, np.arange(dims[ax] - 1), axis=ax)
+        a1 = np.take(closed, np.arange(1, dims[ax]), axis=ax)
+        for pos_side in (True, False):
+            ijk = np.argwhere((a0 & ~a1) if pos_side else (~a0 & a1))
+            if len(ijk) == 0:
+                continue
+            i, j, k = ijk[:, 0], ijk[:, 1], ijk[:, 2]
+            if ax == 0:
+                corners = [_vid(i + 1, j, k), _vid(i + 1, j + 1, k), _vid(i + 1, j + 1, k + 1), _vid(i + 1, j, k + 1)]
+            elif ax == 1:
+                corners = [_vid(i, j + 1, k), _vid(i, j + 1, k + 1), _vid(i + 1, j + 1, k + 1), _vid(i + 1, j + 1, k)]
+            else:
+                corners = [_vid(i, j, k + 1), _vid(i + 1, j, k + 1), _vid(i + 1, j + 1, k + 1), _vid(i, j + 1, k + 1)]
+            if not pos_side:
+                corners = corners[::-1]
+            tris.append(np.stack([corners[0], corners[1], corners[2]], axis=1))
+            tris.append(np.stack([corners[0], corners[2], corners[3]], axis=1))
+
+    if not tris:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64)
+
+    raw_faces = np.vstack(tris)
+    ids, inv = np.unique(raw_faces, return_inverse=True)
+    faces = inv.reshape(-1, 3).astype(np.int64)
+    verts = lo + np.stack([ids // (ny1 * nz1), (ids // nz1) % ny1, ids % nz1], axis=1) * h
+    return verts, faces
+
+
+def _empty_skin_result(tex_size: int, face_dtype: np.dtype) -> SkinResult:
+    return SkinResult(
+        skin_mesh={
+            "verts": np.zeros((0, 3), dtype=np.float64),
+            "uv": np.zeros((0, 2), dtype=np.float64),
+            "vnormals": np.zeros((0, 3), dtype=np.float64),
+            "faces": np.zeros((0, 3), dtype=face_dtype),
+        },
+        texture=np.zeros((tex_size, tex_size, 3), dtype=np.float64),
+        hair_cells=0,
+        closed_added_cells=0,
+        dropped_components=0,
+        open_edges=0,
+    )
+
+
+def rebuild_closed_hair_skin(
+    hair_piece: dict[str, np.ndarray],
+    hair_tex: np.ndarray,
+    opacity: np.ndarray,
+    bald_mesh: dict[str, np.ndarray],
+    real_b: float,
+    *,
+    close_radius_cells: float = SKIN_CLOSE_RADIUS_CELLS,
+    cell_m: float = SKIN_CELL_M,
+    min_component_tris: int = SKIN_MIN_COMPONENT_TRIS,
+    tex_size: int = SKIN_TEX_SIZE,
+    hair_atlas: sp.Atlas | None = None,
+    bald_atlas: sp.Atlas | None = None,
+) -> SkinResult:
+    """Rebuild placed hair as one closed voxel-derived skin, dropping head faces and looking up hair colour."""
+    face_dtype = hair_piece["faces"].dtype
+    if len(hair_piece["faces"]) == 0:
+        return _empty_skin_result(tex_size, face_dtype)
+
+    at = hair_atlas if hair_atlas is not None else sp.Atlas(hair_piece, hair_tex.shape[0])
+    opq = opacity.reshape(-1)[at.idx] > 127
+    if not opq.any():
+        return _empty_skin_result(tex_size, face_dtype)
+
+    q_pts = at.pos[opq]
+    q_col = np.clip(hair_tex.reshape(-1, 3)[at.idx[opq]], 0.0, 1.0)
+    ab = bald_atlas if bald_atlas is not None else sp.Atlas(bald_mesh, 1024)
+    if len(ab.pos) == 0:
+        raise ValueError("bald mesh has no rasterized atlas texels")
+    hpos, hnrm = ab.pos, ab.nrm
+    htree = cKDTree(hpos)
+    qtree = cKDTree(q_pts)
+
+    h = cell_m / real_b
+    lo = q_pts.min(axis=0) - 12.0 * h
+    dims = np.ceil((q_pts.max(axis=0) + 12.0 * h - lo) / h).astype(int)
+    occ = np.zeros(dims, dtype=bool)
+    qi = np.clip(np.floor((q_pts - lo) / h).astype(int), 0, dims - 1)
+    occ[qi[:, 0], qi[:, 1], qi[:, 2]] = True
+
+    dist_occ = ndimage.distance_transform_edt(~occ)
+    hair_solid = dist_occ <= 1.0
+    nearv = np.argwhere(dist_occ <= 10.0)
+    head = np.zeros(dims, dtype=bool)
+    if len(nearv) > 0:
+        c_pts = lo + (nearv + 0.5) * h
+        dh, jh = htree.query(c_pts)
+        sd = ((c_pts - hpos[jh]) * hnrm[jh]).sum(axis=1)
+        inside = (sd < 0.0) & (dh < SKIN_HEAD_BAND_M / real_b)
+        head[nearv[inside, 0], nearv[inside, 1], nearv[inside, 2]] = True
+
+    solid = hair_solid | head
+    grown = ndimage.distance_transform_edt(~solid) <= close_radius_cells
+    grown = ndimage.binary_fill_holes(grown)
+    closed = (ndimage.distance_transform_edt(grown) > close_radius_cells) | solid
+    closed = ndimage.gaussian_filter(closed.astype(np.float32), 1.0) > 0.5
+    closed[[0, -1], :, :] = False
+    closed[:, [0, -1], :] = False
+    closed[:, :, [0, -1]] = False
+
+    hair_cells = int(hair_solid.sum())
+    closed_added = int((closed & ~solid).sum())
+    if not closed.any():
+        res = _empty_skin_result(tex_size, face_dtype)
+        res.hair_cells = hair_cells
+        res.closed_added_cells = closed_added
+        return res
+
+    x_verts, f_tris = _extract_voxel_surface(closed, lo, h)
+    if len(f_tris) == 0:
+        res = _empty_skin_result(tex_size, face_dtype)
+        res.hair_cells = hair_cells
+        res.closed_added_cells = closed_added
+        return res
+
+    x_verts = _taubin_smooth_vertices(
+        x_verts, f_tris, SKIN_SMOOTH_PRE_ROUNDS, TAUBIN_LAMBDA, SKIN_PRE_MU, slide_open_edges=False
+    )
+
+    cen = x_verts[f_tris].mean(axis=1)
+    _, jh = htree.query(cen)
+    sdc = ((cen - hpos[jh]) * hnrm[jh]).sum(axis=1)
+    dq, _ = qtree.query(cen)
+    is_head = (sdc < SKIN_HEAD_DROP_M / real_b) | (dq > (close_radius_cells * cell_m + SKIN_HEAD_MAX_GAP_M) / real_b)
+    f_tris = f_tris[~is_head]
+    if len(f_tris) == 0:
+        res = _empty_skin_result(tex_size, face_dtype)
+        res.hair_cells = hair_cells
+        res.closed_added_cells = closed_added
+        return res
+
+    nbf = triangle_neighbours(f_tris, np.arange(len(x_verts), dtype=np.int64))
+    comp, sizes = _connected_components(nbf)
+    min_tris = max(min_component_tris, int(0.1 * sizes.max()))
+    dropped_components = int((sizes < min_tris).sum())
+    f_tris = f_tris[sizes[comp] >= min_tris]
+    if len(f_tris) == 0:
+        res = _empty_skin_result(tex_size, face_dtype)
+        res.hair_cells = hair_cells
+        res.closed_added_cells = closed_added
+        res.dropped_components = dropped_components
+        return res
+
+    x_verts = _taubin_smooth_vertices(
+        x_verts, f_tris, SKIN_SMOOTH_POST_ROUNDS, TAUBIN_LAMBDA, TAUBIN_MU, slide_open_edges=True
+    )
+
+    fn = np.cross(x_verts[f_tris[:, 1]] - x_verts[f_tris[:, 0]], x_verts[f_tris[:, 2]] - x_verts[f_tris[:, 0]])
+    vn = np.zeros_like(x_verts)
+    for k in range(3):
+        np.add.at(vn, f_tris[:, k], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+
+    x_verts = x_verts - (SKIN_INSET_M / real_b) * vn
+    dq2, j2 = htree.query(x_verts)
+    depth = ((x_verts - hpos[j2]) * hnrm[j2]).sum(axis=1)
+    ins = (dq2 < PUSH_SEARCH_M / real_b) & (depth < SKIN_CLEARANCE_M / real_b)
+    if ins.any():
+        x_verts[ins] += hnrm[j2[ins]] * (SKIN_CLEARANCE_M / real_b - depth[ins])[:, None]
+
+    e2 = np.sort(np.concatenate([f_tris[:, [0, 1]], f_tris[:, [1, 2]], f_tris[:, [2, 0]]]), axis=1)
+    _, ec = np.unique(e2, axis=0, return_counts=True)
+    open_edges = int((ec == 1).sum())
+
+    nb_ = tex_size // 4
+    if len(f_tris) > nb_ * nb_:
+        raise ValueError(f"closed skin has {len(f_tris)} triangles, exceeding {nb_ * nb_} patches in {tex_size}px")
+
+    t_i = np.arange(len(f_tris), dtype=np.int64)
+    bx, by = (t_i % nb_) * 4, (t_i // nb_) * 4
+    probe = face.uv_pixels(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float64), tex_size)
+    mx = np.stack([probe[1] - probe[0], probe[2] - probe[0]], axis=1)
+    px = np.empty((len(f_tris), 3, 2), dtype=np.float64)
+    for k, (cx, cy) in enumerate(((0.5, 0.5), (3.0, 0.5), (0.5, 3.0))):
+        px[:, k, 0] = bx + cx
+        px[:, k, 1] = by + cy
+    uv = np.linalg.solve(mx, (px.reshape(-1, 2) - probe[0]).T).T
+
+    skin_mesh = {
+        "verts": x_verts[f_tris.reshape(-1)],
+        "uv": uv,
+        "vnormals": vn[f_tris.reshape(-1)],
+        "faces": np.arange(3 * len(f_tris), dtype=face_dtype).reshape(-1, 3),
+    }
+
+    stex = np.zeros((tex_size, tex_size, 3), dtype=np.float64)
+    p0, p1, p2 = x_verts[f_tris[:, 0]], x_verts[f_tris[:, 1]], x_verts[f_tris[:, 2]]
+    k_q = min(6, len(q_pts))
+    for i in range(4):
+        for j in range(4):
+            u, v = (i - 0.5) / 2.5, (j - 0.5) / 2.5
+            pt = p0 + u * (p1 - p0) + v * (p2 - p0)
+            dq4, jq = qtree.query(pt, k=k_q)
+            if k_q == 1:
+                dq4, jq = dq4[:, None], jq[:, None]
+            w4 = 1.0 / (dq4 + 0.3 * h)
+            stex[by + j, bx + i] = np.clip((q_col[jq] * w4[..., None]).sum(axis=1) / w4.sum(axis=1, keepdims=True), 0.0, 1.0)
+
+    return SkinResult(
+        skin_mesh=skin_mesh,
+        texture=stex,
+        hair_cells=hair_cells,
+        closed_added_cells=closed_added,
+        dropped_components=dropped_components,
+        open_edges=open_edges,
+    )
+
+
+# --- H12: blend cap/face locks with closed tail skin ------------------------------------------------------------------
+
+
+def blend_cap_and_tail_skin(
+    hair_piece: dict[str, np.ndarray],
+    skin_mesh: dict[str, np.ndarray],
+    bald_mesh: dict[str, np.ndarray],
+    bald_frame: HeadFrame,
+    real_b: float,
+    *,
+    ahead_old_iod: float = BLEND_OLD_AHEAD_IOD,
+    head_dist_old_m: float = BLEND_OLD_HEAD_M,
+    ahead_skin_iod: float = BLEND_SKIN_AHEAD_IOD,
+    head_dist_skin_m: float = BLEND_SKIN_HEAD_M,
+    min_front_tris: int = BLEND_MIN_FRONT_TRIS,
+    bald_atlas: sp.Atlas | None = None,
+) -> BlendResult:
+    """Use the rebuilt closed skin only behind the ears and off the head; keep tidied H10 hair for cap and face locks."""
+    ab = bald_atlas if bald_atlas is not None else sp.Atlas(bald_mesh, 1024)
+    if len(ab.pos) == 0:
+        raise ValueError("bald mesh has no rasterized atlas texels")
+
+    cen = np.array([bald_frame.centre[0], bald_frame.eye_y, bald_frame.centre[1]], dtype=np.float64)
+    fdb = face_forward(bald_frame)
+    iodb = bald_frame.spacing
+
+    hp = ab.pos[ab.pos[:, 1] > cen[1] - 2.0 * iodb]
+    if len(hp) == 0:
+        hp = ab.pos
+    htree = cKDTree(hp)
+
+    def _where(m: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        if len(m["faces"]) == 0:
+            return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+        c = m["verts"][m["faces"]].mean(axis=1)
+        return (c - cen) @ fdb / iodb, htree.query(c)[0] * real_b
+
+    ah_o, dh_o = _where(hair_piece)
+    ah_s, dh_s = _where(skin_mesh)
+    keep_old = (ah_o > ahead_old_iod) | (dh_o < head_dist_old_m)
+    keep_skin = (ah_s < ahead_skin_iod) & (dh_s > head_dist_skin_m)
+
+    fo = hair_piece["faces"][keep_old] if len(keep_old) > 0 else np.zeros((0, 3), dtype=hair_piece["faces"].dtype)
+    dropped_stub_count = 0
+    dropped_stub_tris = 0
+    if len(fo) > 0 and min_front_tris > 1:
+        weld = weld_vertices(hair_piece["verts"])
+        pnb = triangle_neighbours(fo, weld)
+        comp, sizes = _connected_components(pnb)
+        dropped_stub_count = int((sizes < min_front_tris).sum())
+        dropped_stub_tris = int(sizes[sizes < min_front_tris].sum())
+        fo = fo[sizes[comp] >= min_front_tris]
+
+    front_mesh = {
+        "verts": hair_piece["verts"].copy(),
+        "uv": hair_piece["uv"].copy(),
+        "vnormals": hair_piece["vnormals"].copy(),
+        "faces": fo.copy(),
+    }
+    kept_skin_faces = (
+        skin_mesh["faces"][keep_skin].copy() if len(keep_skin) > 0 else np.zeros((0, 3), dtype=skin_mesh["faces"].dtype)
+    )
+    tail_mesh = {
+        "verts": skin_mesh["verts"].copy(),
+        "uv": skin_mesh["uv"].copy(),
+        "vnormals": skin_mesh["vnormals"].copy(),
+        "faces": kept_skin_faces,
+    }
+    return BlendResult(
+        front_mesh=front_mesh,
+        tail_mesh=tail_mesh,
+        kept_front_tris=len(fo),
+        dropped_stub_count=dropped_stub_count,
+        dropped_stub_tris=dropped_stub_tris,
+        kept_tail_tris=len(kept_skin_faces),
+    )
+
+
+# --- H13: carry flow onto tail skin, tensor-smooth, and re-comb ------------------------------------------------------
+
+
+def smooth_carried_flow(
+    tail_mesh: dict[str, np.ndarray],
+    flow: FlowResult,
+    real_b: float,
+    tex_size: int = SKIN_TEX_SIZE,
+    *,
+    rounds: int = CARRIED_FLOW_ROUNDS,
+    neighbours: int = CARRIED_FLOW_NEIGHBOURS,
+    fit: BaldFit | None = None,
+) -> CarriedFlowResult:
+    """Carry nearest old-hair flow onto each skin texel laid flat, then tensor-smooth across 12 nearest triangles."""
+    faces = tail_mesh["faces"]
+    n_tris = len(faces)
+    if n_tris == 0 or len(flow.points_m) == 0:
+        return CarriedFlowResult(
+            points_m=np.zeros((0, 3), dtype=np.float64),
+            normals=np.zeros((0, 3), dtype=np.float64),
+            directions=np.zeros((0, 3), dtype=np.float64),
+            tri_directions=np.zeros((n_tris, 3), dtype=np.float64),
+            raw_tri_directions=np.zeros((n_tris, 3), dtype=np.float64),
+            texel_coords=np.zeros((0, 2), dtype=np.int64),
+            turn_deg=np.zeros(n_tris, dtype=np.float64),
+        )
+
+    nb_ = tex_size // 4
+    t0 = faces[:, 0] // 3
+    if (t0 >= nb_ * nb_).any():
+        raise ValueError(f"tail triangle patch index exceeds {tex_size}px skin layout")
+    bx, by = (t0 % nb_) * 4, (t0 // nb_) * 4
+
+    verts = tail_mesh["verts"]
+    if fit is None:
+        p0, p1, p2 = (verts[faces[:, k]] * real_b for k in range(3))
+    else:
+        real_h = fit.real_b * fit.scale
+        p0, p1, p2 = (((verts[faces[:, k]] - fit.translation) @ fit.rotation / max(fit.scale, 1e-9)) * real_h for k in range(3))
+
+    fn = np.cross(p1 - p0, p2 - p0)
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
+
+    pts, nrm, where = [], [], []
+    for i in range(4):
+        for j in range(4):
+            u, v = (i - 0.5) / 2.5, (j - 0.5) / 2.5
+            pts.append(p0 + u * (p1 - p0) + v * (p2 - p0))
+            nrm.append(fn)
+            where.append(np.stack([by + j, bx + i], axis=1))
+    s_pts = np.vstack(pts).astype(np.float64)
+    n_vec = np.vstack(nrm).astype(np.float64)
+    tex_rc = np.vstack(where).astype(np.int64)
+
+    _, jf = cKDTree(flow.points_m).query(s_pts)
+    f = flow.directions[jf].copy()
+    f -= (f * n_vec).sum(axis=1, keepdims=True) * n_vec
+    f /= np.maximum(np.linalg.norm(f, axis=1, keepdims=True), 1e-9)
+
+    tensors = np.zeros((n_tris, 3, 3), dtype=np.float64)
+    for b in range(16):
+        fb = f[b * n_tris : (b + 1) * n_tris]
+        tensors += np.einsum("ni,nj->nij", fb, fb)
+
+    before = np.linalg.eigh(tensors)[1][:, :, 2]
+    before -= (before * fn).sum(axis=1, keepdims=True) * fn
+    before /= np.maximum(np.linalg.norm(before, axis=1, keepdims=True), 1e-9)
+
+    if rounds > 0 and n_tris > 1:
+        cen = (p0 + p1 + p2) / 3.0
+        k_nb = min(neighbours, n_tris - 1)
+        _, nbt = cKDTree(cen).query(cen, k=k_nb + 1)
+        for _ in range(rounds):
+            acc = np.zeros_like(tensors)
+            for jn in range(k_nb + 1):
+                acc += tensors[nbt[:, jn]]
+            tensors = acc / (k_nb + 1)
+        dt = np.linalg.eigh(tensors)[1][:, :, 2]
+        dt -= (dt * fn).sum(axis=1, keepdims=True) * fn
+        dt /= np.maximum(np.linalg.norm(dt, axis=1, keepdims=True), 1e-9)
+        turn_deg = np.degrees(np.arccos(np.clip(np.abs((dt * before).sum(axis=1)), 0.0, 1.0)))
+        f_out = np.tile(dt, (16, 1))
+    else:
+        dt = before
+        turn_deg = np.zeros(n_tris, dtype=np.float64)
+        f_out = f
+
+    return CarriedFlowResult(
+        points_m=s_pts,
+        normals=n_vec,
+        directions=f_out,
+        tri_directions=dt,
+        raw_tri_directions=before,
+        texel_coords=tex_rc,
+        turn_deg=turn_deg,
+    )
+
+
+def recomb_tail_skin(
+    tail_mesh: dict[str, np.ndarray],
+    skin_tex: np.ndarray,
+    carried_flow: CarriedFlowResult | FlowResult,
+    real_b: float | None = None,
+    *,
+    rounds: int = CARRIED_FLOW_ROUNDS,
+    steps: int = RECOMB_STEPS,
+    step_m: float = RECOMB_STEP_M,
+    max_gap_m: float = RECOMB_MAX_GAP_M,
+    fine_grain: float = RECOMB_FINE_GRAIN,
+    clump_grain: float = RECOMB_CLUMP_GRAIN,
+    seed: int = RECOMB_SEED,
+    fit: BaldFit | None = None,
+) -> RecombResult:
+    """Re-comb the rebuilt tail skin texture along carried flow lines with fine strand and clump grain."""
+    if isinstance(carried_flow, FlowResult):
+        if real_b is None:
+            raise ValueError("real_b is required when passing a raw FlowResult to recomb_tail_skin")
+        cf = smooth_carried_flow(tail_mesh, carried_flow, real_b, tex_size=skin_tex.shape[0], rounds=rounds, fit=fit)
+    else:
+        cf = carried_flow
+
+    stex2 = np.clip(skin_tex, 0.0, 1.0).copy()
+    n_pts = len(cf.points_m)
+    if n_pts == 0:
+        return RecombResult(texture=stex2, carried_flow=cf, combed_texels=0, median_turn_deg=0.0, p90_turn_deg=0.0)
+
+    col0 = stex2[cf.texel_coords[:, 0], cf.texel_coords[:, 1]].astype(np.float64)
+    stree = cKDTree(cf.points_m)
+    rng = np.random.default_rng(seed)
+    n1 = rng.standard_normal(n_pts)
+    n2 = rng.standard_normal(n_pts)
+    k_clump = min(RECOMB_CLUMP_NEIGHBOURS + 1, n_pts)
+    if k_clump > 1:
+        _, nb = stree.query(cf.points_m, k=k_clump)
+        for _ in range(2):
+            n2 = n2[nb].mean(axis=1)
+    n2 /= max(float(n2.std()), 1e-9)
+
+    combed, [acc_1, acc_2], acc_w = _comb_along_flow(
+        cf.points_m, cf.directions, stree, col0, [n1, n2], steps, step_m, max_gap_m
+    )
+    g1 = acc_1 / np.sqrt(acc_w)
+    g2 = acc_2 / acc_w
+    g1 = (g1 - g1.mean()) / max(float(g1.std()), 1e-9)
+    g2 = (g2 - g2.mean()) / max(float(g2.std()), 1e-9)
+    out = np.clip(
+        combed * (1.0 + fine_grain * np.clip(g1, -GRAIN_CLIP, GRAIN_CLIP) + clump_grain * np.clip(g2, -GRAIN_CLIP, GRAIN_CLIP))[:, None],
+        0.0,
+        1.0,
+    )
+    stex2[cf.texel_coords[:, 0], cf.texel_coords[:, 1]] = out
+    med_turn = float(np.median(cf.turn_deg)) if len(cf.turn_deg) > 0 else 0.0
+    p90_turn = float(np.percentile(cf.turn_deg, 90)) if len(cf.turn_deg) > 0 else 0.0
+    return RecombResult(
+        texture=stex2,
+        carried_flow=cf,
+        combed_texels=n_pts,
+        median_turn_deg=med_turn,
+        p90_turn_deg=p90_turn,
+    )
