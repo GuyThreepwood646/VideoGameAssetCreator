@@ -211,6 +211,10 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Off paints the model from the front, side and back pictures only"),
         _param("front_face_priority", "boolean", False, categories=["humanoid"], label="Prefer the front picture on the face",
                description="Keeps the front picture dominant across the eyes, nose and cheeks so three-quarter views stay on the ears and side hair. Off by default: a hand-over this low has creased the cheek before"),
+        # The painter's two limits (vgac/srcproject.py limit_head_front): head pictures stay within the head, front
+        # pictures within 55 degrees of head-on. Off keeps the painter as it was.
+        _param("head_front_limits", "boolean", False, categories=["humanoid"], label="Keep the painted head and front within the head (trial)",
+               description="Head pictures paint only within the head and front pictures only close to head-on, so the shoulders keep their own colour and no plate is painted twice. Off by default until it has passed on three humanoid types"),
         _param("winding_fix", "boolean", False, label="Turn inward-facing triangles out (trial)",
                description="Flips triangles the build cameras see from behind before the bake. Off by default: it can flip thin "
                            "one-sided parts such as capes, signs and hair cards"),
