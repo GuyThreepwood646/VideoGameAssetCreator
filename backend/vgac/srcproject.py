@@ -50,7 +50,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 from PIL import Image
 
-from . import brickgrid, cheekfill, face, heavywork, imaging, picture_view, redo
+from . import brickgrid, cheekfill, face, headframe, heavywork, imaging, picture_view, redo
 
 SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
 PIC_N = 1024            # side the pictures are worked at when they come as they are
@@ -64,6 +64,7 @@ COS_CUT = math.cos(math.radians(75.0))
 # picture of a building or a prop is often fitted at 45 to 60 degrees to the walls it sees, and there its detail is
 # stretched across the wall; past this the model's own colour stays.
 OBJECT_COS_CUT = 0.6
+HEAD_FRONT_DEG = 55.0    # head_front_limits: the front pictures paint only this close to head-on
 # Rigid props (CORNER_CATEGORIES): a picture fitted more than CORNER_MAX_DEG from the nearest side is seen from a corner.
 # Every side is then at a slant and only the corners' bevels face it, so it would paint the picture's lit and shaded
 # sides of each corner onto them as streaks; it does not paint.
@@ -2941,6 +2942,56 @@ def _pose_view(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared
     return v, rec
 
 
+def eyes_on_mesh(mesh: dict[str, np.ndarray], v: "View") -> np.ndarray | None:
+    """The eyes of the placed head picture (MediaPipe, as fit_head finds them) as points on the mesh (2 x 3); None when
+    they are not found or do not land on the model."""
+    found = head_points(v.pic_aligned)
+    if found is None:
+        return None
+    ras = face.view_raster(mesh, v.cam)
+    pos = face.interpolate(mesh["verts"], mesh["faces"], ras)
+    k = max(1, round(3 * ras["tri"].shape[0] / 1024))
+    eyes = []
+    for ex, ey in found[:2]:
+        x, y = int(round(ex)), int(round(ey))
+        box = (slice(max(0, y - k), y + k + 1), slice(max(0, x - k), x + k + 1))
+        on = ras["tri"][box] >= 0
+        if not on.any():
+            return None
+        eyes.append(np.median(pos[box][on], axis=0))
+    return np.array(eyes)
+
+
+def limit_head_front(views: list["View"], mesh: dict[str, np.ndarray], *, head_limit: bool = True,
+                     front_limit: bool = True) -> dict[str, Any] | None:
+    """The painter's two limits (the clean-up option head_front_limits turns both on). head_limit: the head pictures
+    paint only within the head (headframe.head_radial), so what lies beside it keeps its own colour. front_limit: the front pictures
+    paint only within HEAD_FRONT_DEG of head-on. Set before the views are composed. Returns the head limit's record for
+    the metrics (None when head_limit is off); without eyes from a front head picture the head views stay as they are."""
+    cut = math.cos(math.radians(HEAD_FRONT_DEG))
+    if front_limit:
+        for v in views:
+            if v.name in ("source", "picture", "front"):
+                v.cos_cut = cut
+    if not head_limit:
+        return None
+    head_v = next((v for v in views if v.name == HEAD_VIEW), None)
+    if head_v is None:
+        return {"applied": False, "why": "no front head picture was fitted"}
+    eyes = eyes_on_mesh(mesh, head_v)
+    if eyes is None:
+        return {"applied": False, "why": "the eyes of the front head picture were not found"}
+    frame = headframe.head_frame(eyes, head_v.cam.yaw_deg)
+    if frame is None:
+        return {"applied": False, "why": "the eyes of the front head picture were not found"}
+    for v in views:
+        if v.name.startswith(HEAD_VIEW) and getattr(v, "zone_img", None) is not None:
+            pos = face.interpolate(mesh["verts"], mesh["faces"], face.view_raster(mesh, v.cam))
+            v.zone_img = v.zone_img * headframe.head_radial(frame, pos)
+    return {"applied": True, "eye_spacing_m": round(frame.spacing, 4), "eye_height_m": round(frame.eye_y, 4),
+            "centre_xz": [round(float(c), 4) for c in frame.centre]}
+
+
 def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround: dict[str, Any] | None = None, *,
           mode: str = "detail", size: int = SIZE, picture_yaws: list[float] | None = None, min_iou: float = MIN_IOU,
           yaw_hint: Callable[[], float | None] | None = None, source: Any = None, front_view: Any = None,
@@ -2948,7 +2999,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
           keep: dict[str, Any] | None = None, head_yaw: float = 0.0, built_from: str | None = None,
           front_known: bool = False, category: str | None = None, picture_known: bool = True,
           glow_only: bool = False, colours: dict[str, Any] | None = None,
-          camera_fov_deg: float | None = None, front_face_priority: bool = False) -> dict[str, Any]:
+          camera_fov_deg: float | None = None, front_face_priority: bool = False,
+          head_front_limits: bool = False, head_limit: bool = False, front_limit: bool = False) -> dict[str, Any]:
     """Paint the picture (and the turnaround views, mode "full" or "detail"; "off" leaves them out) into tex (T,T,3) through
     the mesh's UVs. Returns {applied, base_color (T,T,3), reason, metrics}. Nothing is applied when the picture does not
     fit the model, or when the result is no closer to the picture than what the model had. `picture` is the one the 3D
@@ -3230,6 +3282,10 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
         if objects:  # no steep angles on props and buildings (OBJECT_COS_CUT)
             for v in views:
                 v.cos_cut = OBJECT_COS_CUT
+        head_record = None
+        head_limit, front_limit = head_limit or head_front_limits, front_limit or head_front_limits
+        if head_limit or front_limit:  # limit_head_front; off leaves the views as they were fitted
+            head_record = limit_head_front(views, mesh, head_limit=head_limit, front_limit=front_limit)
 
         pictures_of = {"picture": picture, "source": source, "front": front_view, **(turnaround or {})}
 
@@ -3272,6 +3328,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
          "srcproject_texel_pitch_mm": round(atlas.pitch_m * 1000, 3), "srcproject_face_region": zone_metrics(zone, c),
          "srcproject_front_turn": {"yaw": round(front_yaw, 1), "from": front_by}, "srcproject_face_finder": finder,
          "srcproject_neck_handover": c.get("neck_handover"), "srcproject_head_tone": c.get("head_tone"), "srcproject_seconds": round(time.time() - t0, 1)}
+    if head_record is not None:
+        m["srcproject_head_limit"] = head_record
     res["metrics"] = m
     nh = c.get("neck_handover")
     if log and nh is not None and not nh["ok"]:
@@ -3313,7 +3371,7 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
                 head_yaw: float = 0.0, built_from: str | None = None, front_known: bool = False,
                 category: str | None = None, picture_known: bool = True, glow_only: bool = False,
                 colours: dict[str, Any] | None = None, camera_fov_deg: float | None = None,
-                front_face_priority: bool = False) -> dict[str, Any]:
+                front_face_priority: bool = False, head_front_limits: bool = False) -> dict[str, Any]:
     """paint() on files: reads the model and its base colour, writes the new base colour to out_png when it applies.
     Returns {applied, reason, base_color (the path to use), metrics}."""
     mesh = face.load_mesh(glb)
@@ -3332,7 +3390,7 @@ def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, tu
               mode=mode, size=size, yaw_hint=hint, source=source, front_view=front_view, pic_n=pic_n, log=log, keep=keep,
               head_yaw=head_yaw, built_from=built_from, front_known=front_known, category=category,
               picture_known=picture_known, glow_only=glow_only, colours=colours, camera_fov_deg=camera_fov_deg,
-              front_face_priority=front_face_priority)
+              front_face_priority=front_face_priority, head_front_limits=head_front_limits)
     path = Path(base_color)
     if r["applied"]:
         path = face.save_rgb(r["base_color"], out_png)
@@ -3678,7 +3736,8 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
                                     built_from=built_from, front_known=front_known, picture_known=picture_known,
                                     category=getattr(getattr(sc, "asset", None), "category", None), colours=colours,
                                     camera_fov_deg=camera_fov_deg,
-                                    front_face_priority=params.get("front_face_priority") is True)
+                                    front_face_priority=params.get("front_face_priority") is True,
+                                    head_front_limits=params.get("head_front_limits") is True)
     except Exception as e:  # noqa: BLE001  (the pass never fails a run: the colour stays as it was)
         sc.set_metrics(srcproject_applied=False, srcproject_reason=f"failed: {str(e)[:200]}")
         return current
