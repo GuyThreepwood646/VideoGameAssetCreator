@@ -1549,9 +1549,10 @@ def rebuild_closed_hair_skin(
     _, ec = np.unique(e2, axis=0, return_counts=True)
     open_edges = int((ec == 1).sum())
 
+    tex_size = max(4, int(tex_size))
+    while len(f_tris) > (tex_size // 4) ** 2:
+        tex_size *= 2
     nb_ = tex_size // 4
-    if len(f_tris) > nb_ * nb_:
-        raise ValueError(f"closed skin has {len(f_tris)} triangles, exceeding {nb_ * nb_} patches in {tex_size}px")
 
     t_i = np.arange(len(f_tris), dtype=np.int64)
     bx, by = (t_i % nb_) * 4, (t_i // nb_) * 4
@@ -1946,6 +1947,63 @@ def _resize_rgba(rgb: np.ndarray, alpha_u8: np.ndarray, size: int) -> np.ndarray
     return np.asarray(Image.fromarray(rgba, "RGBA").resize((size, size), Image.LANCZOS), dtype=np.uint8)
 
 
+def _pack_tail_patches(
+    tail_mesh: dict[str, np.ndarray],
+    patch_ids: np.ndarray,
+    skin_tex: np.ndarray,
+    min_quad_sz: int,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Pack kept tail triangles and their 4x4 skin patches into a square RGBA quadrant without cross-patch bleed."""
+    k_tris = len(tail_mesh["faces"])
+    quad_sz = max(64, int(min_quad_sz))
+    if k_tris == 0:
+        return np.zeros((quad_sz, quad_sz, 4), dtype=np.uint8), tail_mesh["uv"].copy(), quad_sz
+
+    src_nb = skin_tex.shape[0] // 4
+    sx = (patch_ids % src_nb) * 4
+    sy = (patch_ids // src_nb) * 4
+    off4 = np.arange(4, dtype=np.int64)
+    patches_4 = skin_tex[sy[:, None, None] + off4[None, :, None], sx[:, None, None] + off4[None, None, :]]
+
+    if k_tris <= (quad_sz // 4) ** 2:
+        patch_px = 4
+        patches = patches_4
+        corners = ((0.5, 0.5), (3.0, 0.5), (0.5, 3.0))
+    else:
+        while k_tris > (quad_sz // 2) ** 2:
+            quad_sz *= 2
+        patch_px = 2
+        patches = patches_4.reshape(k_tris, 2, 2, 2, 2, 3).mean(axis=(2, 4))
+        corners = ((0.5, 0.5), (1.5, 0.5), (0.5, 1.5))
+
+    fill_rgb = np.clip(np.round(patches.mean(axis=(0, 1, 2)) * 255.0), 0, 255).astype(np.uint8)
+    quad_rgba = np.empty((quad_sz, quad_sz, 4), dtype=np.uint8)
+    quad_rgba[..., :3] = fill_rgb
+    quad_rgba[..., 3] = 255
+
+    nb = quad_sz // patch_px
+    t_i = np.arange(k_tris, dtype=np.int64)
+    dx = (t_i % nb) * patch_px
+    dy = (t_i // nb) * patch_px
+    off_p = np.arange(patch_px, dtype=np.int64)
+    quad_rgba[dy[:, None, None] + off_p[None, :, None], dx[:, None, None] + off_p[None, None, :], :3] = np.clip(
+        np.round(patches * 255.0), 0, 255
+    ).astype(np.uint8)
+
+    probe = face.uv_pixels(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float64), quad_sz)
+    mx = np.stack([probe[1] - probe[0], probe[2] - probe[0]], axis=1)
+    px = np.empty((k_tris, 3, 2), dtype=np.float64)
+    for c_idx, (cx, cy) in enumerate(corners):
+        px[:, c_idx, 0] = dx + cx
+        px[:, c_idx, 1] = dy + cy
+    tri_uv = np.linalg.solve(mx, (px.reshape(-1, 2) - probe[0]).T).T.reshape(k_tris, 3, 2)
+
+    quad_uv = tail_mesh["uv"].copy()
+    for c_idx in range(3):
+        quad_uv[tail_mesh["faces"][:, c_idx]] = tri_uv[:, c_idx]
+    return quad_rgba, quad_uv, quad_sz
+
+
 def _patch_hair_cutout_glb(glb_path: Path, mat_name: str = "VGAC_Hair") -> None:
     """Ensure the hair material in a written GLB carries MASK alphaMode, cutoff 0.5, doubleSided and library extras."""
     from . import hairmat  # noqa: PLC0415
@@ -2130,7 +2188,7 @@ def run_own_hair(
 
     tail_candidates = _tail_candidate_tris(piece_smooth, bald_mesh, fit.bald_frame, fit.real_b) if include_tail_skin else 0
     if include_tail_skin and tail_candidates >= max(50, SKIN_MIN_COMPONENT_TRIS // 2):
-        skin_tex_sz = min(1024, ship_tex)
+        skin_tex_sz = max(SKIN_TEX_SIZE, ship_tex)
         skin_res = rebuild_closed_hair_skin(
             piece_smooth, unified_tex, op_res.opacity, bald_mesh, fit.real_b,
             tex_size=skin_tex_sz, hair_atlas=piece_smooth_atlas, bald_atlas=bald_atlas,
@@ -2144,6 +2202,7 @@ def run_own_hair(
                 recomb = recomb_tail_skin(blend_res.tail_mesh, skin_res.texture, carried, fit.real_b)
                 tail_skin_used = True
                 tail_tris = int(blend_res.kept_tail_tris)
+                tail_patch_ids = blend_res.tail_mesh["faces"][:, 0] // 3
                 front_mesh, f_role = _compact_mesh(blend_res.front_mesh)
                 tail_mesh, t_role = _compact_mesh(
                     blend_res.tail_mesh, np.full(len(blend_res.tail_mesh["verts"]), 2, dtype=np.int8),
@@ -2151,12 +2210,15 @@ def run_own_hair(
                 front_tris = int(len(front_mesh["faces"]))
                 if front_tris > 0:
                     half = max(512, ship_tex // 2)
+                    tail_rgba, tail_quad_uv, half = _pack_tail_patches(
+                        tail_mesh, tail_patch_ids, recomb.texture, half,
+                    )
                     combined_sz = half * 2
                     ship_tex = combined_sz
                     front_uv = front_mesh["uv"].copy()
                     front_uv[:, 0] = front_uv[:, 0] * 0.5
                     front_uv[:, 1] = 0.5 + front_uv[:, 1] * 0.5
-                    tail_uv = tail_mesh["uv"].copy()
+                    tail_uv = tail_quad_uv.copy()
                     tail_uv[:, 0] = 0.5 + tail_uv[:, 0] * 0.5
                     tail_uv[:, 1] = 0.5 + tail_uv[:, 1] * 0.5
                     offset = len(front_mesh["verts"])
@@ -2169,12 +2231,14 @@ def run_own_hair(
                     final_role = np.concatenate([f_role, t_role]).astype(np.int8)
                     final_rgba = np.zeros((combined_sz, combined_sz, 4), dtype=np.uint8)
                     final_rgba[:half, :half] = _resize_rgba(unified_tex, op_res.opacity, half)
-                    tail_alpha = np.full(recomb.texture.shape[:2], 255, dtype=np.uint8)
-                    final_rgba[:half, half:] = _resize_rgba(recomb.texture, tail_alpha, half)
+                    final_rgba[:half, half:] = tail_rgba
                 else:
+                    tail_rgba, tail_quad_uv, ship_tex = _pack_tail_patches(
+                        tail_mesh, tail_patch_ids, recomb.texture, ship_tex,
+                    )
+                    tail_mesh["uv"] = tail_quad_uv
                     final_mesh, final_role = tail_mesh, t_role
-                    tail_alpha = np.full(recomb.texture.shape[:2], 255, dtype=np.uint8)
-                    final_rgba = _resize_rgba(recomb.texture, tail_alpha, ship_tex)
+                    final_rgba = tail_rgba
 
     verts = final_mesh["verts"]
     tris = final_mesh["faces"]
