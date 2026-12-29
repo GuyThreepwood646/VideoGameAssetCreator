@@ -827,8 +827,16 @@ HY3D_CFG = 5.0
 HY3D_OCTREE = 384
 # The UV layout size of a Hunyuan3D mesh (its UnwrapMesh resolution, texels): the texture size prep paints at.
 HY3D_UNWRAP_RESOLUTION = 2048
+HY3D_MAX_UNWRAP_RESOLUTION = 4096
 # The grid of the topology clean-up before the unwrap (RemeshMesh): 768 gave 2.8 million triangles; 256 is the Hunyuan octree.
 HY3D_REMESH_RESOLUTION = 256
+
+
+def hy3d_unwrap_resolution(rec: dict[str, Any], params: dict[str, Any], budget: dict[str, Any], category_id: str | None = None) -> int:
+    """UnwrapMesh resolution for Hunyuan3D-2mv: follows target texture size up to 4096, keeping 2048 when target <= 2048.
+    UNTESTED ON A CARD at 4096."""
+    tex = resolve_targets(rec, params, budget, category_id)["texture_size"]
+    return min(max(int(tex), HY3D_UNWRAP_RESOLUTION), HY3D_MAX_UNWRAP_RESOLUTION)
 
 
 async def _hy3d(sc: StageContext, params: dict[str, Any]) -> None:
@@ -842,11 +850,13 @@ async def _hy3d(sc: StageContext, params: dict[str, Any]) -> None:
     steps = int(params.get("steps") or HY3D_STEPS)
     cfg = float(params.get("cfg") or HY3D_CFG)
     octree = int(params.get("octree") or HY3D_OCTREE)
-    sc.set_params(engine="hy3d", seed=seed, steps=steps, cfg=cfg, octree=octree)
+    unwrap_res = hy3d_unwrap_resolution(stage_recipe(sc), params, sc.budget, sc.asset.category)
+    sc.set_params(engine="hy3d", seed=seed, steps=steps, cfg=cfg, octree=octree,
+                  **({"texture_size": int(params["texture_size"])} if params.get("texture_size") else {}))
     sc.use_model("hy3d_mv")
     with steptime.part(sc, "graph"):
         entry = await sc.comfy(hy3d_graph(names, sc.prefix("model"), steps=steps, cfg=cfg, seed=seed, octree_resolution=octree,
-                                          unwrap_resolution=HY3D_UNWRAP_RESOLUTION, unwrap_padding=imaging.unwrap_padding(HY3D_UNWRAP_RESOLUTION),
+                                          unwrap_resolution=unwrap_res, unwrap_padding=imaging.unwrap_padding(unwrap_res),
                                           remesh=HY3D_REMESH_RESOLUTION),
                                poll=5.0, message="Hunyuan3D-2mv", base=0.05, span=0.7)
     t_after = time.monotonic()
@@ -854,7 +864,7 @@ async def _hy3d(sc: StageContext, params: dict[str, Any]) -> None:
     sc.register("glb", glb)
     # The raw mesh is unwrapped at full detail (UnwrapMesh, pec) so prep can paint it and shrink it after (stages/prep.py).
     sc.set_metrics(engine="hy3d", seed=seed, elapsed_seconds=entry.get("elapsed_seconds"), textured=False,
-                   unwrap_resolution=HY3D_UNWRAP_RESOLUTION)
+                   unwrap_resolution=unwrap_res)
     steptime.add(sc, "after_graph", time.monotonic() - t_after)
 
 

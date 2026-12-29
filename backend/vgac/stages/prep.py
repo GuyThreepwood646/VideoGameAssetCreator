@@ -237,6 +237,15 @@ def paints_full_first(mesh_v: Any, own_maps: dict[str, Path]) -> bool:
     return bool(mesh_v is not None and redo.used(mesh_v).get("engine") == "hy3d" and not own_maps.get("base_color"))
 
 
+def hy3d_placeholder_resolution(mesh_metrics: dict[str, Any] | None, mesh_params: dict[str, Any] | None, budget_texture: int | None) -> int:
+    """Placeholder atlas size for an untextured mesh: recorded unwrap_resolution, else target texture size clamped to [2048, 4096]."""
+    recorded = (mesh_metrics or {}).get("unwrap_resolution")
+    if recorded:
+        return int(recorded)
+    target = int((mesh_params or {}).get("texture_size") or budget_texture or 2048)
+    return min(max(target, 2048), 4096)
+
+
 def placeholder_maps(out_dir: Path, tex: int, keep_normal: bool) -> dict[str, Path]:
     """Neutral maps for a mesh with no texture of its own. They are not a colour of the model: the picture paint replaces
     the grey wherever a picture sees the surface; metallic is 0, roughness 0.5, ao 1, and the normal map (when the look
@@ -454,7 +463,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     paint_first = paints_full_first(mesh_v, mesh_maps)
     if paint_first:
         # the paint goes on at the mesh's UV size, at full detail; the budget is applied after the paint (below)
-        mesh_maps = placeholder_maps(sc.dir / "placeholder", int((mesh_v.metrics or {}).get("unwrap_resolution") or 2048), keep_normal)
+        placeholder_tex = hy3d_placeholder_resolution(mesh_v.metrics if mesh_v else None, redo.used(mesh_v) if mesh_v else None, sc.budget.get("texture"))
+        mesh_maps = placeholder_maps(sc.dir / "placeholder", placeholder_tex, keep_normal)
     tex = texture_size_of(mesh_maps, redo.used(mesh_v), sc.budget.get("texture"))
     if mesh_maps:
         maps_json = sc.dir / "bake_maps.json"

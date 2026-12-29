@@ -52,10 +52,16 @@ from PIL import Image
 
 from . import brickgrid, cheekfill, face, headframe, heavywork, imaging, picture_view, redo
 
-SIZE = 2048              # working render size; the picture is sampled bicubic (Catmull-Rom) once, at this size
+SIZE = 2048              # default working render size; the picture is sampled bicubic (Catmull-Rom) once, at working_size(tex)
+MAX_WORKING_SIZE = 4096  # upper cap for working render size when painting 4096 atlases (UNTESTED ON A CARD at 4096)
 PIC_N = 1024            # side the pictures are worked at when they come as they are
 PIC_N_BIG = 2048        # ... and when they were made bigger first (upscale_sources), or came bigger
 UPSCALE_BELOW = 1536    # a picture whose longer side is under this is made bigger before it is painted
+
+
+def working_size(tex_size: int | None) -> int:
+    """Working render size for an atlas of `tex_size`: keeps 2048 when <= 2048, scales up to 4096 (UNTESTED ON A CARD at 4096)."""
+    return min(max(int(tex_size or SIZE), SIZE), MAX_WORKING_SIZE)
 FIT_N = 256              # size the camera and silhouette search runs at
 FLOW_N = 512             # size the optical flow runs at
 MIN_IOU = 0.85           # silhouette match below this refuses a view
@@ -903,7 +909,8 @@ def prepare_gates(v: "View", gates: dict[str, bool] | None = None) -> None:
     g = GATES if gates is None else gates
     size = v.size
     r = max(2, size // 340)
-    valid = v.valid & ~face.dilate_mask(v.disc, DISC_PX) if g.get("disc") else v.valid
+    disc_px = max(DISC_PX, int(round(DISC_PX * size / SIZE)))
+    valid = v.valid & ~face.dilate_mask(v.disc, disc_px) if g.get("disc") else v.valid
     if g.get("disc") and not v.name.startswith(HEAD_VIEW) and getattr(v, "raster", None) is not None:
         valid = valid & ~overlap_band(v)
     v.feather = np.clip(face.blur(face.erode(valid, r).astype(np.float64), r * 0.8) / 0.9, 0.0, 1.0)
@@ -2993,7 +3000,7 @@ def limit_head_front(views: list["View"], mesh: dict[str, np.ndarray], *, head_l
 
 
 def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround: dict[str, Any] | None = None, *,
-          mode: str = "detail", size: int = SIZE, picture_yaws: list[float] | None = None, min_iou: float = MIN_IOU,
+          mode: str = "detail", size: int | None = None, picture_yaws: list[float] | None = None, min_iou: float = MIN_IOU,
           yaw_hint: Callable[[], float | None] | None = None, source: Any = None, front_view: Any = None,
           pic_n: int | None = None, log: Callable[[str], None] | None = None,
           keep: dict[str, Any] | None = None, head_yaw: float = 0.0, built_from: str | None = None,
@@ -3019,6 +3026,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
     from . import facemarks
 
     t0 = time.time()
+    size = working_size(tex.shape[0]) if size is None else int(size)
     if category in OBJECT_CATEGORIES:
         # Props and buildings paint from the step 1 picture and the original painting only, never from the drawn side and
         # back views: on a box-like model a drawn view fits by its outline at any turn, and the turnaround draws objects
@@ -3365,7 +3373,7 @@ def repaint(mesh: dict[str, np.ndarray], tex: np.ndarray, kept: dict[str, Any]) 
 
 
 def apply_files(glb: Path | str, base_color: Path | str, picture: Path | str, turnaround: dict[str, Path | None] | None,
-                out_png: Path | str, *, mode: str = "detail", size: int = SIZE, source: Path | str | None = None,
+                out_png: Path | str, *, mode: str = "detail", size: int | None = None, source: Path | str | None = None,
                 front_view: Path | str | None = None, pic_n: int | None = None,
                 log: Callable[[str], None] | None = None, keep: dict[str, Any] | None = None,
                 head_yaw: float = 0.0, built_from: str | None = None, front_known: bool = False,
