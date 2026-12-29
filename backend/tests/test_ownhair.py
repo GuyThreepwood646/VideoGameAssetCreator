@@ -647,3 +647,212 @@ def test_extract_opaque_hair_mesh_drops_clear_tris_and_loose_bits():
     piece, _ = ownhair.extract_opaque_hair_mesh(haired, fit, bald, op_res, split, frame)
     assert len(piece["faces"]) == len(main_patch["faces"])
 
+
+# --- H11 + H12 + H13: closed tail skin, cap/tail blend, and tensor-smoothed re-comb -----------------------------------
+
+
+def test_h11_closed_skin_closes_slit_and_drops_head_faces():
+    from scipy.spatial import cKDTree
+
+    frame = _standard_frame()
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    bald = _make_sphere_mesh((0.0, eye_y, cz), 0.10, n_lat=14, n_lon=20)
+    ys = np.linspace(eye_y - 0.22, eye_y + 0.02, 17)
+    # Two lobes separated by an 8 mm vertical slit around x = 0 (within 2-cell 3 mm closing = 12 mm).
+    left_lobe = _make_grid_patch(
+        np.linspace(-0.048, -0.004, 11),
+        ys,
+        lambda x, y: cz - 0.108 - 0.032 * np.clip((eye_y - y) / 0.22, 0.0, 1.0),
+        uv_x=(0.05, 0.45), uv_y=(0.10, 0.90),
+        flip_normals=True,
+    )
+    right_lobe = _make_grid_patch(
+        np.linspace(0.004, 0.048, 11),
+        ys,
+        lambda x, y: cz - 0.108 - 0.032 * np.clip((eye_y - y) / 0.22, 0.0, 1.0),
+        uv_x=(0.55, 0.95), uv_y=(0.10, 0.90),
+        flip_normals=True,
+    )
+    hair = _merge_parts([left_lobe, right_lobe])
+
+    t_size = 128
+    tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    tex[:, :64] = np.array([0.36, 0.22, 0.14])
+    tex[:, 64:] = np.array([0.44, 0.28, 0.18])
+    opacity = np.full((t_size, t_size), 255, dtype=np.uint8)
+
+    res = ownhair.rebuild_closed_hair_skin(
+        hair,
+        tex,
+        opacity,
+        bald,
+        real_b=1.0,
+        tex_size=1024,
+        bald_atlas=sp.Atlas(bald, 256),
+    )
+
+    assert res.closed_added_cells > 0
+    assert len(res.skin_mesh["faces"]) >= 400
+    assert res.skin_mesh["verts"].shape[0] == 3 * len(res.skin_mesh["faces"])
+
+    # The 8 mm slit along x = 0 is bridged by the closed skin surface.
+    slit_probe = np.array([[0.0, eye_y - 0.11, cz - 0.124]], dtype=np.float64)
+    d_slit, _ = cKDTree(res.skin_mesh["verts"]).query(slit_probe)
+    assert float(d_slit[0]) < 0.008
+
+    # Head faces were dropped and remaining skin stays clear of the bald head.
+    ab = sp.Atlas(bald, 256)
+    _, j_head = cKDTree(ab.pos).query(res.skin_mesh["verts"])
+    depths = ((res.skin_mesh["verts"] - ab.pos[j_head]) * ab.nrm[j_head]).sum(axis=1)
+    assert depths.min() >= 0.002
+
+    # Nearest-hair colour was transferred onto the skin texture patches.
+    assert res.texture.max() > 0.30
+
+
+def test_h12_blend_keeps_face_locks_h10_and_uses_closed_skin_for_tail():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    bald = _make_sphere_mesh((0.0, eye_y, cz), 1.6 * iod, n_lat=14, n_lon=20)
+    # Main cap / face-lock piece in front (ahead = +0.5*iod > -0.6*iod, >= 300 tris).
+    front_cap = _make_grid_patch(
+        np.linspace(-1.4 * iod, 1.4 * iod, 15),
+        np.linspace(eye_y - 1.4 * iod, eye_y + 1.4 * iod, 15),
+        lambda x, y: np.full_like(x, cz + 0.5 * iod),
+    )
+    # Old off-head tail strictly behind -0.6*iod and > 2 cm from head.
+    old_tail = _make_grid_patch(
+        np.linspace(-0.9 * iod, 0.9 * iod, 7),
+        np.linspace(eye_y - 4.8 * iod, eye_y - 2.2 * iod, 7),
+        lambda x, y: np.full_like(x, cz - 2.4 * iod),
+        flip_normals=True,
+    )
+    # Small disconnected stub (< 300 tris) within the keep-old ahead zone.
+    stub = _make_grid_patch(
+        np.linspace(1.8 * iod, 2.0 * iod, 3),
+        np.linspace(eye_y - 0.3 * iod, eye_y + 0.3 * iod, 3),
+        lambda x, y: np.full_like(x, cz - 0.4 * iod),
+    )
+    hair_piece = _merge_parts([front_cap, old_tail, stub])
+
+    # Skin mesh with front piece (dropped), near-head piece < 12 mm (dropped), and behind-ear off-head tail (kept).
+    skin_front = _make_grid_patch(
+        np.linspace(-0.6 * iod, 0.6 * iod, 5),
+        np.linspace(eye_y - 0.6 * iod, eye_y + 0.6 * iod, 5),
+        lambda x, y: np.full_like(x, cz + 0.5 * iod),
+    )
+    skin_near_head = _make_grid_patch(
+        np.linspace(-0.2 * iod, 0.2 * iod, 5),
+        np.linspace(eye_y - 0.2 * iod, eye_y + 0.2 * iod, 5),
+        lambda x, y: np.full_like(x, cz - 1.68 * iod),
+        flip_normals=True,
+    )
+    skin_tail = _make_grid_patch(
+        np.linspace(-0.8 * iod, 0.8 * iod, 5),
+        np.linspace(eye_y - 4.8 * iod, eye_y - 2.2 * iod, 5),
+        lambda x, y: np.full_like(x, cz - 2.4 * iod),
+        flip_normals=True,
+    )
+    skin_merged = _merge_parts([skin_front, skin_near_head, skin_tail])
+    # Convert skin_merged to H11's unshared per-triangle vertex layout.
+    sf = skin_merged["faces"]
+    skin_mesh = {
+        "verts": skin_merged["verts"][sf.reshape(-1)],
+        "uv": skin_merged["uv"][sf.reshape(-1)],
+        "vnormals": skin_merged["vnormals"][sf.reshape(-1)],
+        "faces": np.arange(3 * len(sf), dtype=np.int64).reshape(-1, 3),
+    }
+
+    res = ownhair.blend_cap_and_tail_skin(
+        hair_piece,
+        skin_mesh,
+        bald,
+        frame,
+        real_b=1.0,
+        bald_atlas=sp.Atlas(bald, 256),
+    )
+
+    assert res.kept_front_tris == len(front_cap["faces"])
+    assert res.dropped_stub_count >= 1
+    assert res.kept_tail_tris == len(skin_tail["faces"])
+    # All kept tail faces lie behind -0.3 * iod and away from the head.
+    tail_cen = res.tail_mesh["verts"][res.tail_mesh["faces"]].mean(axis=1)
+    assert (tail_cen[:, 2] < cz - 0.3 * iod).all()
+
+
+def test_h13_tensor_smoothing_reduces_chevron_variance_and_recombs_tail():
+    from scipy.spatial import cKDTree
+
+    grid = _make_grid_patch(
+        np.linspace(-0.08, 0.08, 16),
+        np.linspace(1.30, 1.50, 16),
+        lambda x, y: np.full_like(x, -0.14),
+        flip_normals=True,
+    )
+    gf = grid["faces"]
+    n_tris = len(gf)
+    tail_mesh = {
+        "verts": grid["verts"][gf.reshape(-1)],
+        "uv": grid["uv"][gf.reshape(-1)],
+        "vnormals": grid["vnormals"][gf.reshape(-1)],
+        "faces": np.arange(3 * n_tris, dtype=np.int64).reshape(-1, 3),
+    }
+
+    tex_size = 256
+    nb_ = tex_size // 4
+    stex = np.zeros((tex_size, tex_size, 3), dtype=np.float64)
+    tri_cen = tail_mesh["verts"][tail_mesh["faces"]].mean(axis=1)
+    t_idx = np.arange(n_tris)
+    bx, by = (t_idx % nb_) * 4, (t_idx // nb_) * 4
+    upper = tri_cen[:, 1] > 1.40
+    for i in range(4):
+        for j in range(4):
+            stex[by[upper] + j, bx[upper] + i] = np.array([0.70, 0.45, 0.25])
+            stex[by[~upper] + j, bx[~upper] + i] = np.array([0.22, 0.14, 0.09])
+
+    # Old-hair flow with a sharp chevron seam along x = 0.
+    pts = grid["verts"].copy()
+    dirs = np.where(
+        (pts[:, 0] < 0.0)[:, None],
+        np.array([[0.6, -0.8, 0.0]]),
+        np.array([[-0.6, -0.8, 0.0]]),
+    )
+    flow = ownhair.FlowResult(
+        texel_indices=np.arange(len(pts), dtype=np.int64),
+        points_m=pts,
+        normals=np.tile(np.array([0.0, 0.0, -1.0]), (len(pts), 1)),
+        directions=dirs,
+        certainty=np.ones(len(pts), dtype=np.float64),
+        root_mask=np.zeros(len(pts), dtype=bool),
+        reached_mask=np.ones(len(pts), dtype=bool),
+        tree=cKDTree(pts),
+        neighbours=np.zeros((len(pts), 0), dtype=np.int64),
+    )
+
+    cf0 = ownhair.smooth_carried_flow(tail_mesh, flow, real_b=1.0, tex_size=tex_size, rounds=0)
+    cf40 = ownhair.smooth_carried_flow(tail_mesh, flow, real_b=1.0, tex_size=tex_size, rounds=40)
+
+    _, nbt = cKDTree(tri_cen).query(tri_cen, k=5)
+    jump0 = float((1.0 - np.abs((cf0.tri_directions[:, None, :] * cf0.tri_directions[nbt[:, 1:]]).sum(axis=2))).mean())
+    jump40 = float((1.0 - np.abs((cf40.tri_directions[:, None, :] * cf40.tri_directions[nbt[:, 1:]]).sum(axis=2))).mean())
+    assert jump40 < jump0 * 0.5
+    assert cf40.turn_deg.max() > 5.0
+    assert np.allclose(np.linalg.norm(cf40.directions, axis=1), 1.0, atol=1e-6)
+    assert np.max(np.abs((cf40.directions * cf40.normals).sum(axis=1))) < 1e-6
+
+    recomb = ownhair.recomb_tail_skin(tail_mesh, stex, cf40, real_b=1.0)
+    assert recomb.combed_texels == 16 * n_tris
+    assert np.isfinite(recomb.texture).all()
+    assert 0.0 <= recomb.texture.min() and recomb.texture.max() <= 1.0
+    rc = cf40.texel_coords
+    assert np.std(recomb.texture[rc[:, 0], rc[:, 1]] - stex[rc[:, 0], rc[:, 1]]) > 0.01
+
+    recomb_direct = ownhair.recomb_tail_skin(tail_mesh, stex, flow, real_b=1.0)
+    assert np.allclose(recomb_direct.texture, recomb.texture)
+
+

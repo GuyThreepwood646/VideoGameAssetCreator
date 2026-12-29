@@ -3,7 +3,7 @@
 
 Usage:
   python tools/cardq.py run --card A|B|any --session NAME --minutes N [--quiet] -- COMMAND ...
-  python tools/cardq.py run --app-job ultra-detail|pixal3d-native|other --session NAME --minutes N -- COMMAND ...
+  python tools/cardq.py run --app-job ultra-detail|other --session NAME --minutes N -- COMMAND ...
   python tools/cardq.py status
   python tools/cardq.py watch [--interval SECONDS] [--once]
 
@@ -33,7 +33,6 @@ so a lock only tells other cardq callers which card is busy. Lock the card the
 app will really use:
   --app-job ultra-detail    Ultra Detail sculpt: the app's mesh stage card (A by
                             default, Settings.stage_instances["mesh"]). Locks A only.
-  --app-job pixal3d-native  native Pixal3D: the same mesh stage card. Locks A only.
   --app-job other           any other app job, which the app may place on either
                             card. Waits for a free card and takes no lock.
 The app's Ultra Detail step falls back to another card with 11 GB or more when
@@ -81,10 +80,10 @@ POLL_SECONDS = 15
 LONG_WAIT_SECONDS = 30 * 60
 MIN_FREE_GB = 12.0
 EXIT_CARD_UNAVAILABLE = 75  # EX_TEMPFAIL: no card could be used; the command did not run
-# Ultra Detail and native Pixal3D run on the app's mesh stage card: stage_instances["mesh"], "a" in config.py
+# Ultra Detail runs on the app's mesh stage card: stage_instances["mesh"], "a" in config.py
 # (the same card A as ComfyUI on 8188).
 APP_MESH_CARD = "A"
-APP_JOB_CARDS = {"ultra-detail": APP_MESH_CARD, "pixal3d-native": APP_MESH_CARD}
+APP_JOB_CARDS = {"ultra-detail": APP_MESH_CARD}
 WATCH_SECONDS = 5 * 60
 STALL_SECONDS = 15 * 60
 
@@ -570,7 +569,7 @@ def main(argv=None):
     r = sub.add_parser("run")
     which = r.add_mutually_exclusive_group(required=True)
     which.add_argument("--card", choices=["A", "B", "any", "a", "b", "ANY"])
-    which.add_argument("--app-job", choices=["ultra-detail", "pixal3d-native", "other"])
+    which.add_argument("--app-job", choices=["ultra-detail", "other"])
     r.add_argument("--session", required=True)
     r.add_argument("--minutes", type=float, required=True)
     r.add_argument("--quiet", action="store_true")
