@@ -32,6 +32,29 @@ SURFACE_SLOTS = ("normalTexture", "occlusionTexture")
 WEBP_EXTENSION = "EXT_texture_webp"
 MIME = {"webp": "image/webp", "jpeg": "image/jpeg", "png": "image/png"}
 OPAQUE_ALPHA = 254
+DEFAULT_MAX_SIZE = 2048
+DEFAULT_NORMAL_SIZE = 2048
+MAX_TEXTURE_SIZE = 4096
+
+
+class _DefaultSize:
+    """Sentinel distinguishing omitted size caps from explicit None (uncapped)."""
+
+    def __repr__(self) -> str:
+        return str(DEFAULT_MAX_SIZE)
+
+
+_DEFAULT_SIZE = _DefaultSize()
+
+
+def resolve_size_cap(size: int | None | _DefaultSize, target_size: int | None = None,
+                     default: int = DEFAULT_MAX_SIZE) -> int | None:
+    """Resolve colour/normal cap: explicit value (including None) wins; else target_size clamped to [default, 4096], fallback default."""
+    if size is not _DEFAULT_SIZE:
+        return size
+    if target_size is None:
+        return default
+    return min(max(int(target_size), default), MAX_TEXTURE_SIZE)
 
 
 def parse_glb(data: bytes) -> tuple[dict, bytes]:
@@ -285,18 +308,22 @@ def compress(
     fmt: str = "jpeg",
     quality: int = 90,
     map_quality: int = 90,
-    max_size: int | None = 2048,
+    max_size: int | None | _DefaultSize = _DEFAULT_SIZE,
     map_size: int | None = 1024,
-    normal_size: int | None = 2048,
+    normal_size: int | None | _DefaultSize = _DEFAULT_SIZE,
     drop_surface_maps: bool = False,
     roughness: float = 0.65,
     webp_only: bool = False,
+    target_size: int | None = None,
 ) -> tuple[bytes, list[dict]]:
     """Re-encode every embedded image. Returns ``(glb_bytes, per_image_report)``."""
     from PIL import Image
 
     if fmt not in MIME:
         raise ValueError(f"unsupported format {fmt!r} (expected one of {sorted(MIME)})")
+
+    resolved_max = resolve_size_cap(max_size, target_size, DEFAULT_MAX_SIZE)
+    resolved_normal = resolve_size_cap(normal_size, target_size, DEFAULT_NORMAL_SIZE)
 
     document, binary = parse_glb(data)
     if not document.get("images") or not document.get("bufferViews"):
@@ -311,7 +338,7 @@ def compress(
     views = document.get("bufferViews", [])
 
     data_images = data_texture_images(document)
-    normal_images = normal_texture_images(document) if normal_size else set()
+    normal_images = normal_texture_images(document)
 
     replacements: dict[int, bytes] = {}
     report: list[dict] = []
@@ -332,7 +359,7 @@ def compress(
                 opened,
                 fmt,
                 map_quality if is_data else quality,
-                normal_size if index in normal_images else map_size if is_data else max_size,
+                resolved_normal if index in normal_images else map_size if is_data else resolved_max,
             )
         leaves_webp = fmt != "webp" and image.get("mimeType") == MIME["webp"]
         if len(encoded) >= len(blob) and not leaves_webp:
@@ -388,12 +415,13 @@ def compress_glb(
     fmt: str = "jpeg",
     quality: int = 90,
     map_quality: int = 90,
-    max_size: int | None = 2048,
+    max_size: int | None | _DefaultSize = _DEFAULT_SIZE,
     map_size: int | None = 1024,
-    normal_size: int | None = 2048,
+    normal_size: int | None | _DefaultSize = _DEFAULT_SIZE,
     drop_surface_maps: bool = False,
     roughness: float = 0.65,
     webp_only: bool = False,
+    target_size: int | None = None,
 ) -> dict[str, Any]:
     """Compress embedded textures of ``src`` and write ``out`` atomically."""
     src_path = Path(src)
@@ -410,6 +438,7 @@ def compress_glb(
         drop_surface_maps=drop_surface_maps,
         roughness=roughness,
         webp_only=webp_only,
+        target_size=target_size,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix(out_path.suffix + ".tmp")
@@ -433,9 +462,10 @@ def main() -> int:
     parser.add_argument("--format", choices=sorted(MIME), default="jpeg")
     parser.add_argument("--quality", type=int, default=90)
     parser.add_argument("--map-quality", type=int, default=90)
-    parser.add_argument("--max-size", type=int, default=2048)
+    parser.add_argument("--max-size", type=int, default=None)
     parser.add_argument("--map-size", type=int, default=1024)
-    parser.add_argument("--normal-size", type=int, default=2048)
+    parser.add_argument("--normal-size", type=int, default=None)
+    parser.add_argument("--target-size", type=int, default=None)
     parser.add_argument("--drop-surface-maps", action="store_true")
     parser.add_argument("--roughness", type=float, default=0.65)
     parser.add_argument("--webp-only", action="store_true")
@@ -447,12 +477,13 @@ def main() -> int:
         fmt=args.format,
         quality=args.quality,
         map_quality=args.map_quality,
-        max_size=args.max_size or None,
+        max_size=_DEFAULT_SIZE if args.max_size is None else (args.max_size or None),
         map_size=args.map_size or None,
-        normal_size=args.normal_size or None,
+        normal_size=_DEFAULT_SIZE if args.normal_size is None else (args.normal_size or None),
         drop_surface_maps=args.drop_surface_maps,
         roughness=args.roughness,
         webp_only=args.webp_only,
+        target_size=args.target_size,
     )
     print(
         f"{args.asset.name}: {res['before_bytes'] / 1048576:.1f} MB -> "
