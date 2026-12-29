@@ -95,25 +95,6 @@ def cameras(mesh, views=VIEWS, size=SIZE):
     return out
 
 
-def seen_model(glb, mesh, tex, eye_base: Path | None) -> tuple[dict, np.ndarray]:
-    """What the pictures are drawn from, (mesh, texture uint8). mesh is the body alone when the eyes have their own
-    texture, so it is drawn together with the eyes (their picture beside the body's) and the views show no open
-    sockets. The body alone otherwise. The change is still laid on the body's own layout."""
-    if eye_base is None or not Path(eye_base).is_file():
-        return mesh, tex
-    doc = glbparts.read(glb)
-    ps = glbparts.parts(doc)
-    name = lambda m: None if m is None else doc["json"]["materials"][m].get("name")
-    eyes = {p["material"] for p in ps if face.is_eyes_material(name(p["material"]))}
-    body = [p["material"] for p in ps if p["material"] not in eyes]
-    if not eyes or not body:
-        return mesh, tex
-    pictures = {m: face.read_rgb(eye_base) for m in eyes}
-    pictures[body[0]] = tex.astype(np.float64) / 255
-    whole = glbparts.model(doc, ps, pictures)
-    return whole["mesh"], np.clip(whole["picture"] * 255 + .5, 0, 255).astype(np.uint8)
-
-
 def render(mesh, tex, cam) -> Image.Image:
     """One unlit picture as an RGBA cut-out, drawn at twice the size and brought down."""
     big = face.Camera(target=cam.target, yaw_deg=cam.yaw_deg, scale=cam.scale, size=cam.size * 2, tilt_deg=cam.tilt_deg)
@@ -428,7 +409,7 @@ async def run(sc, glb: Path, maps: dict[str, Path], head_yaw: float | None = Non
                 return None
             with Image.open(old_base) as im:
                 tex = np.asarray(im.convert("RGB")).copy()
-            seen, picture = seen_model(glb, mesh, tex, sc.file("eye_base_color"))
+            seen, picture = glbparts.whole_model(glb, mesh, tex, sc.file("eye_base_color"))
             cuts = [render(seen, picture, c) for c in cameras(mesh, VIEWS, SIZE)]
             sh = sheet(cuts)
             sh.save(out_dir / "sheet.png")

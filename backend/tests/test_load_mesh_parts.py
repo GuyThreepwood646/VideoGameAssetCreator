@@ -6,7 +6,7 @@ import pytest
 import trimesh
 from PIL import Image
 
-from vgac import evenfinish, face, imaging
+from vgac import face, glbparts, imaging
 
 
 def _part(offset: float, uv: list, name: str, texture: bool):
@@ -61,7 +61,7 @@ def test_the_render_model_keeps_the_eyes(tmp_path):
     tex = np.full((64, 64, 3), 100, dtype=np.uint8)
     eye = tmp_path / "eye.png"
     Image.new("RGB", (64, 64), (0, 255, 0)).save(eye)
-    mesh, picture = evenfinish.seen_model(glb, body, tex, eye)
+    mesh, picture = glbparts.whole_model(glb, body, tex, eye)
     assert len(mesh["faces"]) == 3
     assert picture.shape[1] == 2 * picture.shape[0]
     assert (picture[:, 64:] == [0, 255, 0]).all()
@@ -71,5 +71,5 @@ def test_the_render_model_is_the_body_without_eyes_or_their_picture(tmp_path):
     glb = _glb(tmp_path, "vgac_eyes", False)
     body = face.load_mesh(glb)
     tex = np.zeros((64, 64, 3), dtype=np.uint8)
-    mesh, picture = evenfinish.seen_model(glb, body, tex, None)
+    mesh, picture = glbparts.whole_model(glb, body, tex, None)
     assert mesh is body and picture is tex

@@ -39,7 +39,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import face
+from . import face, glbparts
 
 YAWS = [0, 45, 90, 135, 180, 225, 270, 315]
 VIEW_SIZE = 1024
@@ -413,10 +413,12 @@ def _front_candidate(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarr
 
 
 def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_color: Path | str | None = None,
-          yaw: float | str = "auto", views: bool = True, size: int = VIEW_SIZE, keep_images: bool = False) -> dict[str, Any]:
+          yaw: float | str = "auto", views: bool = True, size: int = VIEW_SIZE, keep_images: bool = False,
+          eye_base: Path | str | None = None) -> dict[str, Any]:
     """The fidelity of a textured GLB against its picture. yaw "auto" keeps the front camera when its silhouette fits the picture and otherwise
     searches the turns for the best silhouette fit (a three-quarter picture, a model not turned yet); a number fixes it. Returns the numbers (see the module text) plus the atlas and eight-view measures when views is true; with
-    keep_images the render and the fitted picture come back under "_images" for a contact sheet."""
+    keep_images the render and the fitted picture come back under "_images" for a contact sheet. eye_base: the eyes'
+    own picture, when they have one; the renders draw them, the texture measures stay the body's."""
     mesh = face.load_mesh(glb)
     if mesh is None:
         return {"error": "the model has no texture layout"}
@@ -428,13 +430,14 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
         return {"error": "the picture has no cut-out to compare against"}
     tried: dict[tuple[float, float, float | None], dict[str, Any]] = {}
     texel_m = texels_per_metre(mesh, tex)
+    seen, shown = glbparts.whole_model(glb, mesh, tex, eye_base)
 
     def run(y: float, t: float = 0.0, lens: float | None = None) -> dict[str, Any]:
         k = (float(y) % 360, float(t), lens)
         if k not in tried:
             # the first turn is most often the answer, so it is drawn at once
-            tried[k] = (_turn_fit(mesh, pic_mask, k[0], size, k[1], lens) if tried else
-                        _front_candidate(mesh, tex, pic, pic_mask, k[0], size, keep_images, k[1], lens, texel_m))
+            tried[k] = (_turn_fit(seen, pic_mask, k[0], size, k[1], lens) if tried else
+                        _front_candidate(seen, shown, pic, pic_mask, k[0], size, keep_images, k[1], lens, texel_m))
         return tried[k]
 
     def best_iou() -> float:
@@ -489,7 +492,7 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     if wide_fits:
         target = _edge_target(pic, pic_mask)
         for r in wide_fits:
-            r["edge_term"] = round(_edge_term(mesh, tex, target, r), 4)
+            r["edge_term"] = round(_edge_term(seen, shown, target, r), 4)
             if r["edge_term"] >= EDGE_MIN:
                 pool_from.append(r)
             elif refused is None:
@@ -503,7 +506,7 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     for r in pool_from:
         if r["silhouette_iou"] >= top_iou - 0.03:
             c = r if "fit" not in r else _front_candidate(
-                mesh, tex, pic, pic_mask, r["yaw"], size, keep_images, r["tilt"], r["lens"], texel_m, r["fit"])
+                seen, shown, pic, pic_mask, r["yaw"], size, keep_images, r["tilt"], r["lens"], texel_m, r["fit"])
             pool.append({**c, "edge_term": r["edge_term"]} if "edge_term" in r else c)
     best = min(pool, key=lambda r: (r["delta_e"] if r.get("delta_e") is not None else 1e9))
     best["fit_ok"] = best["silhouette_iou"] >= IOU_FIT_MIN
@@ -517,7 +520,7 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     out["real_detail_db"] = real_detail_db(tex, cover)
     out["brightness"] = round(float(face.luminance(tex)[cover].mean()), 4)
     if views:
-        vs = view_sharpness(mesh, tex)
+        vs = view_sharpness(seen, shown)
         out["view_sharpness"] = {str(v["yaw"]): v["sharpness"] for v in vs}
         out["mean_sharpness"] = round(float(np.mean([v["sharpness"] for v in vs])), 3)
     if keep_images and "_images" in best:
@@ -671,11 +674,12 @@ STAGE_KEYS = ("yaw", "tilt", "lens", "edge_term", "wide_fit_refused", "silhouett
               "density_sharpness_ratio")
 
 
-def measure_for_stage(glb: Path | str, picture: Path | str, base_color: Path | str | None = None) -> dict[str, Any]:
+def measure_for_stage(glb: Path | str, picture: Path | str, base_color: Path | str | None = None,
+                      eye_base: Path | str | None = None) -> dict[str, Any]:
     """The few numbers a stage keeps in its metrics (texture_fidelity) and builds the two report-only checks from;
     {"error": ...} when nothing could be measured. Never raises."""
     try:
-        r = score(glb, picture, base_color, views=False)
+        r = score(glb, picture, base_color, views=False, eye_base=eye_base)
     except Exception as e:  # noqa: BLE001
         return {"error": str(e)[:200]}
     if r.get("error"):

@@ -804,7 +804,7 @@ def test_18_picture_checks_read_the_lit_colour_and_the_speckle_the_shipped_one(m
     from vgac.stages import mesh as mesh_stage
 
     got = {}
-    monkeypatch.setattr(texfidelity, "measure_for_stage", lambda glb, pic, base: got.setdefault("fid", base) and {"fit_ok": True})
+    monkeypatch.setattr(texfidelity, "measure_for_stage", lambda glb, pic, base, eye=None: got.setdefault("fid", base) and {"fit_ok": True})
     monkeypatch.setattr(texfidelity, "speckle_measure", lambda glb, base: got.setdefault("speckle", base) and {})
     monkeypatch.setattr(texfidelity, "fidelity_checks", lambda fid: [])
     monkeypatch.setattr(texfidelity, "speckle_check", lambda m: {"name": "texture_speckle"})

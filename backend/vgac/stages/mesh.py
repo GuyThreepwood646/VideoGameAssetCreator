@@ -1284,7 +1284,8 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
                     raise
                 built_from = None
             pic = Path(orig) if original else built_from
-            fid = await asyncio.to_thread(texfidelity.measure_for_stage, glb, pic, painted)
+            eye = sc.file("eye_base_color")  # the eyes' own picture, when the clean-up gave them one
+            fid = await asyncio.to_thread(texfidelity.measure_for_stage, glb, pic, painted, eye)
             fid["against"] = "original" if original else "built_from"
             front = sc.lineage_file("front_cutout", ("turnaround",)) if original else None
             redrawn = texfidelity.outline_overlap(orig, front) if front is not None and Path(front).is_file() else None
@@ -1293,7 +1294,7 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
             if redrawn is not None and redrawn < texfidelity.REDRAWN_IOU and not fid.get("fit_ok") and built_from is not None and Path(built_from) != Path(orig):
                 # step 2 redrew the picture (a new pose or view) and the model was built from the redrawn views: when the
                 # step 1 picture does not line up, the built-from picture is compared, and the record says so
-                alt = await asyncio.to_thread(texfidelity.measure_for_stage, glb, built_from, painted)
+                alt = await asyncio.to_thread(texfidelity.measure_for_stage, glb, built_from, painted, eye)
                 if alt.get("fit_ok"):
                     fid = {**alt, "against": "built_from", "why": "redrawn", "step1_vs_drawn_front": redrawn,
                            "original_silhouette_iou": fid.get("silhouette_iou")}
