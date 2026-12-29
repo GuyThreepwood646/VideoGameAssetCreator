@@ -15,6 +15,7 @@ follow imaging.rasterise_uv: row = (1 - v) * size.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,32 @@ from PIL import Image
 # --- mesh -----------------------------------------------------------------------------------------------------
 
 
-def load_mesh(glb: Path | str) -> dict[str, np.ndarray] | None:
-    """{verts (n,3), faces (m,3), uv (n,2), vnormals (n,3) smoothed across UV seams} or None without UVs."""
+EYES_MATERIAL = re.compile(r"^vgac_eyes|_Eyes(_slot)?(\.\d+)?$")  # the eyes' own material: clean-up GLB, then export
+
+
+def is_eyes_material(name: str | None) -> bool:
+    return bool(EYES_MATERIAL.search(name or ""))
+
+
+def load_body(glb: Path | str) -> Any:
+    """The GLB as one trimesh mesh without the part that has the eyes' own material. Joining parts that have different
+    materials packs their textures together and rewrites every UV, so the body is taken alone: its UVs, faces and
+    material stay as stored. A GLB with no such part loads whole."""
     import trimesh
 
-    mesh = trimesh.load(str(glb), force="mesh", process=False)
+    scene = trimesh.load_scene(str(glb), process=False)
+    most = max((len(g.faces) for g in scene.geometry.values()), default=0)  # the largest part is never the eyes
+    eyes = [name for name, g in scene.geometry.items()
+            if len(g.faces) < most and is_eyes_material(getattr(getattr(g.visual, "material", None), "name", None))]
+    if eyes:
+        scene.delete_geometry(eyes)
+    return scene.to_mesh()
+
+
+def load_mesh(glb: Path | str) -> dict[str, np.ndarray] | None:
+    """{verts (n,3), faces (m,3), uv (n,2), vnormals (n,3) smoothed across UV seams} or None without UVs. The body only
+    when the eyes have their own material (load_body)."""
+    mesh = load_body(glb)
     uv = getattr(getattr(mesh, "visual", None), "uv", None)
     if uv is None or len(uv) != len(mesh.vertices) or len(mesh.faces) == 0:
         return None

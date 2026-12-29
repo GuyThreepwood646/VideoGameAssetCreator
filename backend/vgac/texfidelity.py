@@ -194,9 +194,7 @@ def load_texture(glb: Path | str, base_color: Path | str | None = None) -> np.nd
     """The base colour map: base_color if given, else the image in the GLB's material."""
     if base_color:
         return face.read_rgb(base_color)
-    import trimesh
-
-    scene = trimesh.load(str(glb), force="mesh", process=False)
+    scene = face.load_body(glb)
     mat = getattr(getattr(scene, "visual", None), "material", None)
     img = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
     if img is None:

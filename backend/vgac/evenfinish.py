@@ -45,7 +45,7 @@ import numpy as np
 from PIL import Image
 
 from . import evenlight as R
-from . import face, headtris
+from . import face, glbparts, headtris
 
 log = logging.getLogger("vgac.evenfinish")
 
@@ -93,6 +93,25 @@ def cameras(mesh, views=VIEWS, size=SIZE):
         target = c + right * mid[0] * r / size - up * mid[1] * r / size
         out.append(face.Camera(target=target, yaw_deg=yaw, scale=r * s * 1.12, size=size, tilt_deg=tilt))
     return out
+
+
+def seen_model(glb, mesh, tex, eye_base: Path | None) -> tuple[dict, np.ndarray]:
+    """What the pictures are drawn from, (mesh, texture uint8). mesh is the body alone when the eyes have their own
+    texture, so it is drawn together with the eyes (their picture beside the body's) and the views show no open
+    sockets. The body alone otherwise. The change is still laid on the body's own layout."""
+    if eye_base is None or not Path(eye_base).is_file():
+        return mesh, tex
+    doc = glbparts.read(glb)
+    ps = glbparts.parts(doc)
+    name = lambda m: None if m is None else doc["json"]["materials"][m].get("name")
+    eyes = {p["material"] for p in ps if face.is_eyes_material(name(p["material"]))}
+    body = [p["material"] for p in ps if p["material"] not in eyes]
+    if not eyes or not body:
+        return mesh, tex
+    pictures = {m: face.read_rgb(eye_base) for m in eyes}
+    pictures[body[0]] = tex.astype(np.float64) / 255
+    whole = glbparts.model(doc, ps, pictures)
+    return whole["mesh"], np.clip(whole["picture"] * 255 + .5, 0, 255).astype(np.uint8)
 
 
 def render(mesh, tex, cam) -> Image.Image:
@@ -409,7 +428,8 @@ async def run(sc, glb: Path, maps: dict[str, Path], head_yaw: float | None = Non
                 return None
             with Image.open(old_base) as im:
                 tex = np.asarray(im.convert("RGB")).copy()
-            cuts = [render(mesh, tex, c) for c in cameras(mesh, VIEWS, SIZE)]
+            seen, picture = seen_model(glb, mesh, tex, sc.file("eye_base_color"))
+            cuts = [render(seen, picture, c) for c in cameras(mesh, VIEWS, SIZE)]
             sh = sheet(cuts)
             sh.save(out_dir / "sheet.png")
             t_render[0] = time.monotonic() - t0

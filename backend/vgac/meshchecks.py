@@ -185,15 +185,19 @@ def measure_glb(glb: Path | str) -> dict[str, Any] | None:
     try:
         import trimesh
 
+        from . import face  # noqa: PLC0415
+
         mesh = trimesh.load(str(glb), force="mesh", process=False)
         verts = np.asarray(mesh.vertices, dtype=np.float64)
         faces = np.asarray(mesh.faces, dtype=np.int64)
         if len(faces) == 0:
             return None
         out: dict[str, Any] = {"slivers": sliver_share(verts, faces), "flipped_shells": flipped_shells(verts, faces)}
-        uv = getattr(getattr(mesh, "visual", None), "uv", None)
-        if uv is not None and len(uv) == len(verts):
-            out["texel_density"] = texel_density_spread(verts, faces, np.asarray(uv, dtype=np.float64))
+        body = face.load_body(glb)  # the UVs as stored: joining the eyes' own material to the body would repack them
+        uv = getattr(getattr(body, "visual", None), "uv", None)
+        if uv is not None and len(uv) == len(body.vertices):
+            out["texel_density"] = texel_density_spread(np.asarray(body.vertices, dtype=np.float64),
+                                                        np.asarray(body.faces, dtype=np.int64), np.asarray(uv, dtype=np.float64))
         return out
     except Exception:  # noqa: BLE001  (a metric, never a reason to fail a stage)
         return None
