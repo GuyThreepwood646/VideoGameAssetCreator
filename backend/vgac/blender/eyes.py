@@ -29,7 +29,7 @@ LID_SAMPLES = 96
 RINGS = 3  # rows of the eye from its middle to the lid line (one more goes under the lids)
 SEGMENTS = 32
 SKIN, RIM, EYE = 0, 1, 2
-EYE_MATERIAL = "vgac_eyes"  # the eyes' own material slot (placeholder; pack.py gives it the eye maps)
+EYE_MATERIAL = "vgac_eyes"  # the eyes' own material slot (with eye_base_color and eye_orm attached on the own-texture path)
 
 
 def lid_moves(points):
@@ -179,7 +179,13 @@ def main():  # pragma: no cover - runs inside Blender
     if job.get("own_material"):
         if not old.materials:
             old.materials.append(None)
-        old.materials.append(bpy.data.materials.new(EYE_MATERIAL))
+        eye_mat = _common.build_pbr_material(
+            EYE_MATERIAL,
+            tex_base=job.get("eye_base_color") or "",
+            tex_orm=job.get("eye_orm") or "",
+            image_names={"base_color": "eye_base_color.png", "orm": "eye_orm.png"},
+        ) or bpy.data.materials.new(EYE_MATERIAL)
+        old.materials.append(eye_mat)
         eye_index = len(old.materials) - 1
     tag = bm.faces.layers.int.new("vgac_eye")
     report = {"ok": False, "eyes": [], "open_edges_before": before[0], "faces_before": before[2]}

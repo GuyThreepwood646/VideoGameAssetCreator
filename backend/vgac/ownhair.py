@@ -1,0 +1,1251 @@
+"""Standalone own-hair route for characters whose hair covers the face or hangs past the head.
+
+UNTESTED ON A CARD: standalone module not yet wired into stages/prep.py.
+
+When hair crosses the face or falls below the head, the bald route paints a clean face without obstructions while the
+character's own hair is split off the haired build, placed on the bald build, refined in colour and shape, and mounted
+as its own alpha-cutout piece:
+
+    split_hair                H1: split hair off the haired build by builder colour, welded across UV seams
+    fit_to_bald / place_hair  H3: rigid + scale fit (body then face) onto the bald build, pushing inside hair to 5 mm
+    build_opacity_map         H6: two-ring edge + texel-level alpha cutout, cleared where head pictures see face
+    colour_hair_from_paint    H7: hair colour from the haired build's finished paint, non-hair fills, 4-texel bleed
+    extract_opaque_hair_mesh      drop clear triangles and loose specks, fix stretched UVs, close small holes
+    build_scalp_lining        H4 + H5: eye-frame scalp map (neck stays skin) + 20%-darker hair-print lining
+    compute_hair_flow         H8: 3D surface flow from root geodesic distance and painted strand orientation
+    comb_hair                 H8: mean colour and strand grain along flow lines
+    smooth_hair_shape         H10: Taubin shape smoothing with open edges sliding along the boundary + 5 mm push-out
+    unify_hair_colour         H10: pull chroma three quarters toward median and clamp highlights above the 90th pct
+
+Coordinates are glTF (Y up, character faces +Z), images are float RGB in 0..1, and lengths in metres assume a
+FIGURE_HEIGHT_M (1.7 m) standing figure. Heavy calls are pure CPU (NumPy/SciPy/OpenCV) for asyncio.to_thread.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Sequence
+
+import numpy as np
+from scipy import ndimage, sparse
+from scipy.sparse.csgraph import dijkstra
+from scipy.spatial import cKDTree
+
+from . import colourmatch, face, hair as hair_mod, headframe, srcproject as sp
+from .headframe import HeadFrame
+
+FIGURE_HEIGHT_M = 1.7
+WELD_TOL_FRAC = 1e-5
+
+# H3 placement and clearance
+MIN_PUSH_M = 0.005
+PUSH_SEARCH_M = 0.05
+
+# H4 + H5 scalp map and hair-print lining
+SCALP_AZIMUTH_DEG = (0.0, 40.0, 75.0, 100.0, 140.0, 180.0)
+SCALP_HEIGHT_IOD = (1.05, 1.05, 0.35, 0.15, -0.90, -1.10)
+LINING_DARKEN = 0.8
+LINING_LIFT_M = 0.002
+
+# H6 + H7 edge opacity, paint transfer, and mesh cleanup
+RIM_RINGS = 2
+ISLAND_BLEED_PX = 4
+MIN_COMPONENT_TRIS = 150
+HOLE_MAX_PERIMETER_M = 0.30
+STRETCHED_UV_RATIO = 2.5e-5
+NOT_HAIR_MAX_L = 55.0
+OLIVE_MIN_L = 38.0
+OLIVE_DELTA_B = 12.0
+BELOW_CROWN_L_MARGIN = 6.0
+SWEEP_MAX_L = 50.0
+
+# H8 flow and combing
+FLOW_NEIGHBOURS = 12
+FLOW_SMOOTH_ITERS = 8
+COMB_STEPS = 20
+COMB_STEP_M = 0.0015
+COMB_MAX_GAP_M = 0.003
+GRAIN_STRENGTH = 0.10
+GRAIN_CLIP = 2.5
+FLOW_SEED = 7
+
+# H10 shape smoothing and one-hair-colour pull
+TAUBIN_ROUNDS = 60
+TAUBIN_LAMBDA = 0.63
+TAUBIN_MU = -0.642
+HEAD_SMOOTH_WEIGHT = 0.3
+HEAD_SMOOTH_DIST_M = 0.012
+AB_PULL = 0.75
+HIGHLIGHT_PULL = 0.70
+
+
+# --- data records ----------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class HairSplit:
+    mask: np.ndarray          # (m,) bool per triangle of the haired mesh
+    hair_colour: np.ndarray   # (3,) median Lab colour of crown hair
+    face_colour: np.ndarray   # (3,) median Lab colour of face skin
+    body_colour: np.ndarray   # (3,) median Lab colour of upper-torso skin
+    neighbours: np.ndarray    # (m, 3) edge-adjacent triangles (-1 where open)
+    weld: np.ndarray          # (n,) welded vertex id per original vertex
+
+
+@dataclass
+class BaldFit:
+    scale: float
+    rotation: np.ndarray      # (3, 3)
+    translation: np.ndarray   # (3,)
+    bald_frame: HeadFrame
+    real_b: float             # metres per bald-mesh unit
+    body_gap_mm: float
+    face_gap_mm: float
+
+    def apply(self, points: np.ndarray) -> np.ndarray:
+        return self.scale * (points @ self.rotation.T) + self.translation
+
+
+@dataclass
+class HeadViewObservation:
+    camera: face.Camera
+    image: np.ndarray                         # float RGB in 0..1, shape (H, W, 3)
+    subject_mask: np.ndarray | None = None    # (H, W) bool; inferred from corners when None
+    eyes: np.ndarray | None = None            # (2, 2) pixel coords in image
+    mouth: np.ndarray | None = None           # (2,) pixel coords in image
+
+
+@dataclass
+class OpacityResult:
+    opacity: np.ndarray       # (T, T) uint8
+    label: np.ndarray         # (T, T) uint8: 0 outside, 1 interior hair, 2 two-ring rim
+    piece_mask: np.ndarray    # (m,) bool: hair + two neighbour rings
+    rim_mask: np.ndarray      # (m,) bool: boundary triangles in the cut zone
+    pad_mask: np.ndarray      # (T, T) bool: 4-texel island bleed region
+    pad_iy: np.ndarray        # (T, T) int: source row for pad_mask
+    pad_ix: np.ndarray        # (T, T) int: source col for pad_mask
+    hair_lab: np.ndarray      # (3,) median Lab colour of interior painted hair
+    cleared_front_count: int
+
+
+@dataclass
+class ColourResult:
+    texture: np.ndarray       # (T, T, 3) float RGB in 0..1
+    filled_count: int
+    swept_count: int
+
+
+@dataclass
+class LiningResult:
+    bald_texture: np.ndarray          # (Tb, Tb, 3) float RGB in 0..1
+    liner_mesh: dict[str, np.ndarray] # bald-scalp sub-mesh lifted by LINING_LIFT_M
+    scalp_mask: np.ndarray            # bool over near-head bald texels
+    lined_count: int
+    lining_tris: int
+
+
+@dataclass
+class FlowResult:
+    texel_indices: np.ndarray   # indices into atlas.idx for opaque hair texels
+    points_m: np.ndarray        # (N, 3) surface positions in metres
+    normals: np.ndarray         # (N, 3) unit normals
+    directions: np.ndarray      # (N, 3) unit tangent flow directions
+    certainty: np.ndarray       # (N,) flow tensor coherence in 0..1
+    root_mask: np.ndarray       # (N,) bool: texels on the head roots
+    reached_mask: np.ndarray    # (N,) bool: texels reached from roots by geodesic walk
+    tree: cKDTree
+    neighbours: np.ndarray      # (N, k) nearest-neighbour indices
+
+
+# --- geometry and frame helpers --------------------------------------------------------------------------------------
+
+
+def real_scale(verts: np.ndarray) -> float:
+    """Metres per mesh coordinate unit on a standing FIGURE_HEIGHT_M figure."""
+    return FIGURE_HEIGHT_M / max(float(np.ptp(verts[:, 1])), 1e-9)
+
+
+def weld_vertices(verts: np.ndarray, tol_frac: float = WELD_TOL_FRAC) -> np.ndarray:
+    """Assign one integer id to vertices sharing the same 3D position across UV seams."""
+    height = max(float(np.ptp(verts[:, 1])), 1e-9)
+    step = tol_frac * height
+    keys = np.round(verts / step).astype(np.int64)
+    _, wid = np.unique(keys, axis=0, return_inverse=True)
+    return wid.reshape(-1)
+
+
+def triangle_neighbours(faces: np.ndarray, weld: np.ndarray) -> np.ndarray:
+    """For each triangle, up to three edge-adjacent triangle indices (-1 where open)."""
+    m = len(faces)
+    nb = np.full((m, 3), -1, dtype=np.int64)
+    if m == 0:
+        return nb
+    wf = weld[faces]
+    edges = np.sort(np.concatenate([wf[:, [0, 1]], wf[:, [1, 2]], wf[:, [2, 0]]]), axis=1)
+    stride = int(wf.max()) + 1
+    keys = edges[:, 0].astype(np.int64) * stride + edges[:, 1]
+    order = np.argsort(keys, kind="stable")
+    ks = keys[order]
+    tri = np.tile(np.arange(m, dtype=np.int64), 3)[order]
+    same = ks[1:] == ks[:-1]
+    a, b = tri[:-1][same], tri[1:][same]
+    cnt = np.zeros(m, dtype=np.int64)
+    for x, y in zip(a.tolist(), b.tolist()):
+        if x == y:
+            continue
+        if cnt[x] < 3:
+            nb[x, cnt[x]] = y
+            cnt[x] += 1
+        if cnt[y] < 3:
+            nb[y, cnt[y]] = x
+            cnt[y] += 1
+    return nb
+
+
+def boundary_loops(faces: np.ndarray, weld: np.ndarray) -> list[list[int]]:
+    """Open edges of a triangle subset chained into closed vertex loops (welded ids for joining)."""
+    if len(faces) == 0:
+        return []
+    wf = weld[faces]
+    count: dict[tuple[int, int], int] = {}
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        for i in range(len(faces)):
+            u, v = int(wf[i, a]), int(wf[i, b])
+            key = (u, v) if u < v else (v, u)
+            count[key] = count.get(key, 0) + 1
+    nxt: dict[int, list[tuple[int, int]]] = {}
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        for i in range(len(faces)):
+            u, v = int(wf[i, a]), int(wf[i, b])
+            key = (u, v) if u < v else (v, u)
+            if count[key] == 1:
+                nxt.setdefault(v, []).append((u, int(faces[i, b])))
+    out: list[list[int]] = []
+    used: set[int] = set()
+    for start in list(nxt):
+        if start in used:
+            continue
+        loop: list[int] = []
+        cur = start
+        while cur in nxt and cur not in used and nxt[cur]:
+            used.add(cur)
+            to, orig_v = nxt[cur][0]
+            loop.append(orig_v)
+            cur = to
+        if cur == start and len(loop) >= 3:
+            out.append(loop)
+    return out
+
+
+def face_forward(frame: HeadFrame) -> np.ndarray:
+    """Unit horizontal forward vector of the face from HeadFrame.yaw_deg."""
+    a = math.radians(frame.yaw_deg)
+    return np.array([math.sin(a), 0.0, math.cos(a)], dtype=np.float64)
+
+
+def frame_eye_midpoint(frame: HeadFrame) -> np.ndarray:
+    """3D midpoint between the eyes reconstructed from HeadFrame."""
+    fwd = face_forward(frame)
+    return np.array([
+        frame.centre[0] + fwd[0] * headframe.BACK * frame.spacing,
+        frame.eye_y,
+        frame.centre[1] + fwd[2] * headframe.BACK * frame.spacing,
+    ], dtype=np.float64)
+
+
+def transform_frame(frame: HeadFrame, scale: float, rotation: np.ndarray, translation: np.ndarray) -> HeadFrame:
+    """Map a HeadFrame through a similarity transform X' = scale * X @ rotation.T + translation."""
+    def _xform(p: np.ndarray) -> np.ndarray:
+        return scale * (p @ rotation.T) + translation
+
+    cen3 = _xform(np.array([frame.centre[0], frame.eye_y, frame.centre[1]], dtype=np.float64))
+    eye3 = _xform(frame_eye_midpoint(frame))
+    fwd = rotation @ face_forward(frame)
+    yaw_deg = math.degrees(math.atan2(float(fwd[0]), float(fwd[2])))
+    return HeadFrame(
+        centre=cen3[[0, 2]],
+        eye_y=float(eye3[1]),
+        spacing=float(scale * frame.spacing),
+        yaw_deg=float(yaw_deg),
+    )
+
+
+def _connected_components(nb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Connected component id per triangle and component sizes."""
+    n = len(nb)
+    comp = np.full(n, -1, dtype=np.int64)
+    sizes: list[int] = []
+    for seed in range(n):
+        if comp[seed] >= 0:
+            continue
+        cid = len(sizes)
+        comp[seed] = cid
+        stack = [seed]
+        count = 0
+        while stack:
+            t = stack.pop()
+            count += 1
+            for q in nb[t].tolist():
+                if q >= 0 and comp[q] < 0:
+                    comp[q] = cid
+                    stack.append(q)
+        sizes.append(count)
+    return comp, np.asarray(sizes, dtype=np.int64)
+
+
+def _subject_mask_from_corners(img: np.ndarray) -> np.ndarray:
+    """Subject foreground mask against a plain background estimated from image corners."""
+    import cv2  # noqa: PLC0415
+
+    corners = np.concatenate([
+        img[:12, :12].reshape(-1, 3),
+        img[:12, -12:].reshape(-1, 3),
+        img[-12:, :12].reshape(-1, 3),
+        img[-12:, -12:].reshape(-1, 3),
+    ])
+    bg = np.median(corners, axis=0)
+    m = (np.abs(img - bg).max(axis=2) > 0.06).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(m)
+    if n_labels < 2:
+        return m > 0
+    biggest = float(stats[1:, 4].max())
+    keep = [i for i in range(1, n_labels) if stats[i, 4] > 0.03 * biggest]
+    return np.isin(labels, keep)
+
+
+# --- H1: split hair off the haired build -----------------------------------------------------------------------------
+
+
+def split_hair(
+    mesh: dict[str, np.ndarray],
+    built_tex: np.ndarray,
+    frame: HeadFrame,
+    *,
+    max_growth_rounds: int = 400,
+) -> HairSplit:
+    """Split hair triangles off a haired build by builder colour per triangle, grown from the head after welding.
+
+    On the head (from headframe.head_region), a triangle is seeded as hair when its builder Lab colour is nearer the
+    crown's median hair colour than the face's median skin colour (and not near-black). Below the head, hair candidates
+    near the hair colour and nearer hair than torso skin are grown triangle-to-triangle from the head seed across
+    welded UV seams, followed by two neighbour majority-voting rounds.
+    """
+    if frame is None:
+        raise ValueError("a HeadFrame is required to locate the crown, face and torso")
+    verts, faces = mesh["verts"], mesh["faces"]
+    weld = weld_vertices(verts)
+    nb = triangle_neighbours(faces, weld)
+    if len(faces) == 0:
+        zero = np.zeros(3, dtype=np.float64)
+        return HairSplit(np.zeros(0, dtype=bool), zero, zero, zero, nb, weld)
+
+    cen = verts[faces].mean(axis=1)
+    lab = hair_mod.triangle_colours(mesh, built_tex)
+    hc, eye_y, iod = frame.centre, frame.eye_y, frame.spacing
+    fd = face_forward(frame)
+    on_head = headframe.head_region(frame, cen) > 0.3
+
+    r = np.hypot(cen[:, 0] - hc[0], cen[:, 2] - hc[1])
+    ahead = (cen[:, 0] - hc[0]) * fd[0] + (cen[:, 2] - hc[1]) * fd[2]
+    side = np.abs((cen[:, 0] - hc[0]) * fd[2] - (cen[:, 2] - hc[1]) * fd[0])
+
+    crown = (cen[:, 1] > eye_y + 0.9 * iod) & (r < 2.4 * iod)
+    cheeks = (ahead > 1.0 * iod) & (side < 1.2 * iod) & (cen[:, 1] < eye_y - 0.35 * iod) & (cen[:, 1] > eye_y - 1.5 * iod)
+    chest = (ahead > 0.5 * iod) & (side < 1.5 * iod) & (cen[:, 1] < eye_y - 3.2 * iod) & (cen[:, 1] > eye_y - 4.6 * iod)
+
+    if not crown.any() or not cheeks.any():
+        zero = np.zeros(3, dtype=np.float64)
+        return HairSplit(np.zeros(len(faces), dtype=bool), zero, zero, zero, nb, weld)
+
+    hair_c = np.median(lab[crown], axis=0)
+    face_c = np.median(lab[cheeks], axis=0)
+    body_c = np.median(lab[chest], axis=0) if chest.any() else face_c
+
+    dh = np.linalg.norm(lab - hair_c, axis=1)
+    dark = lab[:, 0] < 22.0
+    hair = on_head & (dh < np.linalg.norm(lab - face_c, axis=1)) & ~dark
+
+    where = ((r < 3.0 * iod) & (cen[:, 1] > eye_y - 3.5 * iod)) | ((ahead < 0.8 * iod) & (side < 5.0 * iod))
+    cand = (
+        ~on_head
+        & where
+        & (cen[:, 1] > eye_y - 9.0 * iod)
+        & (dh < np.linalg.norm(lab - body_c, axis=1))
+        & (dh < 18.0)
+        & ~dark
+    )
+
+    for _ in range(max_growth_rounds):
+        touch = (hair[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1)
+        new = cand & ~hair & touch
+        if not new.any():
+            break
+        hair |= new
+
+    n_nb = (nb >= 0).sum(axis=1)
+    for _ in range(2):
+        votes = (hair[np.maximum(nb, 0)] & (nb >= 0)).sum(axis=1)
+        hair = np.where(n_nb >= 2, votes * 2 > n_nb, hair) | (hair & (votes * 2 == n_nb))
+
+    return HairSplit(
+        mask=hair,
+        hair_colour=hair_c,
+        face_colour=face_c,
+        body_colour=body_c,
+        neighbours=nb,
+        weld=weld,
+    )
+
+
+# --- H3: place split hair onto the bald build ------------------------------------------------------------------------
+
+
+def umeyama(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """Similarity fit (scale, rotation, translation) mapping src onto dst in least squares."""
+    ma, mb = src.mean(axis=0), dst.mean(axis=0)
+    a0, b0 = src - ma, dst - mb
+    cov = a0.T @ b0 / max(len(src), 1)
+    u, s_vals, vt = np.linalg.svd(cov)
+    d = np.diag([1.0, 1.0, float(np.sign(np.linalg.det(vt.T @ u.T)))])
+    rot = vt.T @ d @ u.T
+    denom = float((a0 ** 2).sum(axis=1).mean())
+    scale = float((s_vals * np.diag(d)).sum() / max(denom, 1e-12))
+    trans = mb - scale * (rot @ ma)
+    return scale, rot, trans
+
+
+def icp_fit(
+    src: np.ndarray,
+    dst: np.ndarray,
+    tree: cKDTree,
+    scale: float,
+    rotation: np.ndarray,
+    translation: np.ndarray,
+    *,
+    iters: int = 40,
+    keep: float = 0.8,
+) -> tuple[float, np.ndarray, np.ndarray, float]:
+    """Trimmed nearest-point ICP refinement returning (scale, rotation, translation, median_dist)."""
+    if len(src) < 3:
+        return scale, rotation, translation, 0.0
+    for _ in range(iters):
+        d, j = tree.query(scale * (src @ rotation.T) + translation)
+        ok = d <= np.quantile(d, keep)
+        if int(ok.sum()) < 3:
+            break
+        scale, rotation, translation = umeyama(src[ok], dst[j[ok]])
+    d, _ = tree.query(scale * (src @ rotation.T) + translation)
+    return scale, rotation, translation, float(np.median(d))
+
+
+def fit_to_bald(
+    haired_mesh: dict[str, np.ndarray],
+    hair_mask: np.ndarray,
+    bald_mesh: dict[str, np.ndarray],
+    frame: HeadFrame,
+) -> BaldFit:
+    """Align the haired build onto the bald build by body-to-body then face-to-face nearest-point ICP."""
+    verts, faces = haired_mesh["verts"], haired_mesh["faces"]
+    bv = bald_mesh["verts"]
+    real_h = real_scale(verts)
+    btree = cKDTree(bv)
+
+    rest_idx = np.unique(faces[~hair_mask]) if (~hair_mask).any() else np.arange(len(verts))
+    pts = verts[rest_idx]
+    hc, eye_y, iod = frame.centre, frame.eye_y, frame.spacing
+    fd = face_forward(frame)
+
+    body = pts[pts[:, 1] < eye_y - 3.5 * iod]
+    if len(body) < 3:
+        body = pts
+
+    s0 = float(np.ptp(bv[:, 1]) / max(float(np.ptp(verts[:, 1])), 1e-9))
+    t0 = np.array([
+        np.median(bv[:, 0]) - s0 * np.median(body[:, 0]),
+        bv[:, 1].min() - s0 * verts[:, 1].min(),
+        np.median(bv[:, 2]) - s0 * np.median(body[:, 2]),
+    ], dtype=np.float64)
+
+    stride = max(1, len(body) // 20000)
+    s, r_mat, t_vec, d_body = icp_fit(body[::stride], bv, btree, s0, np.eye(3), t0, iters=40, keep=0.8)
+
+    ahead = (pts[:, 0] - hc[0]) * fd[0] + (pts[:, 2] - hc[1]) * fd[2]
+    r_h = np.hypot(pts[:, 0] - hc[0], pts[:, 2] - hc[1])
+    face_pts = pts[
+        (ahead > 0.4 * iod)
+        & (r_h < 2.4 * iod)
+        & (pts[:, 1] > eye_y - 1.9 * iod)
+        & (pts[:, 1] < eye_y + 1.2 * iod)
+    ]
+    d_face = d_body
+    if len(face_pts) >= 3:
+        s, r_mat, t_vec, d_face = icp_fit(face_pts, bv, btree, s, r_mat, t_vec, iters=60, keep=0.7)
+
+    bald_frame = transform_frame(frame, s, r_mat, t_vec)
+    real_b = real_h / max(s, 1e-9)
+    return BaldFit(
+        scale=float(s),
+        rotation=r_mat,
+        translation=t_vec,
+        bald_frame=bald_frame,
+        real_b=float(real_b),
+        body_gap_mm=float(d_body * real_h * 1000.0),
+        face_gap_mm=float(d_face * real_h * 1000.0),
+    )
+
+
+def push_outside_head(
+    verts: np.ndarray,
+    bald_mesh: dict[str, np.ndarray],
+    real_b: float,
+    *,
+    min_clearance_m: float = MIN_PUSH_M,
+    search_m: float = PUSH_SEARCH_M,
+    bald_tree: cKDTree | None = None,
+    vertex_indices: np.ndarray | None = None,
+) -> tuple[np.ndarray, int]:
+    """Push any placed hair vertex closer than min_clearance_m (5 mm) or inside the bald head outward."""
+    out = verts.copy()
+    if len(out) == 0:
+        return out, 0
+    bv, bn = bald_mesh["verts"], bald_mesh["vnormals"]
+    tree = bald_tree if bald_tree is not None else cKDTree(bv)
+    idx = np.arange(len(out)) if vertex_indices is None else np.asarray(vertex_indices, dtype=np.int64)
+    if len(idx) == 0:
+        return out, 0
+    d, j = tree.query(out[idx])
+    depth = ((out[idx] - bv[j]) * bn[j]).sum(axis=1)
+    min_u = min_clearance_m / real_b
+    search_u = search_m / real_b
+    inside = (d < search_u) & (depth < min_u)
+    if inside.any():
+        out[idx[inside]] += bn[j[inside]] * (min_u - depth[inside])[:, None]
+    return out, int(inside.sum())
+
+
+def place_hair(
+    haired_mesh: dict[str, np.ndarray],
+    hair_faces: np.ndarray,
+    fit: BaldFit,
+    bald_mesh: dict[str, np.ndarray],
+    *,
+    min_clearance_m: float = MIN_PUSH_M,
+) -> tuple[dict[str, np.ndarray], int]:
+    """Transform the haired mesh into bald space and push hair vertices outside the bald head to 5 mm."""
+    hv = fit.apply(haired_mesh["verts"])
+    used = np.unique(hair_faces)
+    hv, pushed = push_outside_head(hv, bald_mesh, fit.real_b, min_clearance_m=min_clearance_m, vertex_indices=used)
+    hn = haired_mesh["vnormals"] @ fit.rotation.T
+    piece = {
+        "verts": hv,
+        "uv": haired_mesh["uv"].copy(),
+        "vnormals": hn,
+        "faces": np.asarray(hair_faces, dtype=np.int64).copy(),
+    }
+    return piece, pushed
+
+
+# --- H6: two-ring edge + texel-level alpha cutout --------------------------------------------------------------------
+
+
+def build_opacity_map(
+    mesh: dict[str, np.ndarray],
+    built_tex: np.ndarray,
+    painted_tex: np.ndarray,
+    split: HairSplit,
+    frame: HeadFrame,
+    head_views: Sequence[HeadViewObservation] = (),
+    *,
+    bleed_px: int = ISLAND_BLEED_PX,
+    atlas: sp.Atlas | None = None,
+) -> OpacityResult:
+    """Build the texel-level opacity map over hair + two neighbour rings, cleared where head views see face."""
+    import cv2  # noqa: PLC0415
+
+    faces = mesh["faces"]
+    hair_mask = split.mask
+    nb = split.neighbours
+    piece = hair_mask.copy()
+    for _ in range(RIM_RINGS):
+        piece |= (piece[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1)
+    rim = (piece & ~hair_mask) | (hair_mask & ((~hair_mask)[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1))
+
+    t_size = painted_tex.shape[0]
+    uvp = face.uv_pixels(mesh["uv"], t_size)
+
+    def _tri_px(sel: np.ndarray) -> list[np.ndarray]:
+        return [np.round(uvp[f]).astype(np.int32) for f in faces[sel]]
+
+    label = np.zeros((t_size, t_size), dtype=np.uint8)
+    interior_polys = _tri_px(hair_mask & ~rim)
+    rim_polys = _tri_px(rim)
+    if interior_polys:
+        cv2.fillPoly(label, interior_polys, 1)
+    if rim_polys:
+        cv2.fillPoly(label, rim_polys, 2)
+
+    at = atlas if atlas is not None else sp.Atlas(mesh, t_size)
+    lbl = label.reshape(-1)[at.idx]
+    lb = face.to_lab(np.clip(built_tex.reshape(-1, 1, 3)[at.idx], 0.0, 1.0).reshape(1, -1, 3))[0]
+    lt = face.to_lab(np.clip(painted_tex.reshape(-1, 1, 3)[at.idx], 0.0, 1.0).reshape(1, -1, 3))[0]
+
+    on_head = headframe.head_region(frame, at.pos) > 0.3
+    skin_mask = (lbl == 0) & on_head
+    skin_b = np.median(lb[skin_mask], axis=0) if skin_mask.any() else split.face_colour
+    hair_b = np.asarray(split.hair_colour, dtype=np.float64)
+
+    interior_sel = lbl == 1
+    if interior_sel.any():
+        hair_now = np.median(lt[interior_sel], axis=0)
+    elif (lbl > 0).any():
+        hair_now = np.median(lt[lbl > 0], axis=0)
+    else:
+        hair_now = hair_b.copy()
+
+    alpha = (lbl == 1).astype(np.float64)
+    rim_t = lbl == 2
+    if rim_t.any():
+        d_hair = np.linalg.norm(lb[rim_t] - hair_b, axis=1)
+        d_skin = np.linalg.norm(lb[rim_t] - skin_b, axis=1)
+        alpha[rim_t] = (d_hair < d_skin).astype(np.float64)
+
+    hc, iod = frame.centre, frame.spacing
+    fd = face_forward(frame)
+    a_t = (at.pos[:, 0] - hc[0]) * fd[0] + (at.pos[:, 2] - hc[1]) * fd[2]
+    front = np.nonzero((lbl > 0) & (a_t > 0.3 * iod) & on_head)[0]
+    seen = np.zeros(len(front), dtype=np.float64)
+    skin_votes = np.zeros(len(front), dtype=np.float64)
+
+    if len(front) > 0 and head_views:
+        pos_f, nrm_f = at.pos[front], at.nrm[front]
+        for obs in head_views:
+            cam = obs.camera
+            n_pic = cam.size
+            pic = np.asarray(obs.image, dtype=np.float64)
+            if pic.shape[:2] != (n_pic, n_pic):
+                raise ValueError(f"head view image shape {pic.shape[:2]} does not match camera size {n_pic}")
+            raw_subj = obs.subject_mask if obs.subject_mask is not None else _subject_mask_from_corners(pic)
+            subj = face.erode(raw_subj, 3)
+            pl = face.to_lab(np.clip(pic, 0.0, 1.0))
+            hair_p = subj & ((pl[..., 0] < 42.0) | (np.linalg.norm(pl - hair_now, axis=2) < 20.0))
+            if obs.eyes is not None and obs.mouth is not None:
+                feat = np.zeros((n_pic, n_pic), dtype=np.uint8)
+                dd = max(float(np.linalg.norm(obs.eyes[0] - obs.eyes[1])), 30.0)
+                for e in obs.eyes:
+                    cv2.ellipse(
+                        feat,
+                        (int(e[0]), int(e[1] - 0.10 * dd)),
+                        (int(0.40 * dd), int(0.30 * dd)),
+                        0, 0, 360, 1, -1,
+                    )
+                cv2.ellipse(
+                    feat,
+                    (int(obs.mouth[0]), int(obs.mouth[1])),
+                    (int(0.42 * dd), int(0.22 * dd)),
+                    0, 0, 360, 1, -1,
+                )
+                hair_p &= feat == 0
+
+            ras = sp.Raster(mesh, cam)
+            p, depth = cam.project(pos_f)
+            xi = np.clip(p[:, 0].astype(int), 0, n_pic - 1)
+            yi = np.clip(p[:, 1].astype(int), 0, n_pic - 1)
+            cosv = cam.cos_to_camera(nrm_f, pos_f)
+            tol = 2.5 * (cam.scale / n_pic) / np.maximum(np.abs(cosv), 0.15)
+            vis = (
+                (p[:, 0] >= 0) & (p[:, 0] < n_pic)
+                & (p[:, 1] >= 0) & (p[:, 1] < n_pic)
+                & (depth <= ras.z[yi, xi] + tol)
+                & (cosv > 0.3)
+                & subj[yi, xi]
+            )
+            seen += vis
+            skin_votes += vis & ~hair_p[yi, xi]
+
+    clear = (seen >= 1) & (skin_votes > 0.6 * seen)
+    alpha[front[clear]] = 0.0
+
+    opacity = np.zeros(t_size * t_size, dtype=np.uint8)
+    opacity[at.idx] = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+    opacity = opacity.reshape(t_size, t_size)
+    opacity = np.where(label == 2, cv2.medianBlur(opacity, 5), opacity)
+
+    if (label > 0).any():
+        dist_o, (iy, ix) = ndimage.distance_transform_edt(label == 0, return_indices=True)
+        pad = (label == 0) & (dist_o <= bleed_px)
+        opacity[pad] = opacity[iy[pad], ix[pad]]
+    else:
+        pad = np.zeros_like(label, dtype=bool)
+        iy = np.zeros_like(label, dtype=np.int64)
+        ix = np.zeros_like(label, dtype=np.int64)
+
+    return OpacityResult(
+        opacity=opacity,
+        label=label,
+        piece_mask=piece,
+        rim_mask=rim,
+        pad_mask=pad,
+        pad_iy=iy,
+        pad_ix=ix,
+        hair_lab=hair_now,
+        cleared_front_count=int(clear.sum()),
+    )
+
+
+# --- H7: hair colour from finished paint + island bleed --------------------------------------------------------------
+
+
+def colour_hair_from_paint(
+    painted_tex: np.ndarray,
+    opacity_res: OpacityResult,
+    atlas: sp.Atlas,
+    frame: HeadFrame,
+    *,
+    bleed_px: int = ISLAND_BLEED_PX,
+) -> ColourResult:
+    """Take hair colour from the haired build's finished paint, fill non-hair patches, and bleed past islands."""
+    hair_tex = np.clip(painted_tex, 0.0, 1.0).copy()
+    t_size = hair_tex.shape[0]
+    lbl = opacity_res.label.reshape(-1)[atlas.idx]
+    alpha = opacity_res.opacity.reshape(-1)[atlas.idx] / 255.0
+    hair_now = opacity_res.hair_lab
+
+    lt2 = face.to_lab(hair_tex.reshape(-1, 1, 3)[atlas.idx].reshape(1, -1, 3))[0]
+    chroma = np.hypot(lt2[:, 1], lt2[:, 2])
+    c_hair = float(np.hypot(hair_now[1], hair_now[2]))
+
+    opaque_hair = (lbl > 0) & (alpha > 0.5)
+    bare = opaque_hair & ((chroma < 0.55 * c_hair) | (lt2[:, 2] < hair_now[2] - 8.0)) & (lt2[:, 0] < 60.0)
+    off = opaque_hair & ((lt2[:, 0] > NOT_HAIR_MAX_L) | ((lt2[:, 0] > OLIVE_MIN_L) & (lt2[:, 2] > hair_now[2] + OLIVE_DELTA_B)))
+
+    p90_pool = (lbl == 1) & (alpha > 0.5) & ~bare & ~off
+    if p90_pool.any():
+        p90 = float(np.percentile(lt2[p90_pool, 0], 90))
+        off |= opaque_hair & (lt2[:, 0] > p90 + BELOW_CROWN_L_MARGIN) & (atlas.pos[:, 1] < frame.eye_y + 0.5 * frame.spacing)
+
+    bad = bare | off
+    good = np.nonzero((lbl == 1) & ~bad)[0]
+    if len(good) == 0:
+        good = np.nonzero(opaque_hair & ~bad)[0]
+
+    filled = 0
+    if len(good) > 0 and bad.any():
+        sample_good = good[:: max(1, len(good) // 400000)]
+        gtree = cKDTree(atlas.pos[sample_good])
+        _, j = gtree.query(atlas.pos[bad])
+        lt2[bad] = lt2[sample_good[j]]
+        filled = int(bad.sum())
+
+    rgb = np.clip(colourmatch.from_lab(lt2), 0.0, 1.0)
+    flat = hair_tex.reshape(-1, 3)
+    sel = lbl > 0
+    flat[atlas.idx[sel]] = rgb[sel]
+
+    # Bleed colour across texture island borders (using the precomputed pad or recomputing if bleed_px differs).
+    if bleed_px == ISLAND_BLEED_PX:
+        pad, iy, ix = opacity_res.pad_mask, opacity_res.pad_iy, opacity_res.pad_ix
+    else:
+        dist_o, (iy, ix) = ndimage.distance_transform_edt(opacity_res.label == 0, return_indices=True)
+        pad = (opacity_res.label == 0) & (dist_o <= bleed_px)
+    hair_tex[pad] = hair_tex[iy[pad], ix[pad]]
+
+    # Final 2D texture sweep for any residual non-hair texels inside opaque hair.
+    labt = face.to_lab(hair_tex)
+    sweep_l = SWEEP_MAX_L if hair_now[0] < 40.0 else max(NOT_HAIR_MAX_L, float(hair_now[0]) + 10.0)
+    opaq_2d = opacity_res.opacity > 127
+    sweep = opaq_2d & ((labt[..., 0] > sweep_l) | ((labt[..., 0] > OLIVE_MIN_L) & (labt[..., 2] > hair_now[2] + OLIVE_DELTA_B)))
+    valid_2d = opaq_2d & ~sweep
+    swept = 0
+    if sweep.any() and valid_2d.any():
+        _, (iy2, ix2) = ndimage.distance_transform_edt(~valid_2d, return_indices=True)
+        hair_tex[sweep] = hair_tex[iy2[sweep], ix2[sweep]]
+        swept = int(sweep.sum())
+        if t_size > 0:
+            hair_tex[pad] = hair_tex[iy[pad], ix[pad]]
+
+    return ColourResult(texture=hair_tex, filled_count=filled, swept_count=swept)
+
+
+# --- mesh cleanup & small-hole closing -------------------------------------------------------------------------------
+
+
+def extract_opaque_hair_mesh(
+    haired_mesh: dict[str, np.ndarray],
+    fit: BaldFit,
+    bald_mesh: dict[str, np.ndarray],
+    opacity_res: OpacityResult,
+    split: HairSplit,
+    frame: HeadFrame,
+    *,
+    min_component_tris: int = MIN_COMPONENT_TRIS,
+    min_clearance_m: float = MIN_PUSH_M,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Build the placed hair mesh: drop clear triangles & loose specks, push out, fix stretched UVs, close small holes."""
+    verts, faces = haired_mesh["verts"], haired_mesh["faces"]
+    real_h = real_scale(verts)
+    t_size = opacity_res.opacity.shape[0]
+    uvp = face.uv_pixels(haired_mesh["uv"], t_size)
+    pf = faces[opacity_res.piece_mask]
+    piece_indices = np.nonzero(opacity_res.piece_mask)[0]
+
+    if len(pf) > 0:
+        samples = [uvp[pf].mean(axis=1)] + [(uvp[pf].mean(axis=1) + uvp[pf[:, k]]) / 2.0 for k in range(3)]
+        amax = np.max([
+            opacity_res.opacity[
+                np.clip(np.round(q[:, 1]).astype(int), 0, t_size - 1),
+                np.clip(np.round(q[:, 0]).astype(int), 0, t_size - 1),
+            ]
+            for q in samples
+        ], axis=0)
+        keep_opaq = amax > 127
+        pf = pf[keep_opaq]
+        kept_orig = piece_indices[keep_opaq]
+    else:
+        kept_orig = np.zeros(0, dtype=np.int64)
+
+    if len(pf) > 0 and min_component_tris > 1:
+        pnb = triangle_neighbours(pf, split.weld)
+        comp, sizes = _connected_components(pnb)
+        keep_comp = sizes[comp] >= min_component_tris
+        pf = pf[keep_comp]
+        kept_orig = kept_orig[keep_comp]
+
+    hv = fit.apply(verts)
+    if len(pf) > 0:
+        used = np.unique(pf)
+        hv, _ = push_outside_head(hv, bald_mesh, fit.real_b, min_clearance_m=min_clearance_m, vertex_indices=used)
+
+    hn = haired_mesh["vnormals"] @ fit.rotation.T
+    if len(pf) > 0:
+        ua = uvp[pf]
+        a_tex = 0.5 * np.abs(
+            (ua[:, 1, 0] - ua[:, 0, 0]) * (ua[:, 2, 1] - ua[:, 0, 1])
+            - (ua[:, 1, 1] - ua[:, 0, 1]) * (ua[:, 2, 0] - ua[:, 0, 0])
+        )
+        a_m2 = 0.5 * np.linalg.norm(np.cross(verts[pf[:, 1]] - verts[pf[:, 0]], verts[pf[:, 2]] - verts[pf[:, 0]]), axis=1) * real_h * real_h
+        thin = (a_m2 / np.maximum(a_tex, 1e-6)) > STRETCHED_UV_RATIO
+        ref_tris = (~thin) & split.mask[kept_orig]
+        if thin.any() and ref_tris.any():
+            ref = np.unique(pf[ref_tris])
+            _, jr = cKDTree(verts[ref]).query(verts[pf[thin]].mean(axis=1))
+            k0 = len(hv)
+            hvx = np.vstack([hv, hv[pf[thin]].reshape(-1, 3)])
+            uvx = np.vstack([haired_mesh["uv"], np.repeat(haired_mesh["uv"][ref[jr]], 3, axis=0)])
+            nx = np.vstack([hn, hn[pf[thin]].reshape(-1, 3)])
+            fx = np.vstack([pf[~thin], (k0 + np.arange(3 * int(thin.sum()), dtype=pf.dtype)).reshape(-1, 3)])
+        else:
+            hvx, uvx, nx, fx = hv, haired_mesh["uv"].copy(), hn, pf
+    else:
+        hvx, uvx, nx, fx = hv, haired_mesh["uv"].copy(), hn, pf
+
+    hair_piece = {"verts": hvx, "uv": uvx, "vnormals": nx, "faces": fx}
+
+    # Close small non-face holes left by ears/neck/shoulders in the core hair shell.
+    hc, eye_y, iod = frame.centre, frame.eye_y, frame.spacing
+    fd = face_forward(frame)
+    lp = boundary_loops(faces[split.mask], split.weld)
+    fan_verts: list[np.ndarray] = []
+    if lp:
+        per = [float(np.linalg.norm(verts[l] - verts[np.roll(l, -1)], axis=1).sum()) * real_h for l in lp]
+        biggest = int(np.argmax(per))
+        for i, loop in enumerate(lp):
+            c0 = verts[loop].mean(axis=0)
+            on_face = (
+                ((c0[0] - hc[0]) * fd[0] + (c0[2] - hc[1]) * fd[2] > 0.3 * iod)
+                and (eye_y - 2.2 * iod < c0[1] < eye_y + 1.2 * iod)
+            )
+            if i == biggest or per[i] > HOLE_MAX_PERIMETER_M or on_face:
+                continue
+            arr = np.asarray(loop, dtype=np.int64)
+            centre = hv[arr].mean(axis=0)
+            for a_idx, b_idx in zip(arr.tolist(), np.roll(arr, -1).tolist()):
+                fan_verts.extend([hv[a_idx], hv[b_idx], centre])
+
+    fv = np.asarray(fan_verts, dtype=np.float64).reshape(-1, 3) if fan_verts else np.zeros((0, 3), dtype=np.float64)
+    fans_mesh = {
+        "verts": fv,
+        "uv": np.full((len(fv), 2), 0.5, dtype=np.float64),
+        "vnormals": np.tile(np.array([0.0, 1.0, 0.0]), (len(fv), 1)),
+        "faces": np.arange(len(fv), dtype=np.int64).reshape(-1, 3),
+    }
+    return hair_piece, fans_mesh
+
+
+# --- H4 + H5: scalp map and hair-print lining ------------------------------------------------------------------------
+
+
+def build_scalp_lining(
+    bald_mesh: dict[str, np.ndarray],
+    bald_tex: np.ndarray,
+    bald_frame: HeadFrame,
+    hair_mesh: dict[str, np.ndarray],
+    hair_tex: np.ndarray,
+    opacity: np.ndarray,
+    real_b: float,
+    *,
+    bald_atlas: sp.Atlas | None = None,
+    hair_atlas: sp.Atlas | None = None,
+) -> LiningResult:
+    """Apply the eye-frame scalp map (neck stays skin) and 20%-darker hair-print lining onto the bald head."""
+    bv, bf = bald_mesh["verts"], bald_mesh["faces"]
+    tb = bald_tex.shape[0]
+    ab = bald_atlas if bald_atlas is not None else sp.Atlas(bald_mesh, tb)
+    ah = hair_atlas if hair_atlas is not None else sp.Atlas(hair_mesh, hair_tex.shape[0])
+
+    cen_b = np.array([bald_frame.centre[0], bald_frame.eye_y, bald_frame.centre[1]], dtype=np.float64)
+    iod_b = bald_frame.spacing
+    fd_b = face_forward(bald_frame)
+    fh = np.array([fd_b[0], 0.0, fd_b[2]], dtype=np.float64)
+    fh /= max(float(np.hypot(fh[0], fh[2])), 1e-9)
+
+    near = np.nonzero(np.linalg.norm(ab.pos - cen_b, axis=1) < 3.6 * iod_b)[0]
+    if len(near) == 0:
+        return LiningResult(
+            bald_texture=bald_tex.copy(),
+            liner_mesh={"verts": bv.copy(), "uv": bald_mesh["uv"].copy(), "vnormals": bald_mesh["vnormals"].copy(), "faces": np.zeros((0, 3), dtype=np.int64)},
+            scalp_mask=np.zeros(0, dtype=bool),
+            lined_count=0,
+            lining_tris=0,
+        )
+
+    u = ab.pos[near] - cen_b
+    horiz = np.maximum(np.hypot(u[:, 0], u[:, 2]), 1e-9)
+    az = np.degrees(np.arccos(np.clip((u @ fh) / horiz, -1.0, 1.0)))
+    hgt = (ab.pos[near][:, 1] - bald_frame.eye_y) / iod_b
+    scalp = hgt > np.interp(az, SCALP_AZIMUTH_DEG, SCALP_HEIGHT_IOD)
+
+    vis_idx = np.nonzero(opacity.reshape(-1)[ah.idx] > 127)[0]
+    bald_lined = bald_tex.copy()
+    if len(vis_idx) == 0:
+        return LiningResult(
+            bald_texture=bald_lined,
+            liner_mesh={"verts": bv.copy(), "uv": bald_mesh["uv"].copy(), "vnormals": bald_mesh["vnormals"].copy(), "faces": np.zeros((0, 3), dtype=np.int64)},
+            scalp_mask=scalp,
+            lined_count=0,
+            lining_tris=0,
+        )
+
+    vis_sub = vis_idx[:: max(1, len(vis_idx) // 400000)]
+    hp = ah.pos[vis_sub]
+    vis_rgb = hair_tex.reshape(-1, 3)[ah.idx[vis_sub]]
+    htree = cKDTree(hp)
+
+    k_q = min(6, len(hp))
+    dd, jj = htree.query(ab.pos[near], k=k_q, distance_upper_bound=0.025 / real_b)
+    if k_q == 1:
+        dd, jj = dd[:, None], jj[:, None]
+    vec = hp[np.minimum(jj, len(hp) - 1)] - ab.pos[near][:, None, :]
+    al = (vec * ab.nrm[near][:, None, :]).sum(axis=2)
+    la = np.linalg.norm(vec - al[..., None] * ab.nrm[near][:, None, :], axis=2)
+    under = (np.isfinite(dd) & (al > -0.003 / real_b) & (la < 0.008 / real_b)).any(axis=1)
+
+    lined = (scalp & (az > 60.0)) | (under & (hgt > 0.6) & (az <= 60.0)) | (under & scalp)
+    if lined.any():
+        _, j1 = htree.query(ab.pos[near[lined]])
+        bald_lined.reshape(-1, 3)[ab.idx[near[lined]]] = LINING_DARKEN * vis_rgb[j1]
+
+    lm = np.zeros(tb * tb, dtype=np.uint8)
+    lm[ab.idx[near[lined]]] = 1
+    lm = lm.reshape(tb, tb)
+    uvb = face.uv_pixels(bald_mesh["uv"], tb)
+    cb = np.clip(np.round(uvb[bf].mean(axis=1)).astype(int), 0, tb - 1)
+    lt_tri = lm[cb[:, 1], cb[:, 0]] > 0
+    lv = np.unique(bf[lt_tri])
+    l_verts = bv.copy()
+    if len(lv) > 0:
+        l_verts[lv] += bald_mesh["vnormals"][lv] * (LINING_LIFT_M / real_b)
+    liner = {
+        "verts": l_verts,
+        "uv": bald_mesh["uv"].copy(),
+        "vnormals": bald_mesh["vnormals"].copy(),
+        "faces": bf[lt_tri].copy(),
+    }
+    return LiningResult(
+        bald_texture=bald_lined,
+        liner_mesh=liner,
+        scalp_mask=scalp,
+        lined_count=int(lined.sum()),
+        lining_tris=int(lt_tri.sum()),
+    )
+
+
+# --- H8: hair flow map and combing -----------------------------------------------------------------------------------
+
+
+def _surface_gradient(f: np.ndarray, pts: np.ndarray, nrm: np.ndarray, nb: np.ndarray) -> np.ndarray:
+    """Tangent-projected least-squares gradient of scalar f over k-NN neighbourhoods."""
+    a_mat = pts[nb] - pts[:, None, :]
+    b_vec = f[nb] - f[:, None]
+    ata = np.einsum("nki,nkj->nij", a_mat, a_mat)
+    trace = np.trace(ata, axis1=1, axis2=2)
+    reg = np.maximum(1e-3 * trace, 1e-12)[:, None, None] * np.eye(3, dtype=a_mat.dtype)
+    rhs = np.einsum("nki,nk->ni", a_mat, b_vec)[..., None]
+    g = np.linalg.solve(ata + reg, rhs)[..., 0]
+    return g - (g * nrm).sum(axis=1, keepdims=True) * nrm
+
+
+def _spread_neighbours(values: np.ndarray, nb: np.ndarray) -> np.ndarray:
+    """Mean over each texel and its k-NN neighbours."""
+    acc = values.copy()
+    for j in range(nb.shape[1]):
+        acc += values[nb[:, j]]
+    return acc / (nb.shape[1] + 1)
+
+
+def compute_hair_flow(
+    mesh: dict[str, np.ndarray],
+    tex: np.ndarray,
+    opacity: np.ndarray,
+    frame: HeadFrame,
+    real: float | None = None,
+    *,
+    atlas: sp.Atlas | None = None,
+) -> FlowResult:
+    """Find per-texel 3D hair flow from root geodesic distance (off head) and painted strand orientation (on head)."""
+    t_size = tex.shape[0]
+    at = atlas if atlas is not None else sp.Atlas(mesh, t_size)
+    r_scale = real if real is not None else real_scale(mesh["verts"])
+
+    sel = np.nonzero(opacity.reshape(-1)[at.idx] > 127)[0]
+    pts = (at.pos[sel] * r_scale).astype(np.float64)
+    nrm = at.nrm[sel].astype(np.float64)
+    col = np.clip(tex.reshape(-1, 3)[at.idx[sel]], 0.0, 1.0).astype(np.float64)
+    n_pts = len(pts)
+
+    if n_pts < 4:
+        tree = cKDTree(pts if n_pts > 0 else np.zeros((1, 3), dtype=np.float64))
+        dirs = np.tile(np.array([0.0, -1.0, 0.0]), (n_pts, 1))
+        return FlowResult(
+            texel_indices=sel,
+            points_m=pts,
+            normals=nrm,
+            directions=dirs,
+            certainty=np.zeros(n_pts, dtype=np.float64),
+            root_mask=np.zeros(n_pts, dtype=bool),
+            reached_mask=np.zeros(n_pts, dtype=bool),
+            tree=tree,
+            neighbours=np.zeros((n_pts, 0), dtype=np.int64),
+        )
+
+    k_nb = min(FLOW_NEIGHBOURS, n_pts - 1)
+    tree = cKDTree(pts)
+    dist, nb = tree.query(pts, k=k_nb + 1)
+    dist, nb = dist[:, 1:], nb[:, 1:]
+
+    root_centre = np.array([frame.centre[0], frame.eye_y + 0.4 * frame.spacing, frame.centre[1]], dtype=np.float64) * r_scale
+    root = np.linalg.norm(pts - root_centre, axis=1) < 1.9 * frame.spacing * r_scale
+
+    graph = sparse.csr_matrix(
+        (dist.ravel(), (np.repeat(np.arange(n_pts), k_nb), nb.ravel())),
+        shape=(n_pts, n_pts),
+    )
+    if root.any():
+        d_geo = dijkstra(graph, directed=False, indices=np.nonzero(root)[0], min_only=True)
+    else:
+        d_geo = np.full(n_pts, np.inf, dtype=np.float64)
+    reach = np.isfinite(d_geo)
+    d_geo = np.where(reach, d_geo, 0.0)
+    gd = _surface_gradient(d_geo, pts, nrm, nb)
+    gn = np.linalg.norm(gd, axis=1)
+    c_g = np.where(reach & ~root & (gn > 0.3), 1.0, 0.0)
+    g = gd / np.maximum(gn, 1e-9)[:, None]
+
+    lum = face.to_lab(col.reshape(1, -1, 3))[0, :, 0] / 100.0
+    gl = _surface_gradient(_spread_neighbours(lum[:, None], nb)[:, 0], pts, nrm, nb)
+    s_tensor = _spread_neighbours(np.einsum("ni,nj->nij", gl, gl), nb)
+    w, vec = np.linalg.eigh(s_tensor)
+    e1 = vec[:, :, 2]
+    coh = (w[:, 2] - w[:, 1]) / np.maximum(w[:, 2] + w[:, 1], 1e-12)
+    p60 = max(float(np.percentile(w[:, 2], 60)), 1e-12)
+    strong = np.clip(w[:, 2] / p60, 0.0, 1.0)
+    c_t = coh * strong * np.where(root, 1.0, 0.25)
+    strand_dir = np.cross(nrm, e1)
+    strand_dir /= np.maximum(np.linalg.norm(strand_dir, axis=1, keepdims=True), 1e-9)
+
+    tn = c_t[:, None, None] * np.einsum("ni,nj->nij", strand_dir, strand_dir) + c_g[:, None, None] * np.einsum("ni,nj->nij", g, g)
+    for _ in range(FLOW_SMOOTH_ITERS):
+        tn = _spread_neighbours(tn, nb)
+
+    w2, vec2 = np.linalg.eigh(tn)
+    a = vec2[:, :, 2]
+    a -= (a * nrm).sum(axis=1, keepdims=True) * nrm
+    a /= np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
+    sure = (w2[:, 2] - w2[:, 1]) / np.maximum(w2[:, 2] + w2[:, 1], 1e-12)
+
+    return FlowResult(
+        texel_indices=sel,
+        points_m=pts,
+        normals=nrm,
+        directions=a,
+        certainty=sure,
+        root_mask=root,
+        reached_mask=reach,
+        tree=tree,
+        neighbours=nb,
+    )
+
+
+def comb_hair(
+    tex: np.ndarray,
+    opacity: np.ndarray,
+    flow: FlowResult,
+    atlas: sp.Atlas,
+    *,
+    steps: int = COMB_STEPS,
+    step_m: float = COMB_STEP_M,
+    max_gap_m: float = COMB_MAX_GAP_M,
+    grain_strength: float = GRAIN_STRENGTH,
+    seed: int = FLOW_SEED,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Comb hair colour along the 3D flow lines and add matching strand grain."""
+    t_size = tex.shape[0]
+    n_pts = len(flow.points_m)
+    if n_pts == 0:
+        return tex.copy(), np.zeros(0, dtype=np.float64)
+
+    col = np.clip(tex.reshape(-1, 3)[atlas.idx[flow.texel_indices]], 0.0, 1.0).astype(np.float64)
+    rng = np.random.default_rng(seed)
+    noise = rng.standard_normal(n_pts)
+    acc_c, acc_n, acc_w = col.copy(), noise.copy(), np.ones(n_pts, dtype=np.float64)
+
+    for sign in (1.0, -1.0):
+        q = flow.points_m.copy()
+        dv = sign * flow.directions
+        alive = np.ones(n_pts, dtype=bool)
+        for k in range(1, steps + 1):
+            q = q + step_m * dv
+            dq, j = flow.tree.query(q)
+            alive &= dq < max_gap_m
+            aj = flow.directions[j]
+            aj = np.where(((aj * dv).sum(axis=1) < 0)[:, None], -aj, aj)
+            dv = aj
+            wk = (0.5 + 0.5 * np.cos(math.pi * k / (steps + 1))) * alive
+            acc_c += wk[:, None] * col[j]
+            acc_n += wk * noise[j]
+            acc_w += wk
+
+    combed = acc_c / acc_w[:, None]
+    grain = acc_n / np.sqrt(acc_w)
+    grain = (grain - grain.mean()) / max(float(grain.std()), 1e-9)
+    out = np.clip(combed * (1.0 + grain_strength * np.clip(grain, -GRAIN_CLIP, GRAIN_CLIP))[:, None], 0.0, 1.0)
+
+    img = tex.copy()
+    img.reshape(-1, 3)[atlas.idx[flow.texel_indices]] = out
+    inside = np.zeros(t_size * t_size, dtype=bool)
+    inside[atlas.idx[flow.texel_indices]] = True
+    inside_2d = inside.reshape(t_size, t_size)
+    fill = (opacity > 127) & ~inside_2d
+    if fill.any() and inside_2d.any():
+        _, (iy, ix) = ndimage.distance_transform_edt(~inside_2d, return_indices=True)
+        img[fill] = img[iy[fill], ix[fill]]
+    return img, grain
+
+
+# --- H10: Taubin shape smoothing and one-hair-colour pull ------------------------------------------------------------
+
+
+def smooth_hair_shape(
+    hair_piece: dict[str, np.ndarray],
+    bald_mesh: dict[str, np.ndarray],
+    real_b: float,
+    *,
+    rounds: int = TAUBIN_ROUNDS,
+    lam: float = TAUBIN_LAMBDA,
+    mu: float = TAUBIN_MU,
+    head_weight: float = HEAD_SMOOTH_WEIGHT,
+    head_dist_m: float = HEAD_SMOOTH_DIST_M,
+    min_clearance_m: float = MIN_PUSH_M,
+    bald_tree: cKDTree | None = None,
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Taubin smoothing without shrinkage: open edges slide along the boundary; near-head hair moves at 30 percent."""
+    verts, faces = hair_piece["verts"], hair_piece["faces"]
+    if len(faces) == 0:
+        return dict(hair_piece), np.zeros(0, dtype=np.float64)
+
+    weld = weld_vertices(verts)
+    w_faces = weld[faces]
+    _, inv = np.unique(w_faces, return_inverse=True)
+    wl = inv.reshape(-1, 3)
+    n_w = int(wl.max()) + 1
+
+    x = np.zeros((n_w, 3), dtype=np.float64)
+    cntv = np.zeros(n_w, dtype=np.float64)
+    np.add.at(x, wl.reshape(-1), verts[faces.reshape(-1)])
+    np.add.at(cntv, wl.reshape(-1), 1.0)
+    x /= np.maximum(cntv[:, None], 1.0)
+
+    edges = np.sort(np.concatenate([wl[:, [0, 1]], wl[:, [1, 2]], wl[:, [2, 0]]]), axis=1)
+    ue, ecount = np.unique(edges, axis=0, return_counts=True)
+    adj = sparse.coo_matrix((np.ones(len(ue)), (ue[:, 0], ue[:, 1])), shape=(n_w, n_w))
+    adj = (adj + adj.T).tocsr()
+
+    be = ue[ecount == 1]
+    badj = sparse.coo_matrix((np.ones(len(be)), (be[:, 0], be[:, 1])), shape=(n_w, n_w))
+    badj = (badj + badj.T).tocsr()
+    on_edge = np.asarray(badj.sum(axis=1)).reshape(-1) > 0
+
+    m_mat = (sparse.diags((~on_edge).astype(float)) @ adj + sparse.diags(on_edge.astype(float)) @ badj).tocsr()
+    deg = np.maximum(np.asarray(m_mat.sum(axis=1)).reshape(-1), 1.0)
+
+    tree = bald_tree if bald_tree is not None else cKDTree(bald_mesh["verts"])
+    dh, _ = tree.query(x)
+    wv = np.where(dh < head_dist_m / real_b, head_weight, 1.0)[:, None]
+
+    x0 = x.copy()
+    for _ in range(rounds):
+        for step in (lam, mu):
+            x = x + step * wv * ((m_mat @ x) / deg[:, None] - x)
+
+    x, _ = push_outside_head(x, bald_mesh, real_b, min_clearance_m=min_clearance_m, bald_tree=tree)
+    moved_m = np.linalg.norm(x - x0, axis=1) * real_b
+
+    verts2 = verts.copy()
+    verts2[faces.reshape(-1)] = x[wl.reshape(-1)]
+    out_piece = {
+        "verts": verts2,
+        "uv": hair_piece["uv"].copy(),
+        "vnormals": face.smooth_normals(verts2, faces),
+        "faces": faces.copy(),
+    }
+    return out_piece, moved_m
+
+
+def unify_hair_colour(
+    tex: np.ndarray,
+    opacity: np.ndarray,
+    atlas: sp.Atlas,
+    *,
+    ab_pull: float = AB_PULL,
+    highlight_pull: float = HIGHLIGHT_PULL,
+    pad_mask: np.ndarray | None = None,
+    pad_iy: np.ndarray | None = None,
+    pad_ix: np.ndarray | None = None,
+) -> np.ndarray:
+    """Pull hair chroma three quarters toward the median and clamp lightness above the 90th percentile."""
+    tex2 = np.clip(tex, 0.0, 1.0).copy()
+    t_size = tex2.shape[0]
+    op = np.nonzero(opacity.reshape(-1)[atlas.idx] > 127)[0]
+    if len(op) == 0:
+        return tex2
+
+    lab = face.to_lab(tex2.reshape(-1, 1, 3)[atlas.idx[op]].reshape(1, -1, 3))[0]
+    med = np.median(lab, axis=0)
+    p90 = float(np.percentile(lab[:, 0], 90))
+    lab[:, 1:] = med[1:] + (1.0 - ab_pull) * (lab[:, 1:] - med[1:])
+    hi = lab[:, 0] > p90
+    lab[hi, 0] = p90 + (1.0 - highlight_pull) * (lab[hi, 0] - p90)
+
+    tex2.reshape(-1, 3)[atlas.idx[op]] = np.clip(colourmatch.from_lab(lab), 0.0, 1.0)
+
+    inside = np.zeros(t_size * t_size, dtype=bool)
+    inside[atlas.idx[op]] = True
+    inside_2d = inside.reshape(t_size, t_size)
+    fill = (opacity > 127) & ~inside_2d
+    if fill.any() and inside_2d.any():
+        _, (iy, ix) = ndimage.distance_transform_edt(~inside_2d, return_indices=True)
+        tex2[fill] = tex2[iy[fill], ix[fill]]
+    if pad_mask is not None and pad_iy is not None and pad_ix is not None:
+        tex2[pad_mask] = tex2[pad_iy[pad_mask], pad_ix[pad_mask]]
+    return tex2

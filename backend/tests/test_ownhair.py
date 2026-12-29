@@ -1,0 +1,649 @@
+"""Tests for the standalone own-hair module (vgac/ownhair.py)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from vgac import colourmatch, face, headframe, ownhair, srcproject as sp
+
+
+# --- synthetic mesh and texture builders -----------------------------------------------------------------------------
+
+
+def _make_grid_patch(
+    x_vals: np.ndarray,
+    y_vals: np.ndarray,
+    z_fn,
+    uv_x: tuple[float, float] = (0.1, 0.9),
+    uv_y: tuple[float, float] = (0.1, 0.9),
+    *,
+    flip_normals: bool = False,
+) -> dict[str, np.ndarray]:
+    """Build a triangulated rectangular UV patch in glTF coordinates."""
+    nx, ny = len(x_vals), len(y_vals)
+    gx, gy = np.meshgrid(x_vals, y_vals, indexing="xy")
+    gz = z_fn(gx, gy)
+    verts = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1).astype(np.float64)
+
+    ux = np.linspace(uv_x[0], uv_x[1], nx)
+    uy = np.linspace(uv_y[0], uv_y[1], ny)
+    gux, guy = np.meshgrid(ux, uy, indexing="xy")
+    uv = np.stack([gux.ravel(), guy.ravel()], axis=1).astype(np.float64)
+
+    faces = []
+    for r in range(ny - 1):
+        for c in range(nx - 1):
+            i0 = r * nx + c
+            i1 = i0 + 1
+            i2 = i0 + nx
+            i3 = i2 + 1
+            if flip_normals:
+                faces.append([i0, i2, i1])
+                faces.append([i1, i2, i3])
+            else:
+                faces.append([i0, i1, i2])
+                faces.append([i1, i3, i2])
+    f_arr = np.asarray(faces, dtype=np.int64)
+    return {
+        "verts": verts,
+        "faces": f_arr,
+        "uv": uv,
+        "vnormals": face.smooth_normals(verts, f_arr),
+    }
+
+
+def _merge_parts(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """Concatenate disjoint mesh parts into one mesh dict and recompute seam-welded normals."""
+    verts, faces, uvs = [], [], []
+    offset = 0
+    for p in parts:
+        verts.append(p["verts"])
+        uvs.append(p["uv"])
+        faces.append(p["faces"] + offset)
+        offset += len(p["verts"])
+    v_all = np.vstack(verts)
+    f_all = np.vstack(faces)
+    return {
+        "verts": v_all,
+        "faces": f_all,
+        "uv": np.vstack(uvs),
+        "vnormals": face.smooth_normals(v_all, f_all),
+    }
+
+
+def _make_sphere_mesh(
+    centre: tuple[float, float, float],
+    radius: float,
+    n_lat: int = 16,
+    n_lon: int = 24,
+    *,
+    uv_rect: tuple[float, float, float, float] = (0.05, 0.95, 0.05, 0.95),
+    scale_y: float = 1.0,
+) -> dict[str, np.ndarray]:
+    """Closed UV-sphere mesh with outward normals."""
+    phis = np.linspace(0.08 * np.pi, 0.92 * np.pi, n_lat)
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_lon, endpoint=True)
+    gp, gt = np.meshgrid(phis, thetas, indexing="ij")
+    x = centre[0] + radius * np.sin(gp) * np.sin(gt)
+    y = centre[1] + radius * scale_y * np.cos(gp)
+    z = centre[2] + radius * np.sin(gp) * np.cos(gt)
+    verts = np.stack([x.ravel(), y.ravel(), z.ravel()], axis=1).astype(np.float64)
+
+    u = np.linspace(uv_rect[0], uv_rect[1], n_lon)
+    v = np.linspace(uv_rect[2], uv_rect[3], n_lat)
+    gu, gv = np.meshgrid(u, v, indexing="xy")
+    uv = np.stack([gu.ravel(), gv.ravel()], axis=1).astype(np.float64)
+
+    faces = []
+    for r in range(n_lat - 1):
+        for c in range(n_lon - 1):
+            i0 = r * n_lon + c
+            i1 = i0 + 1
+            i2 = i0 + n_lon
+            i3 = i2 + 1
+            faces.append([i0, i2, i1])
+            faces.append([i1, i2, i3])
+    f_arr = np.asarray(faces, dtype=np.int64)
+    return {
+        "verts": verts,
+        "faces": f_arr,
+        "uv": uv,
+        "vnormals": face.smooth_normals(verts, f_arr),
+    }
+
+
+def _standard_frame() -> headframe.HeadFrame:
+    # Eyes 6.4 cm apart at y = 1.60 m looking along +Z.
+    eyes = np.array([[-0.032, 1.60, 0.0864], [0.032, 1.60, 0.0864]], dtype=np.float64)
+    frame = headframe.head_frame(eyes, yaw_deg=0.0)
+    assert frame is not None
+    return frame
+
+
+def _lab_to_rgb1(L: float, a: float, b: float) -> np.ndarray:
+    return np.clip(colourmatch.from_lab(np.array([L, a, b], dtype=np.float64)), 0.0, 1.0)
+
+
+# --- H1: split hair by builder colour with welded UV seams -------------------------------------------------------------
+
+
+def _build_h1_character() -> tuple[dict[str, np.ndarray], np.ndarray, headframe.HeadFrame, slice]:
+    """Head + torso + crown hair + hanging tail split by a UV seam (separate vertex indices, identical 3D coords)."""
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Crown cap above eye_y - 2.8*iod (covering head), with a UV seam at y = eye_y - 2.8*iod (outside head_region).
+    crown_y = np.linspace(eye_y - 2.8 * iod, eye_y + 1.8 * iod, 11)
+    crown_x = np.linspace(-1.2 * iod, 1.2 * iod, 7)
+    crown = _make_grid_patch(
+        crown_x, crown_y,
+        lambda x, y: cz - 1.5 * iod + 0.02 * (x ** 2),
+        uv_x=(0.05, 0.45), uv_y=(0.55, 0.95),
+    )
+
+    # Hanging hair tail strictly below the head (y <= eye_y - 2.8*iod) sharing the exact seam edge y = eye_y - 2.8*iod,
+    # but placed in a separate UV island so its vertices are NOT shared by index with `crown`.
+    tail_y = np.linspace(eye_y - 6.0 * iod, eye_y - 2.8 * iod, 9)
+    tail = _make_grid_patch(
+        crown_x, tail_y,
+        lambda x, y: cz - 1.5 * iod + 0.02 * (x ** 2),
+        uv_x=(0.55, 0.95), uv_y=(0.55, 0.95),
+    )
+
+    # Face cheeks (+Z side of head) and upper torso chest + lower body (skin coloured).
+    cheek_y = np.linspace(eye_y - 1.4 * iod, eye_y - 0.4 * iod, 5)
+    cheek_x = np.linspace(-0.9 * iod, 0.9 * iod, 5)
+    cheeks = _make_grid_patch(
+        cheek_x, cheek_y,
+        lambda x, y: np.full_like(x, cz + 1.5 * iod),
+        uv_x=(0.05, 0.45), uv_y=(0.05, 0.45),
+    )
+
+    chest_y = np.linspace(eye_y - 4.4 * iod, eye_y - 3.3 * iod, 5)
+    chest_x = np.linspace(-1.0 * iod, 1.0 * iod, 5)
+    chest = _make_grid_patch(
+        chest_x, chest_y,
+        lambda x, y: np.full_like(x, cz + 1.0 * iod),
+        uv_x=(0.55, 0.95), uv_y=(0.05, 0.45),
+    )
+
+    feet_y = np.linspace(0.0, 0.2, 3)
+    feet = _make_grid_patch(
+        np.linspace(-0.2, 0.2, 3), feet_y,
+        lambda x, y: np.full_like(x, cz),
+        uv_x=(0.55, 0.95), uv_y=(0.05, 0.45),
+    )
+
+    mesh = _merge_parts([crown, tail, cheeks, chest, feet])
+    n_crown = len(crown["faces"])
+    n_tail = len(tail["faces"])
+    tail_slice = slice(n_crown, n_crown + n_tail)
+
+    tex = np.zeros((128, 128, 3), dtype=np.float64)
+    hair_rgb = _lab_to_rgb1(42.0, 12.0, 28.0)   # dark blonde/brown builder hair
+    skin_rgb = _lab_to_rgb1(74.0, 12.0, 18.0)   # skin
+    tex[:64, :] = hair_rgb    # top UV half (v in 0.5..1.0 -> rows 0..64)
+    tex[64:, :] = skin_rgb    # bottom UV half (v in 0.0..0.5 -> rows 64..128)
+    return mesh, tex, frame, tail_slice
+
+
+def test_h1_splits_hair_across_welded_uv_seams_and_excludes_skin():
+    mesh, tex, frame, tail_slice = _build_h1_character()
+    split = ownhair.split_hair(mesh, tex, frame)
+
+    # Crown and tail triangles are selected; cheeks, chest, and feet stay False.
+    assert split.mask[:tail_slice.start].all()
+    assert split.mask[tail_slice].all()
+    assert not split.mask[tail_slice.stop:].any()
+
+
+def test_h1_planted_bug_unwelded_seams_fail_to_grow_tail(monkeypatch):
+    mesh, tex, frame, tail_slice = _build_h1_character()
+    # Planted bug: disable position welding so UV seam vertices remain split.
+    monkeypatch.setattr(ownhair, "weld_vertices", lambda verts, tol_frac=1e-5: np.arange(len(verts), dtype=np.int64))
+    broken = ownhair.split_hair(mesh, tex, frame)
+    assert not broken.mask[tail_slice].any()
+
+
+def test_h1_dark_crevices_below_L22_are_not_marked_as_hair():
+    mesh, tex, frame, tail_slice = _build_h1_character()
+    # Paint the bottom of the tail near-black (L < 22) like an eye/crevice shadow.
+    tex_dark = tex.copy()
+    tex_dark[:20, 64:] = _lab_to_rgb1(10.0, 0.0, 0.0)
+    split = ownhair.split_hair(mesh, tex_dark, frame)
+    assert split.mask[tail_slice].sum() < (tail_slice.stop - tail_slice.start)
+
+
+# --- H3: body-then-face fit and 5 mm push-out ------------------------------------------------------------------------
+
+
+def test_h3_body_then_face_fit_handles_head_size_mismatch():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+
+    # Build a synthetic humanoid: torso/legs below eye_y - 3.5*iod + head/face + hair.
+    body = _make_sphere_mesh((0.0, 0.72, cz), 0.22, n_lat=14, n_lon=20, scale_y=3.0)
+    face_shell = _make_sphere_mesh((0.0, frame.eye_y - 0.3 * iod, cz + 0.3 * iod), 1.8 * iod, n_lat=14, n_lon=20)
+    hair_shell = _make_sphere_mesh((0.0, frame.eye_y + 0.2 * iod, cz - 0.4 * iod), 2.1 * iod, n_lat=10, n_lon=14)
+    haired = _merge_parts([body, face_shell, hair_shell])
+    n_body_v = len(body["verts"])
+    n_face_v = len(face_shell["verts"])
+    n_non_hair = len(body["faces"]) + len(face_shell["faces"])
+    hair_mask = np.zeros(len(haired["faces"]), dtype=bool)
+    hair_mask[n_non_hair:] = True
+
+    # Bald build: global scale 1.05 + shift, plus the head is 8% larger relative to the body!
+    angle = np.radians(12.0)
+    rot_true = np.array([[np.cos(angle), 0.0, -np.sin(angle)], [0.0, 1.0, 0.0], [np.sin(angle), 0.0, np.cos(angle)]])
+    shift_true = np.array([0.15, -0.05, 0.22])
+
+    bald_body = _make_sphere_mesh((0.0, 0.72, cz), 0.22, n_lat=14, n_lon=20, scale_y=3.0)
+    bald_face = _make_sphere_mesh((0.0, frame.eye_y - 0.3 * iod, cz + 0.3 * iod), 1.8 * iod * 1.08, n_lat=14, n_lon=20)
+    bald = _merge_parts([bald_body, bald_face])
+    bald["verts"] = 1.05 * (bald["verts"] @ rot_true.T) + shift_true
+    bald["vnormals"] = face.smooth_normals(bald["verts"], bald["faces"])
+
+    fit = ownhair.fit_to_bald(haired, hair_mask, bald, frame)
+    # Face fit adapts to the 8% larger head (1.05 * 1.08 = 1.134) so face_gap_mm stays tiny.
+    assert fit.scale == pytest.approx(1.05 * 1.08, abs=0.025)
+    assert fit.face_gap_mm < 2.5
+
+    # Compare against body-only fit (planted bug: skipping face refinement):
+    from scipy.spatial import cKDTree
+
+    btree = cKDTree(bald["verts"])
+    rest_v = haired["verts"][np.unique(haired["faces"][~hair_mask])]
+    body_pts = rest_v[rest_v[:, 1] < frame.eye_y - 3.5 * iod]
+    s_b, r_b, t_b, _ = ownhair.icp_fit(body_pts, bald["verts"], btree, 1.05, np.eye(3), shift_true, iters=40, keep=0.8)
+    face_pts = haired["verts"][n_body_v : n_body_v + n_face_v]
+    d_body_only, _ = btree.query(s_b * (face_pts @ r_b.T) + t_b)
+    body_only_mm = float(np.median(d_body_only)) * ownhair.real_scale(haired["verts"]) * 1000.0
+    assert body_only_mm > 5.0
+    assert fit.face_gap_mm < body_only_mm * 0.4
+
+
+def test_h3_push_outside_head_enforces_5mm_clearance():
+    bald = _make_sphere_mesh((0.0, 1.6, 0.0), 0.12, n_lat=20, n_lon=32)
+    real_b = 1.0  # 1 mesh unit = 1 metre
+    # Test vertices: one deep inside (-0.01 m), one too close (+0.002 m), one far outside (+0.025 m).
+    verts = np.array([
+        [0.0, 1.6, 0.12 - 0.010],
+        [0.0, 1.6, 0.12 + 0.002],
+        [0.0, 1.6, 0.12 + 0.025],
+    ], dtype=np.float64)
+
+    pushed_v, count = ownhair.push_outside_head(verts, bald, real_b)
+    assert count == 2
+    from scipy.spatial import cKDTree
+
+    _, j = cKDTree(bald["verts"]).query(pushed_v)
+    depths = ((pushed_v - bald["verts"][j]) * bald["vnormals"][j]).sum(axis=1)
+    assert depths[0] == pytest.approx(ownhair.MIN_PUSH_M, abs=1e-4)
+    assert depths[1] == pytest.approx(ownhair.MIN_PUSH_M, abs=1e-4)
+    assert np.allclose(pushed_v[2], verts[2])
+
+    # Planted-bug check: with push disabled, inside/close vertices fail the 5 mm clearance invariant.
+    unpushed_depths = ((verts - bald["verts"][j]) * bald["vnormals"][j]).sum(axis=1)
+    assert (unpushed_depths[:2] < ownhair.MIN_PUSH_M).all()
+
+
+# --- H4 + H5: scalp map and hair-print lining ------------------------------------------------------------------------
+
+
+def test_h4_h5_scalp_map_lines_scalp_darkens_20_percent_and_keeps_neck_skin():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Bald surface: scalp at top/back, neck below eye_y - 1.3*iod, face front below eye_y + 0.4*iod.
+    # Use a back+top cylinder/patch spanning from neck up to crown.
+    bald_back = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 11),
+        np.linspace(eye_y - 2.2 * iod, eye_y + 1.8 * iod, 21),
+        lambda x, y: np.full_like(x, cz - 1.4 * iod),
+        uv_x=(0.05, 0.95), uv_y=(0.05, 0.95),
+        flip_normals=True,
+    )
+    bald_tex = np.full((128, 128, 3), 0.75, dtype=np.float64)  # uniform skin tone
+
+    # Hair covering BOTH the scalp AND hanging right over the neck!
+    hair_over = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 11),
+        np.linspace(eye_y - 2.2 * iod, eye_y + 1.8 * iod, 21),
+        lambda x, y: np.full_like(x, cz - 1.4 * iod - 0.008),
+        uv_x=(0.05, 0.95), uv_y=(0.05, 0.95),
+        flip_normals=True,
+    )
+    hair_rgb = np.array([0.40, 0.25, 0.15], dtype=np.float64)
+    hair_tex = np.full((128, 128, 3), hair_rgb, dtype=np.float64)
+    opacity = np.full((128, 128), 255, dtype=np.uint8)
+    real_b = 1.0
+
+    res = ownhair.build_scalp_lining(bald_back, bald_tex, frame, hair_over, hair_tex, opacity, real_b)
+    assert res.lined_count > 0 and res.lining_tris > 0
+
+    ab = sp.Atlas(bald_back, 128)
+    # Scalp texels at the back crown (hgt > 0.5) are lined at 0.8 * hair_rgb (20% darker).
+    crown_px = ab.pos[:, 1] > eye_y + 0.5 * iod
+    crown_cols = res.bald_texture.reshape(-1, 3)[ab.idx[crown_px]]
+    assert np.allclose(crown_cols, 0.8 * hair_rgb, atol=0.02)
+
+    # Neck texels below nape hairline (hgt < -1.3) stay skin, even though hair hangs 8 mm behind them.
+    neck_px = ab.pos[:, 1] < eye_y - 1.3 * iod
+    neck_cols = res.bald_texture.reshape(-1, 3)[ab.idx[neck_px]]
+    assert np.allclose(neck_cols, 0.75, atol=1e-6)
+
+    # Liner triangles are lifted outward by LINING_LIFT_M (2 mm) along bald normals.
+    used_lv = np.unique(res.liner_mesh["faces"])
+    lift = ((res.liner_mesh["verts"][used_lv] - bald_back["verts"][used_lv]) * bald_back["vnormals"][used_lv]).sum(axis=1)
+    assert np.allclose(lift, ownhair.LINING_LIFT_M, atol=1e-6)
+
+
+# --- H6: two-ring edge + texel-level alpha cutout --------------------------------------------------------------------
+
+
+def test_h6_two_ring_alpha_cutout_face_clearing_and_4px_bleed():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Front-facing grid from chest up to crown, with a hair lock on the upper-left/centre and skin elsewhere.
+    # Hair triangles sit at y >= eye_y + 0.5*iod (plus a front strand dropping to eye_y - 0.1*iod at x=0).
+    x_vals = np.linspace(-1.5 * iod, 1.5 * iod, 13)
+    y_vals = np.linspace(eye_y - 4.5 * iod, eye_y + 1.8 * iod, 25)
+    mesh = _make_grid_patch(
+        x_vals, y_vals,
+        lambda x, y: np.full_like(x, cz + 1.6 * iod),
+        uv_x=(0.15, 0.85), uv_y=(0.15, 0.85),
+    )
+
+    t_size = 128
+    built_tex = np.full((t_size, t_size, 3), _lab_to_rgb1(72.0, 12.0, 18.0), dtype=np.float64)  # skin
+    hair_b_rgb = _lab_to_rgb1(32.0, 10.0, 22.0)
+    # Paint hair onto the top half of UV (y >= eye_y + 0.5*iod -> v >= 0.78, row <= 32) plus one front lock down to row 56.
+    built_tex[:32, :] = hair_b_rgb
+    built_tex[32:56, 54:74] = hair_b_rgb
+    painted_tex = built_tex.copy()
+
+    split = ownhair.split_hair(mesh, built_tex, frame)
+    assert split.mask.any() and (~split.mask).any()
+
+    # Render a head close-up where the front lock is painted as skin (face revealed by head picture).
+    cam = face.Camera(target=np.array([frame.centre[0], eye_y, cz]), yaw_deg=0.0, scale=6.0 * iod, size=128)
+    head_pic = sp.render_colour(sp.Raster(mesh, cam), np.full_like(painted_tex, _lab_to_rgb1(72.0, 12.0, 18.0)), bg=0.82)
+    obs = ownhair.HeadViewObservation(camera=cam, image=head_pic)
+
+    res = ownhair.build_opacity_map(mesh, built_tex, painted_tex, split, frame, head_views=[obs])
+    assert res.piece_mask.sum() > split.mask.sum()
+    assert res.cleared_front_count > 0
+
+    # Verify 4-texel bleed outside the hair UV island (label == 0 within distance <= 4 gets non-zero opacity from opaque edge).
+    assert (res.opacity[res.pad_mask] > 0).any()
+    from scipy import ndimage
+
+    dist_o = ndimage.distance_transform_edt(res.label == 0)
+    far_outside = (res.label == 0) & (dist_o > 5.0)
+    assert (res.opacity[far_outside] == 0).all()
+
+
+# --- H7: paint transfer, non-hair fill, and 4-texel bleed ------------------------------------------------------------
+
+
+def test_h7_transfers_painted_colour_fills_patches_and_bleeds_4_texels():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Hair mesh extending from crown (above eye_y + 0.5*iod) down below crown.
+    mesh = _make_grid_patch(
+        np.linspace(-1.2 * iod, 1.2 * iod, 13),
+        np.linspace(eye_y - 2.5 * iod, eye_y + 1.8 * iod, 17),
+        lambda x, y: np.full_like(x, cz - 1.4 * iod),
+        uv_x=(0.2, 0.8), uv_y=(0.2, 0.8),
+        flip_normals=True,
+    )
+    t_size = 128
+    # Builder colour is blonde (would crush if shifted uniformly), finished paint is chestnut brown.
+    built_tex = np.full((t_size, t_size, 3), _lab_to_rgb1(65.0, 5.0, 35.0), dtype=np.float64)
+    brown_lab = np.array([28.0, 14.0, 20.0])
+    brown_rgb = _lab_to_rgb1(*brown_lab)
+    painted_tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    # UV rect (0.2, 0.8) maps to pixels [25.6..102.4]; fill strictly inside the rasterized island [26:102, 26:102].
+    painted_tex[26:102, 26:102] = brown_rgb
+
+    # Plant non-hair defects inside the opaque hair island:
+    # 1. Pale skin patch (L = 68 > 55)
+    painted_tex[30:38, 30:38] = _lab_to_rgb1(68.0, 12.0, 18.0)
+    # 2. Olive patch (L = 44 > 38, b = brown_b + 20 > brown_b + 12)
+    painted_tex[50:58, 30:38] = _lab_to_rgb1(44.0, -5.0, brown_lab[2] + 20.0)
+    # 3. Below-crown bright patch (L = 38 > p90 + 6 = 34, y < eye_y + 0.5*iod -> lower UV rows ~70..95)
+    painted_tex[80:88, 60:68] = _lab_to_rgb1(40.0, 12.0, 18.0)
+    # 4. Uncoloured grey-blue inner-wall patch (low chroma, b < hair_b - 8)
+    painted_tex[40:48, 70:78] = _lab_to_rgb1(35.0, 0.0, brown_lab[2] - 15.0)
+
+    split = ownhair.HairSplit(
+        mask=np.ones(len(mesh["faces"]), dtype=bool),
+        hair_colour=face.to_lab(built_tex[:1, :1])[0, 0],
+        face_colour=np.array([70.0, 10.0, 15.0]),
+        body_colour=np.array([70.0, 10.0, 15.0]),
+        neighbours=ownhair.triangle_neighbours(mesh["faces"], ownhair.weld_vertices(mesh["verts"])),
+        weld=ownhair.weld_vertices(mesh["verts"]),
+    )
+    at = sp.Atlas(mesh, t_size)
+    op_res = ownhair.build_opacity_map(mesh, built_tex, painted_tex, split, frame, atlas=at)
+    col_res = ownhair.colour_hair_from_paint(painted_tex, op_res, at, frame)
+
+    assert col_res.filled_count > 0
+    # All four planted defects inside the island are replaced with chestnut brown.
+    for r0, c0 in ((34, 34), (54, 34), (84, 64), (44, 74)):
+        lab_out = face.to_lab(col_res.texture[r0:r0 + 1, c0:c0 + 1])[0, 0]
+        assert np.linalg.norm(lab_out - brown_lab) < 5.0
+
+    # 4-texel island bleed populated pad_mask with brown, while far outside stayed 0.
+    assert np.allclose(col_res.texture[op_res.pad_mask], brown_rgb, atol=0.05)
+    from scipy import ndimage
+
+    far_out = (op_res.label == 0) & (ndimage.distance_transform_edt(op_res.label == 0) > 5.0)
+    assert np.allclose(col_res.texture[far_out], 0.0)
+
+    # Planted-bug check: with bleed_px=0, the border 1..4 px outside the island stays black (0.0).
+    no_bleed = ownhair.colour_hair_from_paint(painted_tex, op_res, at, frame, bleed_px=0)
+    assert np.allclose(no_bleed.texture[op_res.pad_mask], 0.0)
+
+
+# --- H8: hair flow map and combing -----------------------------------------------------------------------------------
+
+
+def test_h8_flow_and_combing_smear_along_strands():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Hair sheet hanging vertically from root (eye_y + 1.0*iod) down to (eye_y - 4.0*iod).
+    mesh = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 25),
+        np.linspace(eye_y - 4.0 * iod, eye_y + 1.0 * iod, 49),
+        lambda x, y: np.full_like(x, cz - 1.4 * iod),
+        uv_x=(0.1, 0.9), uv_y=(0.1, 0.9),
+        flip_normals=True,
+    )
+    t_size = 128
+    # Vertical stripes + a horizontal bright blotch across the middle rows.
+    tex = np.full((t_size, t_size, 3), 0.25, dtype=np.float64)
+    for col in range(10, 118, 8):
+        tex[:, col:col + 4] = 0.45
+    blotch_before = tex[62:66, 30:98].copy()
+    tex[62:66, 30:98] = 0.85
+
+    opacity = np.full((t_size, t_size), 255, dtype=np.uint8)
+    at = sp.Atlas(mesh, t_size)
+    flow = ownhair.compute_hair_flow(mesh, tex, opacity, frame, real=1.0, atlas=at)
+
+    assert flow.root_mask.any() and (~flow.root_mask).any()
+    assert flow.reached_mask.all()
+    # Off the head roots, geodesic flow runs vertically downward (|y| dominant).
+    off_root = ~flow.root_mask
+    assert np.median(np.abs(flow.directions[off_root, 1])) > 0.85
+
+    combed, grain = ownhair.comb_hair(tex, opacity, flow, at)
+    assert len(grain) == len(flow.points_m)
+    # Combing smears the horizontal blotch along the vertical flow, reducing its peak lightness.
+    assert combed[64, 64, 0] < 0.72
+    # Neighbours along the vertical flow (rows) correlate more tightly than across (cols).
+    inner = combed[24:104, 24:104, 0]
+    diff_along_flow = np.abs(np.diff(inner, axis=0)).mean()
+    diff_across_flow = np.abs(np.diff(inner, axis=1)).mean()
+    assert diff_along_flow < diff_across_flow * 0.6
+
+
+# --- H10: Taubin smoothing with sliding open edges + one-hair-colour pull --------------------------------------------
+
+
+def test_h10_taubin_smooths_without_shrinking_and_slides_open_edges():
+    bald = _make_sphere_mesh((0.0, 1.6, 0.0), 0.10, n_lat=16, n_lon=24)
+    real_b = 1.0
+
+    # Hair sheet well off the head (z = -0.15) with a jagged boundary edge and an interior bump.
+    xs = np.linspace(-0.08, 0.08, 17)
+    ys = np.linspace(1.40, 1.60, 17)
+    piece = _make_grid_patch(xs, ys, lambda x, y: np.full_like(x, -0.15), flip_normals=True)
+
+    # Plant an interior spike at centre and a zig-zag wave along the bottom open edge (row 0).
+    nx = len(xs)
+    centre_idx = (len(ys) // 2) * nx + (nx // 2)
+    piece["verts"][centre_idx, 2] -= 0.025
+    bottom_edge = np.arange(nx)
+    orig_y_bottom = float(piece["verts"][bottom_edge, 1].mean())
+    piece["verts"][bottom_edge[1:-1:2], 1] -= 0.012
+    piece["verts"][bottom_edge[2:-1:2], 1] += 0.012
+    piece["vnormals"] = face.smooth_normals(piece["verts"], piece["faces"])
+
+    smoothed, moved_m = ownhair.smooth_hair_shape(piece, bald, real_b)
+    assert len(moved_m) > 0
+    # Interior spike is smoothed down, while mean sheet position does not drift/shrink.
+    assert abs(smoothed["verts"][centre_idx, 2] - (-0.15)) < 0.012
+    # Bottom open edge straightens its zig-zag along Y without retracting inward toward Y > 1.40!
+    bottom_y = smoothed["verts"][bottom_edge[1:-1], 1]
+    assert np.std(bottom_y) < 0.004
+    assert abs(float(bottom_y.mean()) - orig_y_bottom) < 0.002
+
+    # Near-head vertices (< 12 mm) smooth less than off-head vertices, and push-out keeps >= 5 mm clearance.
+    close_piece = _make_grid_patch(
+        np.linspace(-0.04, 0.04, 9),
+        np.linspace(1.56, 1.64, 9),
+        lambda x, y: np.full_like(x, 0.095),  # slightly inside radius 0.10 sphere at z~0.10
+    )
+    close_smoothed, _ = ownhair.smooth_hair_shape(close_piece, bald, real_b)
+    from scipy.spatial import cKDTree
+
+    _, j = cKDTree(bald["verts"]).query(close_smoothed["verts"])
+    depths = ((close_smoothed["verts"] - bald["verts"][j]) * bald["vnormals"][j]).sum(axis=1)
+    assert depths.min() >= ownhair.MIN_PUSH_M - 5e-4
+
+
+def test_h10_unify_hair_colour_pulls_chroma_and_highlights():
+    mesh = _make_grid_patch(np.linspace(-0.1, 0.1, 9), np.linspace(1.4, 1.6, 9), lambda x, y: np.zeros_like(x))
+    t_size = 64
+    tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    # Fill island with varied chroma around median (L=35, a=10, b=15) plus bright highlight outliers (L=75).
+    rng = np.random.default_rng(42)
+    lab_in = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    lab_in[..., 0] = 35.0 + rng.uniform(-3.0, 3.0, (t_size, t_size))
+    lab_in[..., 1] = 10.0 + rng.uniform(-12.0, 12.0, (t_size, t_size))
+    lab_in[..., 2] = 15.0 + rng.uniform(-12.0, 12.0, (t_size, t_size))
+    lab_in[:10, :10, 0] = 75.0
+    tex = np.clip(colourmatch.from_lab(lab_in), 0.0, 1.0)
+    opacity = np.full((t_size, t_size), 255, dtype=np.uint8)
+    at = sp.Atlas(mesh, t_size)
+
+    out = ownhair.unify_hair_colour(tex, opacity, at)
+    lab_before = face.to_lab(tex.reshape(-1, 1, 3)[at.idx].reshape(1, -1, 3))[0]
+    lab_after = face.to_lab(out.reshape(-1, 1, 3)[at.idx].reshape(1, -1, 3))[0]
+
+    med_ab = np.median(lab_before[:, 1:], axis=0)
+    spread_before = np.linalg.norm(lab_before[:, 1:] - med_ab, axis=1).mean()
+    spread_after = np.linalg.norm(lab_after[:, 1:] - np.median(lab_after[:, 1:], axis=0), axis=1).mean()
+    assert spread_after < spread_before * 0.35
+
+    p90_before = float(np.percentile(lab_before[:, 0], 90))
+    assert lab_after[:, 0].max() < lab_before[:, 0].max() - 15.0
+    assert lab_after[:, 0].max() == pytest.approx(p90_before + 0.3 * (lab_before[:, 0].max() - p90_before), abs=1.5)
+
+
+def test_no_h9_or_density_tatter_removal_built():
+    names = " ".join(dir(ownhair)).lower()
+    for forbidden in ("ribbon", "tatter", "strand_tip"):
+        assert forbidden not in names
+
+
+def test_extract_opaque_hair_mesh_drops_clear_tris_and_loose_bits():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Main hair sheet (>= 150 tris) + a small disconnected loose bit (8 tris) + a clear strip.
+    main_patch = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 11),
+        np.linspace(eye_y - 1.0 * iod, eye_y + 1.0 * iod, 11),
+        lambda x, y: np.full_like(x, cz - 1.5 * iod),
+        uv_x=(0.1, 0.45), uv_y=(0.55, 0.9),
+    )  # 200 tris
+    loose_bit = _make_grid_patch(
+        np.linspace(1.5 * iod, 1.8 * iod, 3),
+        np.linspace(eye_y - 0.5 * iod, eye_y, 3),
+        lambda x, y: np.full_like(x, cz - 1.5 * iod),
+        uv_x=(0.55, 0.65), uv_y=(0.55, 0.65),
+    )  # 8 tris
+    clear_patch = _make_grid_patch(
+        np.linspace(-0.5 * iod, 0.5 * iod, 3),
+        np.linspace(eye_y - 2.0 * iod, eye_y - 1.5 * iod, 3),
+        lambda x, y: np.full_like(x, cz - 1.5 * iod),
+        uv_x=(0.55, 0.85), uv_y=(0.1, 0.3),
+    )  # 8 tris in clear UV region
+    haired = _merge_parts([main_patch, loose_bit, clear_patch])
+    bald = _make_sphere_mesh((0.0, eye_y, cz), 0.08, n_lat=10, n_lon=12)
+
+    t_size = 128
+    opacity = np.zeros((t_size, t_size), dtype=np.uint8)
+    opacity[:64, :] = 255  # top UV half opaque (main + loose_bit), bottom UV half clear (clear_patch)
+    label = (opacity > 0).astype(np.uint8)
+    split = ownhair.HairSplit(
+        mask=np.ones(len(haired["faces"]), dtype=bool),
+        hair_colour=np.array([30.0, 10.0, 15.0]),
+        face_colour=np.array([70.0, 10.0, 15.0]),
+        body_colour=np.array([70.0, 10.0, 15.0]),
+        neighbours=ownhair.triangle_neighbours(haired["faces"], ownhair.weld_vertices(haired["verts"])),
+        weld=ownhair.weld_vertices(haired["verts"]),
+    )
+    op_res = ownhair.OpacityResult(
+        opacity=opacity,
+        label=label,
+        piece_mask=np.ones(len(haired["faces"]), dtype=bool),
+        rim_mask=np.zeros(len(haired["faces"]), dtype=bool),
+        pad_mask=np.zeros((t_size, t_size), dtype=bool),
+        pad_iy=np.zeros((t_size, t_size), dtype=np.int64),
+        pad_ix=np.zeros((t_size, t_size), dtype=np.int64),
+        hair_lab=np.array([30.0, 10.0, 15.0]),
+        cleared_front_count=0,
+    )
+    fit = ownhair.BaldFit(
+        scale=1.0,
+        rotation=np.eye(3),
+        translation=np.zeros(3),
+        bald_frame=frame,
+        real_b=1.0,
+        body_gap_mm=0.0,
+        face_gap_mm=0.0,
+    )
+    piece, _ = ownhair.extract_opaque_hair_mesh(haired, fit, bald, op_res, split, frame)
+    assert len(piece["faces"]) == len(main_patch["faces"])
+

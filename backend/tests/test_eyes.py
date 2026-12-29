@@ -263,3 +263,132 @@ def _glb_json(path):
     data = path.read_bytes()
     jlen = struct.unpack_from("<I", data, 12)[0]
     return json.loads(data[20:20 + jlen])
+
+
+def _glb_material_image(path, material_name, slot):
+    """Read an embedded image (RGB array) from a GLB material's texture slot."""
+    import io
+    import struct
+
+    data = path.read_bytes()
+    jlen = struct.unpack_from("<I", data, 12)[0]
+    gltf = json.loads(data[20:20 + jlen])
+    bin_data = data[20 + jlen + 8:]
+    mat = next(m for m in gltf["materials"] if m.get("name") == material_name)
+    if slot in ("baseColorTexture", "metallicRoughnessTexture"):
+        ref = (mat.get("pbrMetallicRoughness") or {}).get(slot)
+    else:
+        ref = mat.get(slot)
+    if not ref:
+        return None
+    tex = gltf["textures"][ref["index"]]
+    view = gltf["bufferViews"][gltf["images"][tex["source"]]["bufferView"]]
+    raw = bin_data[view.get("byteOffset", 0):view.get("byteOffset", 0) + view["byteLength"]]
+    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+
+
+def _run_add_eyes_case(tmp_path, monkeypatch, own):
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+    from vgac import face, lidfins, srcproject
+    from vgac.stages import prep as prep_stage
+
+    exe = machine_tools.blender()
+    if exe is None:
+        pytest.skip("Blender not found")
+    glb = tmp_path / "prep.glb"
+    base_job = _tube_socket(glb)
+    maps_dir = tmp_path / "maps"
+    maps_dir.mkdir()
+    maps = {}
+    for key, col in (("base_color", (180, 140, 120)), ("metallic", (0, 0, 0)),
+                     ("roughness", (128, 128, 128)), ("ao", (255, 255, 255)), ("normal", (128, 128, 255))):
+        p = maps_dir / f"{key}.png"
+        Image.new("RGB", (64, 64), col).save(p)
+        maps[key] = p
+    picture = np.full((eyes.RENDER, eyes.RENDER, 3), 0.7, dtype=np.float64)
+    # Paint distinct iris/white pixels inside the picture where the two eyes sample
+    px_m = 0.0002
+    planned_eyes = []
+    for eye in base_job["eyes"]:
+        cu, cv = eye["centre"]
+        cx, cy = eyes.RENDER / 2 + cu / px_m, eyes.RENDER / 2 - cv / px_m
+        ring_c = _ring(cx, cy, eye["width"] / (2 * px_m), 0.006 / px_m)
+        picture[int(cy) - 18:int(cy) + 18, int(cx) - 18:int(cx) + 18] = (0.15, 0.45, 0.85)
+        outline = [[(z.real - eyes.RENDER / 2) * px_m, -(z.imag - eyes.RENDER / 2) * px_m] for z in ring_c]
+        ic = complex(cx, cy)
+        q_iris = np.array([ic, ic + 6, ic - 6, ic + 6j, ic - 6j])
+        planned_eyes.append({
+            "outline": outline, "centre": [cu, cv], "iris": [cu, cv], "iris_radius": 6 * px_m,
+            "width": eye["width"], "half": eye["half"], "lid": eye["lid"],
+            "paint": {"s": 1.0 + 0j, "t": 0j, "ring": ring_c, "picture_iris": q_iris, "outline_px": ring_c,
+                      "iris_px": (ic, 6.0), "centre_px": ic, "half_px": eye["half"] / px_m},
+        })
+    planned = {"ok": True, "reason": None, "camera": base_job["camera"], "eyes": planned_eyes,
+               "render": picture, "px_m": px_m, "mesh": face.load_mesh(glb)}
+    cutout = tmp_path / "cutout.png"
+    Image.fromarray((picture * 255).astype(np.uint8)).save(cutout)
+
+    monkeypatch.setattr(lidfins, "needed", lambda *a, **k: None)
+    monkeypatch.setattr(srcproject, "pass_picture", lambda sc: cutout)
+    monkeypatch.setattr(eyes, "framed_picture", lambda *a, **k: picture)
+    monkeypatch.setattr(eyes, "plan", lambda *a, **k: planned)
+    room_rects = [[0.7, 0.7, 0.08], [0.8, 0.7, 0.08], [0.7, 0.85, 0.02], [0.8, 0.85, 0.02]]
+    monkeypatch.setattr(eyes, "place", lambda uvmesh, tex: None if own else room_rects)
+
+    prep_dir = tmp_path / "prep"
+    prep_dir.mkdir()
+    registered, metrics = {}, {}
+
+    async def run_blender(script, args, log_name=None, timeout=None):
+        script_path = Path(mesh_work.__file__).parent / script
+        proc = subprocess.run([str(exe), "-b", "--python-exit-code", "1", "--python", str(script_path), "--",
+                               *[str(a) for a in args]], capture_output=True, text=True, timeout=600)
+        assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+
+    sc = SimpleNamespace(
+        dir=prep_dir,
+        settings=SimpleNamespace(blender_timeout_seconds=600),
+        version=SimpleNamespace(metrics={"triangles": 100}),
+        progress=lambda *a, **k: None,
+        set_metrics=lambda **kw: metrics.update(kw),
+        register=lambda k, p: registered.__setitem__(k, Path(p)),
+        blender=run_blender,
+    )
+    out_maps = asyncio.run(prep_stage.add_eyes(sc, glb, maps, 0.0, 256, {}))
+    return glb, out_maps, registered, metrics
+
+
+def test_own_path_prep_glb_attaches_eye_textures_to_vgac_eyes(tmp_path, monkeypatch):
+    glb, _out_maps, registered, metrics = _run_add_eyes_case(tmp_path, monkeypatch, own=True)
+    assert metrics["eyes"]["ran"] and metrics["eyes"]["texture"] == "own"
+    assert "eye_base_color" in registered and "eye_orm" in registered
+    gltf = _glb_json(glb)
+    names = [m.get("name", "") for m in gltf["materials"]]
+    assert mesh_work.EYE_MATERIAL in names, names
+    base_arr = _glb_material_image(glb, mesh_work.EYE_MATERIAL, "baseColorTexture")
+    mr_arr = _glb_material_image(glb, mesh_work.EYE_MATERIAL, "metallicRoughnessTexture")
+    occ_arr = _glb_material_image(glb, mesh_work.EYE_MATERIAL, "occlusionTexture")
+    assert base_arr is not None, "vgac_eyes in prep.glb lacks eye_base_color.png"
+    assert mr_arr is not None and occ_arr is not None, "vgac_eyes in prep.glb lacks eye_orm.png"
+    exp_base = np.asarray(Image.open(registered["eye_base_color"]).convert("RGB"))
+    exp_orm = np.asarray(Image.open(registered["eye_orm"]).convert("RGB"))
+    np.testing.assert_array_equal(base_arr, exp_base)
+    np.testing.assert_array_equal(mr_arr, exp_orm)
+    np.testing.assert_array_equal(occ_arr, exp_orm)
+
+
+def test_room_path_prep_glb_keeps_eyes_on_shared_body_texture(tmp_path, monkeypatch):
+    glb, out_maps, registered, metrics = _run_add_eyes_case(tmp_path, monkeypatch, own=False)
+    assert metrics["eyes"]["ran"] and metrics["eyes"]["texture"] == "body"
+    assert "eye_base_color" not in registered and "eye_orm" not in registered
+    gltf = _glb_json(glb)
+    names = [m.get("name", "") for m in gltf["materials"]]
+    assert len(names) == 1 and mesh_work.EYE_MATERIAL not in names, names
+    body_tex = _glb_material_image(glb, names[0], "baseColorTexture")
+    assert body_tex is not None
+    # The eye square [0.7..0.78, v=0.7..0.78] is rows ~14..19, cols ~45..50 in a 64x64 map
+    patch = body_tex[15:18, 46:49]
+    assert not np.all(patch == [180, 140, 120]), "shared body texture has no painted eyes"
+    assert (out_maps["base_color"]).is_file()

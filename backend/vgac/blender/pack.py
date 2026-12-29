@@ -215,14 +215,28 @@ def _is_eye_slot(m):
     return m is not None and m.name.startswith(EYE_MATERIAL)
 
 
+def _material_has_textures(m):
+    return m is not None and m.use_nodes and any(n.type == "TEX_IMAGE" and n.image is not None for n in m.node_tree.nodes)
+
+
+eye_source_mat = None  # existing vgac_eyes material from prep.glb when it already carries eye textures
+
+
 def mark_eye_faces(target, path=None):
     """Flag the target's faces that the clean-up gave the eyes' material: a face attribute vgac_eye, set from the
     faces' material in the GLB at path (nearest face, as the UVs are) or from the target's own material slots. Kept
-    through the hair join and the layout, then applied by apply_eye_slot. -> report dict."""
+    through the hair join and the layout, then applied by apply_eye_slot. Also retains prep.glb's textured eye material
+    so export can reuse it without reloading eye textures. -> report dict."""
+    global eye_source_mat
     td = target.data
     if path is None:
         slots = [i for i, m in enumerate(td.materials) if _is_eye_slot(m)]
         flags = [p.material_index in slots for p in td.polygons]
+        for i in slots:
+            if _material_has_textures(td.materials[i]):
+                eye_source_mat = td.materials[i]
+                eye_source_mat.use_fake_user = True
+                break
         src_info = {"source": "slots"}
     else:
         before = set(bpy.data.objects)
@@ -236,6 +250,11 @@ def mark_eye_faces(target, path=None):
             sd = src_o.data
             is_eye = [_is_eye_slot(sd.materials[p.material_index]) if p.material_index < len(sd.materials) else False
                       for p in sd.polygons]
+            for m in sd.materials:
+                if _is_eye_slot(m) and _material_has_textures(m):
+                    eye_source_mat = m
+                    eye_source_mat.use_fake_user = True
+                    break
             sc, ss = _box(src_o)
             tc, ts = _box(target)
             sw, tw = src_o.matrix_world, target.matrix_world
@@ -260,12 +279,14 @@ def mark_eye_faces(target, path=None):
 
 eye_slot = None  # the eye material's slot index in the body, once apply_eye_slot has made one
 eye_placeholder = None  # the slot's placeholder material (the GLB and FBX carry it when the eye maps are not given)
+eye_reused = None  # the textured eye material reused from prep.glb
 
 
 def apply_eye_slot(target):
-    """Give the flagged faces their own material slot, after the hair (which keeps slots 0 and 1). The slot holds a
-    placeholder until the export gives it the eye maps. -> report dict."""
-    global eye_slot, eye_placeholder
+    """Give the flagged faces their own material slot, after the hair (which keeps slots 0 and 1). Reuses prep.glb's
+    textured eye material when present (unless --eye-base-color/--eye-orm override it); otherwise holds a placeholder
+    until export builds one from the eye maps. -> report dict."""
+    global eye_slot, eye_placeholder, eye_reused
     attr = target.data.attributes.get("vgac_eye")
     if attr is None:
         return {"eye_faces": 0}
@@ -273,10 +294,19 @@ def apply_eye_slot(target):
     target.data.attributes.remove(attr)
     if not any(flags):
         return {"eye_faces": 0}
+    for i in range(len(target.data.materials) - 1, -1, -1):
+        if _is_eye_slot(target.data.materials[i]):
+            target.data.materials.pop(index=i)
     while not target.data.materials:
         target.data.materials.append(None)
-    eye_placeholder = bpy.data.materials.new(name + "_Eyes_slot")  # the GLB's eye material is named <name>_Eyes
-    target.data.materials.append(eye_placeholder)
+    if _material_has_textures(eye_source_mat) and not (eye_base and eye_orm):
+        eye_reused = eye_source_mat
+        eye_reused.use_fake_user = False
+        eye_reused.name = name + "_Eyes"
+        target.data.materials.append(eye_reused)
+    else:
+        eye_placeholder = bpy.data.materials.new(name + "_Eyes_slot")  # the GLB's eye material is named <name>_Eyes
+        target.data.materials.append(eye_placeholder)
     eye_slot = len(target.data.materials) - 1
     for poly, f in zip(target.data.polygons, flags):
         if f:
@@ -996,58 +1026,10 @@ if "fbx" in formats:
     report["fbx"] = fbx
 
 
-def _image(path, colorspace):
-    img = bpy.data.images.load(path, check_existing=True)
-    img.colorspace_settings.name = colorspace
-    return img
-
-
-def _tex_node(nt, path, colorspace):
-    t = nt.nodes.new("ShaderNodeTexImage")
-    t.image = _image(path, colorspace)
-    return t
-
-
 def build_material(tex_base=tex_base, tex_normal=tex_normal, tex_orm=tex_orm, mat_name=None, alpha=False, tex_emit=""):
-    """Principled BSDF the glTF exporter reads: base colour, normal map, and one ORM image whose G drives roughness,
-    B metallic and R occlusion (through the 'glTF Material Output' group), so the GLB references the ORM texture as
-    both metallicRoughnessTexture and occlusionTexture. tex_emit (scenery's glow map) drives Emission Color at strength 1, so the
-    GLB gets an emissiveTexture and emissiveFactor. The hair's own material is built the same way from its maps."""
-    have = [p for p in (tex_base, tex_normal, tex_orm, tex_emit) if p and os.path.isfile(p)]
-    if not have:
-        return None
-    mat = bpy.data.materials.new(mat_name or (name + "_mat"))
-    mat.use_nodes = True
-    nt = mat.node_tree
-    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
-    if tex_base and os.path.isfile(tex_base):
-        t = _tex_node(nt, tex_base, "sRGB")
-        nt.links.new(t.outputs["Color"], bsdf.inputs["Base Color"])
-        if alpha:  # library hair cards: the texture's alpha cuts the cards out (the GLB gets alphaMode MASK below)
-            nt.links.new(t.outputs["Alpha"], bsdf.inputs["Alpha"])
-    if tex_normal and os.path.isfile(tex_normal):
-        t = _tex_node(nt, tex_normal, "Non-Color")
-        nm = nt.nodes.new("ShaderNodeNormalMap")
-        nt.links.new(t.outputs["Color"], nm.inputs["Color"])
-        nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
-    if tex_emit and os.path.isfile(tex_emit):
-        t = _tex_node(nt, tex_emit, "sRGB")
-        nt.links.new(t.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = 1.0
-    if tex_orm and os.path.isfile(tex_orm):
-        t = _tex_node(nt, tex_orm, "Non-Color")
-        sep = nt.nodes.new("ShaderNodeSeparateColor")
-        nt.links.new(t.outputs["Color"], sep.inputs["Color"])
-        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
-        nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
-        group = bpy.data.node_groups.get("glTF Material Output")
-        if group is None:
-            group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
-            group.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
-        g = nt.nodes.new("ShaderNodeGroup")
-        g.node_tree = group
-        nt.links.new(sep.outputs["Red"], g.inputs["Occlusion"])
-    return mat
+    """Principled BSDF the glTF exporter reads (via _common.build_pbr_material)."""
+    return _common.build_pbr_material(mat_name or (name + "_mat"), tex_base=tex_base, tex_normal=tex_normal,
+                                      tex_orm=tex_orm, alpha=alpha, tex_emit=tex_emit)
 
 
 def export_glb(path, objects, animations=True):
@@ -1072,14 +1054,21 @@ if "glb" in formats:
             m.name = m.name + "_slot"  # the FBX already carries these names; the GLB's textured materials take them
     mat = build_material(mat_name=(name + "_Body") if two else None, tex_emit=tex_emission)
     hmat = build_material(hair_base, hair_normal, hair_orm, name + "_Hair", alpha=library_hair and hair_alpha == "cutout") if two else None
-    # the eyes' own material (its slot is eye_slot, after the body's and the hair's): the eye maps when given, else the
-    # placeholder from the clean-up
-    emat = build_material(tex_base=eye_base, tex_normal="", tex_orm=eye_orm, mat_name=name + "_Eyes") if eye_slot is not None else None
-    if eye_slot is not None and emat is None:
-        report["eye_material"]["textures"] = False
-        emat = eye_placeholder
-    elif eye_slot is not None:
-        report["eye_material"]["textures"] = True
+    # the eyes' own material (its slot is eye_slot, after the body's and the hair's): reuse prep.glb's textured eye
+    # material when present; otherwise build from --eye-base-color/--eye-orm, or keep the placeholder
+    emat = None
+    if eye_slot is not None:
+        if eye_reused is not None:
+            emat = eye_reused
+            report["eye_material"]["textures"] = True
+            report["eye_material"]["reused_from_prep"] = True
+        else:
+            emat = build_material(tex_base=eye_base, tex_normal="", tex_orm=eye_orm, mat_name=name + "_Eyes")
+            if emat is None:
+                report["eye_material"]["textures"] = False
+                emat = eye_placeholder
+            else:
+                report["eye_material"]["textures"] = True
     if mat is not None and hmat is not None:
         # every level kept both slots through the decimation: the slots get the textured materials, the faces keep
         # their slot numbers

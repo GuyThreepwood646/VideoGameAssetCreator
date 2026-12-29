@@ -244,3 +244,152 @@ def test_the_eyes_own_material_and_texture_reach_the_packed_glb(tmp_path, uv_sou
     assert eye_slot == len(names) - 1, names  # the eyes come last, after the body and the hair's slot (pack.py apply_eye_slot)
     assert any(p.get("material") == eye_slot for mesh in gltf["meshes"] for p in mesh["primitives"])
     assert "baseColorTexture" in gltf["materials"][eye_slot]["pbrMetallicRoughness"]
+
+
+@pytest.mark.parametrize("uv_source", [False, True])
+def test_pack_reuses_prep_eye_textures_for_glb_and_fbx(tmp_path, uv_source):
+    # When prep.glb already carries eye_base_color.png and eye_orm.png on vgac_eyes, pack.py reuses them without
+    # --eye-base-color / --eye-orm and preserves the <Name>_Eyes material in both GLB and FBX.
+    import json
+    import subprocess
+
+    import machine_tools
+    import test_eyes
+    from vgac import eyes as eye_plan
+
+    exe = machine_tools.blender()
+    if exe is None:
+        pytest.skip("Blender not found")
+    head = tmp_path / "head.glb"
+    job = test_eyes._tube_socket(head)
+    eye_base, eye_orm = tmp_path / "eye_base_color.png", tmp_path / "eye_orm.png"
+    Image.new("RGB", (64, 64), (45, 110, 185)).save(eye_base)
+    Image.new("RGB", (64, 64), (255, 217, 0)).save(eye_orm)
+    job["own_material"] = True
+    job["eye_base_color"] = str(eye_base)
+    job["eye_orm"] = str(eye_orm)
+    for i, eye in enumerate(job["eyes"]):
+        eye["eye_rect"], eye["rim_rect"] = eye_plan.OWN_RECTS[i], eye_plan.OWN_RECTS[2 + i]
+    report, prep_glb = test_eyes._run_blender(tmp_path, head, job)
+    assert report["ok"]
+
+    body_base, body_orm = tmp_path / "body_base.png", tmp_path / "body_orm.png"
+    Image.new("RGB", (64, 64), (200, 150, 130)).save(body_base)
+    Image.new("RGB", (64, 64), (255, 128, 0)).save(body_orm)
+    out = tmp_path / "pack"
+    out.mkdir()
+    args = ["--lods", "none", "--collider", "none", "--formats", "glb,fbx",
+            "--base-color", str(body_base), "--orm", str(body_orm)]
+    if uv_source:
+        args += ["--uv-source", str(prep_glb)]
+    run = subprocess.run([str(exe), "-b", "--python-exit-code", "1", "--python", str(REPO / "backend" / "vgac" / "blender" / "pack.py"),
+                          "--", str(prep_glb), str(out), "Knight", *args], capture_output=True, text=True, timeout=900)
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    pack_report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert pack_report["eye_material"]["textures"] is True, pack_report
+
+    glb_path = out / "Knight.glb"
+    gltf = test_eyes._glb_json(glb_path)
+    names = [m.get("name", "") for m in gltf["materials"]]
+    assert "Knight_Eyes" in names, names
+    eye_slot = names.index("Knight_Eyes")
+    assert eye_slot == len(names) - 1, names
+    assert any(p.get("material") == eye_slot for mesh in gltf["meshes"] for p in mesh["primitives"])
+    got_base = test_eyes._glb_material_image(glb_path, "Knight_Eyes", "baseColorTexture")
+    got_mr = test_eyes._glb_material_image(glb_path, "Knight_Eyes", "metallicRoughnessTexture")
+    got_occ = test_eyes._glb_material_image(glb_path, "Knight_Eyes", "occlusionTexture")
+    assert got_base is not None and np.allclose(got_base, (45, 110, 185), atol=2)
+    assert got_mr is not None and np.allclose(got_mr, (255, 217, 0), atol=2)
+    assert got_occ is not None and np.allclose(got_occ, (255, 217, 0), atol=2)
+
+    fbx_path = out / "Knight.fbx"
+    assert fbx_path.is_file()
+    assert b"Knight_Eyes" in fbx_path.read_bytes()
+
+
+def test_export_pack_reuses_prep_eye_textures_when_present(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    import test_eyes
+
+    prep_dir = tmp_path / "prep"
+    exp_dir = tmp_path / "export"
+    prep_dir.mkdir()
+    exp_dir.mkdir()
+    eye_base = prep_dir / "eye_base_color.png"
+    eye_orm = prep_dir / "eye_orm.png"
+    body_base = prep_dir / "base_color.png"
+    Image.new("RGB", (64, 64), (45, 110, 185)).save(eye_base)
+    Image.new("RGB", (64, 64), (255, 217, 0)).save(eye_orm)
+    Image.new("RGB", (64, 64), (200, 150, 130)).save(body_base)
+
+    def _make_prep_glb(with_eye_tex):
+        import trimesh
+
+        p = prep_dir / ("prep_with_eye.glb" if with_eye_tex else "prep_no_eye.glb")
+        body = trimesh.Trimesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], process=False)
+        body.visual = trimesh.visual.TextureVisuals(
+            uv=np.array([[0, 0], [1, 0], [0, 1]], float),
+            material=trimesh.visual.material.PBRMaterial(name="vgac_baked", baseColorTexture=Image.open(body_base)),
+        )
+        eye_mat = trimesh.visual.material.PBRMaterial(name="vgac_eyes")
+        if with_eye_tex:
+            eye_mat.baseColorTexture = Image.open(eye_base)
+            eye_mat.metallicRoughnessTexture = Image.open(eye_orm)
+        eyes = trimesh.Trimesh([[0, 0, 1], [1, 0, 1], [0, 1, 1]], [[0, 1, 2]], process=False)
+        eyes.visual = trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [1, 0], [0, 1]], float), material=eye_mat)
+        scene = trimesh.Scene()
+        scene.add_geometry(body, node_name="body", geom_name="body")
+        scene.add_geometry(eyes, node_name="eyes", geom_name="eyes")
+        p.write_bytes(scene.export(file_type="glb"))
+        return p
+
+    prep_with = _make_prep_glb(True)
+    prep_without = _make_prep_glb(False)
+
+    async def fake_colliders(*a, **k):
+        return "none", {"chosen": "none", "parts": []}
+
+    monkeypatch.setattr(export, "_colliders", fake_colliders)
+
+    for prep_glb, expect_cli_eye in ((prep_with, False), (prep_without, True)):
+        seen_args = []
+        run_dir = exp_dir / ("with" if not expect_cli_eye else "without")
+        run_dir.mkdir()
+        prep_v = SimpleNamespace(stage="prep", files={}, metrics={"eyes": {"ran": True, "texture": "own"}})
+        files_map = {"glb": prep_glb, "base_color": body_base, "eye_base_color": eye_base, "eye_orm": eye_orm}
+        registered = {}
+
+        async def fake_blender(script, args, log_name=None):
+            seen_args.append([str(a) for a in args])
+            (run_dir / "report.json").write_text(json.dumps({"lods": {"LOD0": 2}, "bones": 0, "clips": []}), encoding="utf-8")
+
+        sc = SimpleNamespace(
+            dir=run_dir,
+            platform="pc_mid",
+            settings=SimpleNamespace(library_path=str(tmp_path)),
+            asset=SimpleNamespace(category="humanoid"),
+            version=SimpleNamespace(metrics={}, files={}),
+            stage_version=lambda s: prep_v if s == "prep" else None,
+            iter_lineage=lambda include_self=False: [prep_v],
+            lineage_file=lambda k, stages: files_map.get(k) if "prep" in stages else None,
+            copy_in=lambda p, nm: (run_dir / nm).write_bytes(Path(p).read_bytes()) and (run_dir / nm) or (run_dir / nm),
+            register=lambda k, p: registered.__setitem__(k, Path(p)),
+            set_params=lambda **kw: None,
+            set_metrics=lambda **kw: None,
+            use_model=lambda *a: None,
+            progress=lambda *a: None,
+            blender=fake_blender,
+        )
+        # Ensure copy_in returns the Path
+        def _copy_in(p, nm):
+            dest = run_dir / nm
+            dest.write_bytes(Path(p).read_bytes())
+            return dest
+        sc.copy_in = _copy_in
+
+        asyncio.run(export._pack(sc, {"lods": [], "collider": "none", "formats": ["glb", "fbx"]}, "Knight"))
+        assert "eye_base_color" in registered and "eye_orm" in registered
+        argv = seen_args[0]
+        assert ("--eye-base-color" in argv) is expect_cli_eye
+        assert ("--eye-orm" in argv) is expect_cli_eye
