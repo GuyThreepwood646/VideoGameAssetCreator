@@ -1,0 +1,267 @@
+"""The whole-head bake (vgac/headbake.py) on a small made-up head: skip rules, checks and fallbacks, the bake region."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from vgac import face, headbake as hb, headframe, modelviews as mv, reference, srcproject as sp
+
+S = 0.064                                       # eye spacing
+EYE_Y = 1.6
+EYES = np.array([[-S / 2, EYE_Y, 0.10], [S / 2, EYE_Y, 0.10]])
+FRAME = headframe.head_frame(EYES, 0.0)
+SIDE = 256
+
+
+def _ball(n=48, radius=0.11):
+    """A head-sized ball round the frame's centre line, a plate below the jaw facing the front (not head), and a far-off
+    triangle at the floor so the figure has a height."""
+    lat, lon = np.meshgrid(np.linspace(0, np.pi, n), np.linspace(-np.pi, np.pi, n), indexing="ij")
+    cz = FRAME.centre[1]
+    v = np.stack([radius * np.sin(lat) * np.sin(lon), EYE_Y - 0.02 + radius * np.cos(lat), cz + radius * np.sin(lat) * np.cos(lon)], -1)
+    uv = np.stack([(lon + np.pi) / (2 * np.pi), 0.1 + 0.9 * (1 - lat / np.pi)], -1)
+    idx = np.arange(n * n).reshape(n, n)
+    a, b, c, d = idx[:-1, :-1], idx[1:, :-1], idx[1:, 1:], idx[:-1, 1:]
+    faces = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
+    verts = np.concatenate([v.reshape(-1, 3), [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0]]])
+    uvs = np.concatenate([uv.reshape(-1, 2), [[0.0, 0.0], [0.05, 0.0], [0.0, 0.05]]])
+    faces = np.concatenate([faces, [[n * n, n * n + 1, n * n + 2]]])
+    plate = [[-0.06, 1.32, 0.08], [0.06, 1.32, 0.08], [0.06, 1.40, 0.08], [-0.06, 1.40, 0.08]]
+    at = len(verts)
+    verts = np.concatenate([verts, plate])
+    uvs = np.concatenate([uvs, [[0.1, 0.0], [0.3, 0.0], [0.3, 0.08], [0.1, 0.08]]])
+    faces = np.concatenate([faces, [[at, at + 1, at + 2], [at, at + 2, at + 3]]])
+    return {"verts": verts, "faces": faces, "uv": uvs, "vnormals": face.smooth_normals(verts, faces)}
+
+
+@pytest.fixture(scope="module")
+def ball():
+    mesh = _ball()
+    return mesh, sp.Atlas(mesh, SIDE)
+
+
+def _colour_tex(atlas, per_texel):
+    flat = np.zeros((SIDE * SIDE, 3))
+    flat[atlas.idx] = per_texel
+    return flat.reshape(SIDE, SIDE, 3)
+
+
+def test_head_bake_knob_is_humanoid_only_and_on_by_default():
+    knob = next(p for p in reference.STAGE_SCHEMAS["prep"] if p["name"] == "head_bake")
+    assert knob["default"] is True
+    assert reference.validate_params("prep", {"head_bake": False}, "humanoid")["head_bake"] is False
+    assert reference.validate_params("prep", {"head_bake": True}, "humanoid")["head_bake"] is True
+    assert "head_bake" not in reference.validate_params("prep", {"head_bake": True}, "prop_rigid")
+
+
+def test_without_a_front_head_picture_or_its_eyes_the_bake_is_skipped(monkeypatch):
+    with pytest.raises(hb.Skip, match=hb.NO_FRAME):
+        hb.placed_pictures({}, [SimpleNamespace(name="front")])
+    view = SimpleNamespace(name=sp.HEAD_VIEW, cam=SimpleNamespace(yaw_deg=0.0))
+    monkeypatch.setattr(sp, "eyes_on_mesh", lambda mesh, v: None)
+    with pytest.raises(hb.Skip, match=hb.NO_EYES):
+        hb.placed_pictures({}, [view])
+
+
+def test_hair_over_the_face_is_measured_from_the_front(ball):
+    mesh, atlas = ball
+    r, ahead, side = hb._in_frame(FRAME, atlas.pos)
+    crown = atlas.pos[:, 1] > EYE_Y + 0.5 * S
+    assert hb.face_hair_share(mesh, atlas, crown, FRAME, SIDE) < hb.HAIR_OVER_FACE_MAX
+    lock = crown | ((side < 0.5 * S) & (ahead > 0))
+    assert hb.face_hair_share(mesh, atlas, lock, FRAME, SIDE) > hb.HAIR_OVER_FACE_MAX
+
+
+def test_black_hair_is_hair_and_dark_eye_holes_are_not(ball):
+    mesh, atlas = ball
+    _, ahead, side = hb._in_frame(FRAME, atlas.pos)
+    y = atlas.pos[:, 1]
+    black, skin = np.array([0.05, 0.04, 0.04]), np.array([0.8, 0.6, 0.5])
+    col = np.where(((y > EYE_Y + 0.7 * S) | (ahead < 0.3 * S))[:, None], black, skin)
+    eye = (ahead > 1.0 * S) & (np.abs(side - S / 2) < 0.2 * S) & (np.abs(y - EYE_Y) < 0.2 * S)
+    col = np.where(eye[:, None], black, col)
+    hair = hb.hair_texels(atlas, _colour_tex(atlas, col), FRAME, headframe.head_region(FRAME, atlas.pos), hb.real_scale(mesh))
+    assert hair[y > EYE_Y + 1.0 * S].mean() > 0.9
+    assert hair[eye].sum() < 0.2 * eye.sum()
+
+
+def test_eyes_and_mouth_limits():
+    ref = {"eyes": np.array([[10.0, 10.0], [30.0, 10.0]]), "mouth": np.array([20.0, 30.0])}
+    at = lambda e, m: {"eyes": ref["eyes"] + [e, 0], "mouth": ref["mouth"] + [m, 0]}
+    assert hb.check_face(ref, at(3.9, 4.9), 1.0)["ok"]
+    assert not hb.check_face(ref, at(4.1, 0), 1.0)["ok"]
+    assert not hb.check_face(ref, at(0, 5.1), 1.0)["ok"]
+    assert not hb.check_face(ref, None, 1.0)["ok"]
+
+
+def _render(size=64):
+    mask = np.zeros((size, size), bool)
+    mask[8:56, 8:56] = True
+    img = np.where(mask[..., None], 0.3, mv.GREY) * np.ones(3)
+    return SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)
+
+
+def _drawer(pictures):
+    seeds = []
+
+    async def draw(name, render, prompt, seed):
+        seeds.append(seed)
+        return pictures.pop(0)
+
+    return draw, seeds
+
+
+def test_a_failed_view_gets_a_second_seed_then_is_left_out():
+    render = _render()
+    bad = np.full_like(render.image, mv.GREY)
+    spec = hb.ViewSpec("back", None, "back")
+    draw, seeds = _drawer([bad, render.image])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
+    assert got is not None and seeds == [11, 12] and [t["ok"] for t in tries] == [False, True]
+    draw, _ = _drawer([bad, bad])
+    assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is None
+
+
+def test_the_front_needs_a_face_to_compare_with(monkeypatch):
+    render = _render()
+    monkeypatch.setattr(hb, "marks", lambda img: None)
+    draw, _ = _drawer([render.image, render.image])
+    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", front=True), render, draw, ""))
+    assert got is None and len(tries) == 2
+    draw, _ = _drawer([render.image])
+    assert asyncio.run(hb.draw_view(hb.ViewSpec("quarter", None, "face"), render, draw, ""))[0] is not None
+
+
+def test_the_front_and_quarters_are_held_to_the_placed_head_picture(monkeypatch):
+    render = _render()
+    placed = hb.HeadPicture(None, np.zeros((64, 64, 3)), render.mask)
+    here = {"eyes": np.array([[10.0, 10.0], [30.0, 10.0]]), "mouth": np.array([20.0, 30.0])}
+    moved = {"eyes": here["eyes"] + [8, 0], "mouth": here["mouth"]}
+    monkeypatch.setattr(hb, "marks", lambda img: here if img is placed.picture else moved)
+    draw, _ = _drawer([render.image, render.image])
+    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", placed=placed, front=True), render, draw, ""))
+    assert got is None and tries[0]["eyes_off_mm"] == [8.0, 8.0]
+
+
+def _specs(mesh, monkeypatch):
+    pictures = {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=256), np.zeros((256, 256, 3)), None)}
+    specs = hb.view_specs(FRAME, pictures)
+    for s in specs:
+        s.camera = face.Camera(s.camera.target, s.camera.yaw_deg, s.camera.scale, 256, s.camera.tilt_deg)
+    monkeypatch.setattr(hb, "marks", lambda img: {"eyes": np.zeros((2, 2)), "mouth": np.zeros(2)})
+    return specs
+
+
+def test_seven_views_in_order(ball, monkeypatch):
+    specs = _specs(ball[0], monkeypatch)
+    assert [s.name for s in specs] == ["front", "quarter_left", "quarter_right", "side_left", "side_right", "back", "above"]
+    assert specs[0].front and not any(s.front for s in specs[1:])
+
+
+def test_the_bake_paints_the_head_only_and_a_failed_view_is_left_out(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+    base = _colour_tex(atlas, np.array([0.2, 0.2, 0.2]))
+    red = np.array([0.9, 0.1, 0.1])
+    drawn = []
+
+    async def draw(name, render, prompt, seed):
+        drawn.append(name)
+        if name == "side_left":
+            return np.full_like(render.image, mv.GREY)          # nothing where the head is: fails the outline
+        return np.where(render.mask[..., None], red, mv.GREY)
+
+    hair = np.zeros(len(atlas.idx), bool)
+    out, info = asyncio.run(hb.bake(mesh, atlas, base, hair, FRAME, specs, draw))
+    assert drawn.count("side_left") == 2 and info["views"]["side_left"]["used"] is None
+    assert info["views"]["side_right"]["used"] == 11
+    after = out.reshape(-1, 3)[atlas.idx]
+    region = headframe.head_region(FRAME, atlas.pos)
+    assert np.abs(after[region > 0.99] - red).mean() < 0.05
+    outside = region < 1e-6
+    assert outside.any() and np.abs(after[outside] - 0.2).max() < 1e-9
+
+
+def test_a_front_that_fails_twice_skips_the_bake(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+
+    async def draw(name, render, prompt, seed):
+        return np.full_like(render.image, mv.GREY)
+
+    monkeypatch.setattr(hb, "marks", lambda img: None)
+    with pytest.raises(hb.Skip, match=hb.FRONT_FAILED):
+        asyncio.run(hb.bake(mesh, atlas, _colour_tex(atlas, 0.2), np.zeros(len(atlas.idx), bool), FRAME, specs, draw))
+
+
+def test_a_new_layout_keeps_the_baked_head(ball):
+    mesh, atlas = ball
+    baked, painted = _colour_tex(atlas, 0.8), _colour_tex(atlas, 0.1)
+    out = hb.blend_head(mesh, FRAME, baked, painted).reshape(-1, 3)[atlas.idx]
+    region = headframe.head_region(FRAME, atlas.pos)
+    assert np.allclose(out[region > 0.99], 0.8) and np.allclose(out[region < 0.01], 0.1)
+    assert (region < 0.01).any() and (region > 0.99).any()
+
+
+def test_a_face_under_hair_skips_before_any_card_is_asked(monkeypatch, tmp_path):
+    from PIL import Image
+
+    base = face.save_rgb(np.zeros((8, 8, 3)), tmp_path / "base.png")
+    Image.new("RGBA", (8, 8), (9, 9, 9, 255)).save(tmp_path / "cut.png")
+    monkeypatch.setattr(face, "load_mesh", lambda glb: {"verts": np.zeros((1, 3))})
+    monkeypatch.setattr(mv, "head_picture", lambda im: np.zeros((8, 8, 3)))
+    monkeypatch.setattr(hb, "prepare", lambda *a: {"share": hb.HAIR_OVER_FACE_MAX + 0.01})
+    seen = {}
+
+    def no_card(*a):
+        raise AssertionError("no card should be asked")
+
+    sc = SimpleNamespace(set_metrics=seen.update, dir=tmp_path, lineage_file=lambda *a: tmp_path / "cut.png", client=no_card)
+    current = {"base_color": base}
+    out, frame = asyncio.run(hb.run(sc, tmp_path / "m.glb", current, base, {"views": [1]}))
+    assert out == current and frame is None
+    assert seen["head_bake"]["reason"] == hb.HAIR_OVER_FACE and seen["head_bake"]["applied"] is False
+
+
+@pytest.mark.parametrize("builder, views, reason", [(None, [1], "builder"), ("b", [], "no pictures")])
+def test_nothing_to_work_from_is_recorded(tmp_path, builder, views, reason):
+    seen = {}
+    sc = SimpleNamespace(set_metrics=seen.update)
+    asyncio.run(hb.run(sc, tmp_path / "m.glb", {"base_color": "x"}, builder, {"views": views}))
+    assert reason in seen["head_bake"]["reason"]
+
+
+def test_clothing_below_the_mouth_is_not_baked(ball):
+    mesh, atlas = ball
+    _, _, side = hb._in_frame(FRAME, atlas.pos)
+    below = (EYE_Y - atlas.pos[:, 1]) / S
+    skin, cloth = np.array([0.8, 0.6, 0.5]), np.array([0.4, 0.4, 0.45])
+    worn = (below > 1.3) & (side > 0.9 * S)
+    builder = _colour_tex(atlas, np.where(worn[:, None], cloth, skin))
+    hair = worn | (atlas.pos[:, 1] > EYE_Y + 0.9 * S)         # the hair map can take grey cloth for hair
+    builder = _colour_tex(atlas, np.where((atlas.pos[:, 1] > EYE_Y + 0.9 * S)[:, None], 0.03, np.where(worn[:, None], cloth, skin)))
+    region = hb.bake_region(atlas, builder, FRAME, hair, hb.real_scale(mesh))
+    head = headframe.head_region(FRAME, atlas.pos) > 0.99
+    deep = head & (below > 1.5) & (below < 1.8) & (side > 1.2 * S)
+    bare = head & (below > 1.2) & (below < 1.8) & (side < 0.6 * S)
+    assert deep.any() and region[deep].max() < 0.05
+    assert bare.any() and region[bare].min() > 0.95
+    low = below > hb.NECK_END[1] + 0.01
+    assert low.any() and region[low].max() == 0.0
+
+
+def test_a_pale_parting_takes_the_hair_colour_and_other_pale_hair_stays(ball):
+    mesh, atlas = ball
+    _, _, side = hb._in_frame(FRAME, atlas.pos)
+    hair = atlas.pos[:, 1] > EYE_Y + 0.5 * S
+    parting = hair & (atlas.pos[:, 1] > EYE_Y + 0.8 * S) & (side < 0.08 * S)
+    shine = hair & (side > 1.0 * S) & (side < 1.2 * S)
+    col = np.full((len(atlas.idx), 3), 0.08)
+    col[parting | shine] = (0.6, 0.45, 0.38)
+    changed = hb.darken_parting(col, atlas, hair, FRAME, 0.03)
+    assert parting.any() and changed >= 0.95 * parting.sum()
+    assert np.median(col[parting]) < 0.1 and col[shine].min() > 0.3

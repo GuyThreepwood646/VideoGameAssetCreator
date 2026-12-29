@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
+from .. import bodybake, cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -553,10 +553,14 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         # the facing was decided (or chosen by hand): the front pictures are fitted on the front half only
         front_known = facing_.get("face_best_turn") is not None or facing_.get("facing_source") == "chosen"
         painted_on = bool(paint_first or srcproject.on(params, sc.asset.category, look))
+        # the head redrawn from close-ups reads hair from the builder's own colour, as it was before the paint
+        head_on = painted_on and sc.asset.category == "humanoid" and params.get("head_bake") is not False
+        builder_colour = current.get("base_color") if head_on and not paint_first else None   # a hy3d mesh has none
         # vehicles and objects: the glow's item finder looks at the picture while the views are fitted (buildings: after,
         # on every fitted view, as before)
         early_glow = (start_early_glow(sc, painted_on)
                       if sc.category.get("emission_map") and sc.asset.category != "environment" else None)
+        built = dict(current)   # the maps before the painter: the builder's own colour (bodybake)
         if painted_on:
             with steptime.part(sc, "projection"):   # the picture painted on: pose search, fits and the compose are inside it
                 current = await srcproject.run_stage(sc, out, current, params, keep=body_views, head_yaw=head_yaw,
@@ -573,12 +577,34 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             current = await shrink_after_paint(sc, out, current, int(tri_limit["limit"]) - eye_room, size, pivot, smooth, shading["shading"], tex,
                                                look, surface["delight"], surface["pbr_fix"], light_after, keep_normal, head_args)
             body_views.pop("cheek", None)  # it was measured on the layout before the shrink
+        # The body from the built model (vgac/bodybake.py, clean-up option body_from_model, on by default). Order of the
+        # passes on the painted colour: painter, this step, the head bake, the face pass, the eyes, the even-light pass.
+        # It leaves the head alone, so the head bake and the face pass find the painter's head. A model painted at full
+        # detail and then shrunk (paint_first) has no colour of its own to start from.
+        if bodybake.wanted(params, sc.asset.category) and painted_on and not paint_first:
+            with steptime.part(sc, "body_from_model"):
+                current = await bodybake.run(sc, out, current, built, body_views, head_yaw)
+        head_frame = None   # set when the head was baked: its paint is then kept through a new layout
+        if head_on:
+            sc.set_params(head_bake=True)
+            with steptime.part(sc, "head_bake"):
+                current, head_frame = await headbake.run(sc, out, current, builder_colour, body_views)
+            if head_frame is not None:
+                body_views.pop("cheek", None)  # measured on the painter's head, which the bake replaced
 
         async def paint_body_again(glb_: Path, maps_: dict[str, Path], early: dict[str, Any] | None = None) -> dict[str, Path]:
+            body = body_views.get("body")   # before run_again, which may be given a copy of body_views
             if early is not None:  # ahead of time, beside the close-up draws: the face pass times it when it is used
-                return await srcproject.run_again(sc, glb_, maps_, body_views, early)
-            with steptime.part(sc, "second_compose"):
-                return await srcproject.run_again(sc, glb_, maps_, body_views)
+                again = await srcproject.run_again(sc, glb_, maps_, body_views, early)
+            else:
+                with steptime.part(sc, "second_compose"):
+                    again = await srcproject.run_again(sc, glb_, maps_, body_views)
+            if body is not None and again.get("base_color") != maps_.get("base_color"):
+                # the second paint covers the body step's result, so that is laid again over it (into the same file)
+                await bodybake.again(glb_, maps_["base_color"], again["base_color"], body)
+            if head_frame is not None and again["base_color"] != maps_["base_color"]:
+                await headbake.keep_head(glb_, maps_["base_color"], again["base_color"], head_frame)
+            return again
 
         # "The face matters" off on the asset: the pass is skipped unless this run turns it on
         if params.get("face_detail") is None and not face_matters:
@@ -608,7 +634,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                                        body_painted=painted_on and bool(body_views.get("views")),
                                        head_yaw=head_yaw)
         fdm = (fd.get("metrics") or {}).get("face_detail") or {}
-        cheek = cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
+        cheek = None if head_frame is not None else cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
         steptime.add(sc, "sharpening", fdm.get("redraw_seconds") or None)
         steptime.add(sc, "face_rebake", (fdm.get("layout") or {}).get("rebake_seconds") or None)
         if not sc.category.get("emission_map"):
