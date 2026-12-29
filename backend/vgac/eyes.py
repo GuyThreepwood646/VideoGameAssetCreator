@@ -539,12 +539,21 @@ def paint_own_maps(planned: dict[str, Any], picture: np.ndarray, rects: list[lis
     return out
 
 
-def mesh_job(planned: dict[str, Any], rects: list[list[float]], own: bool = False) -> dict[str, Any]:
+def mesh_job(planned: dict[str, Any], rects: list[list[float]], own: bool = False,
+             eye_maps: dict[str, Path] | None = None) -> dict[str, Any]:
     """What blender/eyes.py needs (plain numbers). own: the eyes' squares are in their own texture (OWN_RECTS) and their
-    faces get the eye material."""
+    faces get the eye material, with eye_maps base_color and orm attached when given."""
     keys = ("outline", "centre", "width", "half", "lid")
-    return {"own_material": own, "camera": planned["camera"],
-            "eyes": [{**{k: eye[k] for k in keys}, "outline": rounded(eye["outline"]), "eye_rect": rects[i],
-                      "rim_rect": rects[2 + i]}
-                     for i, eye in enumerate(planned["eyes"])]}
+    job: dict[str, Any] = {
+        "own_material": own, "camera": planned["camera"],
+        "eyes": [{**{k: eye[k] for k in keys}, "outline": rounded(eye["outline"]), "eye_rect": rects[i],
+                  "rim_rect": rects[2 + i]}
+                 for i, eye in enumerate(planned["eyes"])],
+    }
+    if own and eye_maps:
+        if eye_maps.get("base_color"):
+            job["eye_base_color"] = str(eye_maps["base_color"])
+        if eye_maps.get("orm"):
+            job["eye_orm"] = str(eye_maps["orm"])
+    return job
 

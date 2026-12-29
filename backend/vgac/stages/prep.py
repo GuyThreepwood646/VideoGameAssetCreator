@@ -983,7 +983,7 @@ async def add_eyes(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw:
         else:
             eye_maps = {}
             painted = eyes.paint_maps(maps, planned, picture, rects, out_dir)
-        (out_dir / "job.json").write_text(json.dumps(eyes.mesh_job(planned, rects, own=own)), encoding="utf-8")
+        (out_dir / "job.json").write_text(json.dumps(eyes.mesh_job(planned, rects, own=own, eye_maps=eye_maps)), encoding="utf-8")
         return None, {"maps": painted, "eye_maps": eye_maps, "rects": rects, "source": source, "own": own}
 
     new_glb = out_dir / "eyes.glb"
