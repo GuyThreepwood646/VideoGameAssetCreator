@@ -222,6 +222,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         # The head from close-up redraws (vgac/headbake.py), after the picture paint and before the face pass.
         _param("head_bake", "boolean", True, categories=["humanoid"], label="Redraw the whole head from close-ups",
                description="Redraws the head from seven close-up pictures of your model, for one clean face and one hair colour from every side; needs a graphics card and takes several minutes. Skipped when hair hangs over the face. Turn it off for a quicker clean-up that keeps the painted head"),
+        # Own-hair piece from a haired build placed onto a bald build (vgac/ownhair.py), off by default until GPU trial passes.
+        _param("own_hair_piece", "boolean", False, categories=["humanoid"], label="Attach own hair as a separate piece",
+               description="Splits the character's hair from a haired build, refines its shape and colour, and attaches it as an alpha-cutout piece on the bald model; skipped cleanly if no haired build is found"),
         _param("winding_fix", "boolean", False, label="Turn inward-facing triangles out (trial)",
                description="Flips triangles the build cameras see from behind before the bake. Off by default: it can flip thin "
                            "one-sided parts such as capes, signs and hair cards"),

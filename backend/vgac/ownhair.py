@@ -1,6 +1,6 @@
 """Standalone own-hair route for characters whose hair covers the face or hangs past the head.
 
-UNTESTED ON A CARD: standalone module not yet wired into stages/prep.py.
+UNTESTED ON A CARD: wired into stages/prep.py behind clean-up option own_hair_piece (default False), not yet run on a graphics card.
 
 When hair crosses the face or falls below the head, the bald route paints a clean face without obstructions while the
 character's own hair is split off the haired build, placed on the bald build, refined in colour and shape, and mounted
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -1830,3 +1831,423 @@ def recomb_tail_skin(
         median_turn_deg=med_turn,
         p90_turn_deg=p90_turn,
     )
+
+
+# --- clean-up orchestration and export-compatible hair piece output ----------------------------------------------------
+
+
+def _y_rotation(deg: float) -> np.ndarray:
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _align_mesh_to_target(
+    src_mesh: dict[str, np.ndarray],
+    dst_mesh: dict[str, np.ndarray],
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Coarse 4-yaw search + trimmed ICP aligning src_mesh onto dst_mesh -> (scale, rotation, translation)."""
+    sv, dv = src_mesh["verts"], dst_mesh["verts"]
+    s0 = float(np.ptp(dv[:, 1]) / max(float(np.ptp(sv[:, 1])), 1e-9))
+    stride = max(1, len(sv) // 6000)
+    pts = sv[::stride]
+    dtree = cKDTree(dv)
+    best: tuple[float, float, np.ndarray, np.ndarray] | None = None
+    for yaw in (0.0, 90.0, 180.0, 270.0):
+        r0 = _y_rotation(yaw)
+        rp = pts @ r0.T
+        t0 = np.array([
+            np.median(dv[:, 0]) - s0 * np.median(rp[:, 0]),
+            dv[:, 1].min() - s0 * (sv @ r0.T)[:, 1].min(),
+            np.median(dv[:, 2]) - s0 * np.median(rp[:, 2]),
+        ], dtype=np.float64)
+        s, r_mat, t_vec, d_med = icp_fit(pts, dv, dtree, s0, r0, t0, iters=20, keep=0.8)
+        if best is None or d_med < best[0]:
+            best = (d_med, s, r_mat, t_vec)
+    assert best is not None
+    return best[1], best[2], best[3]
+
+
+def _transfer_paint_to_mesh(
+    src_mesh: dict[str, np.ndarray],
+    src_tex: np.ndarray,
+    dst_mesh: dict[str, np.ndarray],
+    t_size: int,
+) -> np.ndarray:
+    """Sample src_tex onto dst_mesh's UV layout by 3D proximity after rigid+scale alignment."""
+    s, r_mat, t_vec = _align_mesh_to_target(src_mesh, dst_mesh)
+    aligned = {
+        "verts": s * (src_mesh["verts"] @ r_mat.T) + t_vec,
+        "faces": src_mesh["faces"],
+        "uv": src_mesh["uv"],
+        "vnormals": src_mesh["vnormals"] @ r_mat.T,
+    }
+    a_src = sp.Atlas(aligned, src_tex.shape[0])
+    a_dst = sp.Atlas(dst_mesh, t_size)
+    out = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    if len(a_src.pos) == 0 or len(a_dst.pos) == 0:
+        return out
+    _, j = cKDTree(a_src.pos).query(a_dst.pos)
+    out.reshape(-1, 3)[a_dst.idx] = np.clip(src_tex.reshape(-1, 3)[a_src.idx[j]], 0.0, 1.0)
+    return out
+
+
+def _compact_mesh(mesh: dict[str, np.ndarray], role: np.ndarray | None = None) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Drop unreferenced vertices and remap faces to 0..k-1."""
+    faces = np.asarray(mesh["faces"], dtype=np.int64)
+    if len(faces) == 0:
+        empty = {
+            "verts": np.zeros((0, 3), dtype=np.float64),
+            "uv": np.zeros((0, 2), dtype=np.float64),
+            "vnormals": np.zeros((0, 3), dtype=np.float64),
+            "faces": np.zeros((0, 3), dtype=np.int64),
+        }
+        return empty, np.zeros(0, dtype=np.int8)
+    used, inv = np.unique(faces.reshape(-1), return_inverse=True)
+    out = {
+        "verts": np.asarray(mesh["verts"][used], dtype=np.float64),
+        "uv": np.asarray(mesh["uv"][used], dtype=np.float64),
+        "vnormals": np.asarray(mesh["vnormals"][used], dtype=np.float64),
+        "faces": inv.reshape(-1, 3).astype(np.int64),
+    }
+    r = np.zeros(len(used), dtype=np.int8) if role is None else np.asarray(role[used], dtype=np.int8)
+    return out, r
+
+
+def _tail_candidate_tris(
+    piece: dict[str, np.ndarray],
+    bald_mesh: dict[str, np.ndarray],
+    bald_frame: HeadFrame,
+    real_b: float,
+) -> int:
+    """Count triangles behind the ears and off the head (H12 tail region)."""
+    if len(piece["faces"]) == 0:
+        return 0
+    cen = piece["verts"][piece["faces"]].mean(axis=1)
+    head_cen = np.array([bald_frame.centre[0], bald_frame.eye_y, bald_frame.centre[1]], dtype=np.float64)
+    fdb = face_forward(bald_frame)
+    ahead = (cen - head_cen) @ fdb / max(bald_frame.spacing, 1e-6)
+    bv = bald_mesh["verts"]
+    hp = bv[bv[:, 1] > head_cen[1] - 2.0 * bald_frame.spacing]
+    if len(hp) == 0:
+        hp = bv
+    dist_m = cKDTree(hp).query(cen)[0] * real_b
+    return int(((ahead < BLEND_SKIN_AHEAD_IOD) & (dist_m > BLEND_SKIN_HEAD_M)).sum())
+
+
+def _resize_rgba(rgb: np.ndarray, alpha_u8: np.ndarray, size: int) -> np.ndarray:
+    """Pack float RGB (0..1) + uint8 alpha into a (size, size, 4) uint8 array."""
+    from PIL import Image  # noqa: PLC0415
+
+    rgb_u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
+    rgba = np.dstack([rgb_u8, alpha_u8])
+    if rgba.shape[0] == size and rgba.shape[1] == size:
+        return rgba
+    return np.asarray(Image.fromarray(rgba, "RGBA").resize((size, size), Image.LANCZOS), dtype=np.uint8)
+
+
+def _patch_hair_cutout_glb(glb_path: Path, mat_name: str = "VGAC_Hair") -> None:
+    """Ensure the hair material in a written GLB carries MASK alphaMode, cutoff 0.5, doubleSided and library extras."""
+    from . import hairmat  # noqa: PLC0415
+
+    gltf, bin_data = hairmat._read_glb(glb_path)
+    changed = False
+    for m in gltf.get("materials") or []:
+        if m.get("name") == mat_name:
+            m["alphaMode"] = "MASK"
+            m["alphaCutoff"] = 0.5
+            m["doubleSided"] = True
+            m.setdefault("extras", {})["vgac_hair"] = "library"
+            changed = True
+    if changed:
+        hairmat._write_glb(glb_path, gltf, bin_data)
+
+
+def _write_hair_glbs(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    uv_verts: np.ndarray,
+    vnormals: np.ndarray,
+    hair_rgba_path: Path,
+    bald_glb: Path,
+    hair_glb_path: Path,
+    with_hair_glb_path: Path,
+) -> None:
+    """Write standalone hair.glb and combined with_hair.glb with alpha-cutout VGAC_Hair material."""
+    import trimesh  # noqa: PLC0415
+    from PIL import Image  # noqa: PLC0415
+
+    with Image.open(hair_rgba_path) as im:
+        tex_img = im.convert("RGBA").copy()
+    mat = trimesh.visual.material.PBRMaterial(
+        name="VGAC_Hair",
+        baseColorTexture=tex_img,
+        alphaMode="MASK",
+        alphaCutoff=0.5,
+        doubleSided=True,
+        roughnessFactor=0.55,
+        metallicFactor=0.0,
+    )
+    hair_tm = trimesh.Trimesh(
+        vertices=verts,
+        faces=tris,
+        vertex_normals=vnormals,
+        visual=trimesh.visual.TextureVisuals(uv=uv_verts, material=mat),
+        process=False,
+    )
+    hair_tm.export(str(hair_glb_path))
+    _patch_hair_cutout_glb(hair_glb_path)
+
+    loaded = trimesh.load(str(bald_glb), force="scene")
+    scene = loaded if isinstance(loaded, trimesh.Scene) else trimesh.Scene({"body": loaded})
+    scene.add_geometry(hair_tm, node_name="VGAC_Hair", geom_name="VGAC_Hair")
+    scene.export(str(with_hair_glb_path))
+    _patch_hair_cutout_glb(with_hair_glb_path)
+
+
+def run_own_hair(
+    haired_glb: Path | str,
+    built_tex_path: Path | str,
+    painted_tex_path: Path | str,
+    bald_glb: Path | str,
+    bald_tex_path: Path | str,
+    out_dir: Path | str,
+    *,
+    haired_frame: HeadFrame | None = None,
+    bald_frame: HeadFrame | None = None,
+    head_views: Sequence[HeadViewObservation] = (),
+    haired_painted_glb: Path | str | None = None,
+    tex_size: int | None = None,
+    include_tail_skin: bool = True,
+) -> dict[str, Any]:
+    """Run the full own-hair pipeline on a haired + bald build pair and write library-compatible hair-piece files.
+
+    Returns {ran: True, files: {...}, metrics: {...}} on success, or {ran: False, reason: ..., message: ...} when
+    inputs are unusable or no hair region can be split. Pure CPU; safe to run via asyncio.to_thread.
+    """
+    from PIL import Image  # noqa: PLC0415
+    from . import hairfit  # noqa: PLC0415
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    haired_mesh = face.load_mesh(haired_glb)
+    bald_mesh = face.load_mesh(bald_glb)
+    if haired_mesh is None or bald_mesh is None:
+        return {
+            "ran": False,
+            "reason": "invalid_mesh",
+            "message": "One of the 3D models has no texture layout or surface, so own hair was skipped.",
+        }
+
+    built_tex = face.read_rgb(built_tex_path)
+    painted_raw = face.read_rgb(painted_tex_path)
+    bald_tex = face.read_rgb(bald_tex_path)
+    t_size = int(built_tex.shape[0])
+    if haired_painted_glb is not None:
+        hp_mesh = face.load_mesh(haired_painted_glb)
+        if hp_mesh is not None:
+            painted_tex = _transfer_paint_to_mesh(hp_mesh, painted_raw, haired_mesh, t_size)
+        else:
+            painted_tex = built_tex.copy()
+    elif painted_raw.shape[0] != t_size:
+        painted_tex = face.resize(painted_raw, t_size, Image.LANCZOS)
+    else:
+        painted_tex = painted_raw
+
+    if haired_frame is None:
+        if bald_frame is None:
+            return {
+                "ran": False,
+                "reason": "no_head_frame",
+                "message": "The eyes on the head could not be located to place the hair piece.",
+            }
+        s_align, r_align, t_align = _align_mesh_to_target(haired_mesh, bald_mesh)
+        inv_s = 1.0 / max(s_align, 1e-9)
+        inv_r = r_align.T
+        inv_t = -(inv_r @ t_align) * inv_s
+        haired_frame = transform_frame(bald_frame, inv_s, inv_r, inv_t)
+
+    if bald_frame is not None:
+        dyaw = ((bald_frame.yaw_deg - haired_frame.yaw_deg + 180.0) % 360.0) - 180.0
+        if abs(dyaw) > 15.0:
+            r_y = _y_rotation(dyaw)
+            haired_mesh = {
+                **haired_mesh,
+                "verts": haired_mesh["verts"] @ r_y.T,
+                "vnormals": haired_mesh["vnormals"] @ r_y.T,
+            }
+            haired_frame = transform_frame(haired_frame, 1.0, r_y, np.zeros(3, dtype=np.float64))
+
+    split = split_hair(haired_mesh, built_tex, haired_frame)
+    if not split.mask.any():
+        return {
+            "ran": False,
+            "reason": "no_hair_found",
+            "message": "No distinct hair region was found on the haired build to split off.",
+        }
+
+    fit = fit_to_bald(haired_mesh, split.mask, bald_mesh, haired_frame)
+    placed_full = {
+        "verts": fit.apply(haired_mesh["verts"]),
+        "uv": haired_mesh["uv"],
+        "vnormals": haired_mesh["vnormals"] @ fit.rotation.T,
+        "faces": haired_mesh["faces"],
+    }
+    full_atlas = sp.Atlas(placed_full, t_size)
+    op_res = build_opacity_map(placed_full, built_tex, painted_tex, split, fit.bald_frame, head_views, atlas=full_atlas)
+    col_res = colour_hair_from_paint(painted_tex, op_res, full_atlas, fit.bald_frame)
+
+    piece, _fans = extract_opaque_hair_mesh(haired_mesh, fit, bald_mesh, op_res, split, haired_frame)
+    if len(piece["faces"]) == 0:
+        return {
+            "ran": False,
+            "reason": "no_opaque_hair",
+            "message": "No opaque hair surface remained after trimming clear edges.",
+        }
+
+    piece_atlas = sp.Atlas(piece, t_size)
+    bald_atlas = sp.Atlas(bald_mesh, bald_tex.shape[0])
+    lining = build_scalp_lining(
+        bald_mesh, bald_tex, fit.bald_frame, piece, col_res.texture, op_res.opacity, fit.real_b,
+        bald_atlas=bald_atlas, hair_atlas=piece_atlas,
+    )
+    flow = compute_hair_flow(piece, col_res.texture, op_res.opacity, fit.bald_frame, real=fit.real_b, atlas=piece_atlas)
+    combed_tex, _grain = comb_hair(col_res.texture, op_res.opacity, flow, piece_atlas)
+    piece_smooth, _moved = smooth_hair_shape(piece, bald_mesh, fit.real_b)
+    piece_smooth_atlas = sp.Atlas(piece_smooth, t_size)
+    unified_tex = unify_hair_colour(
+        combed_tex, op_res.opacity, piece_smooth_atlas,
+        pad_mask=op_res.pad_mask, pad_iy=op_res.pad_iy, pad_ix=op_res.pad_ix,
+    )
+
+    front_tris = int(len(piece_smooth["faces"]))
+    tail_tris = 0
+    tail_skin_used = False
+    ship_tex = int(tex_size or min(max(t_size, 1024), 2048))
+
+    final_mesh, final_role = _compact_mesh(piece_smooth)
+    final_rgba = _resize_rgba(unified_tex, op_res.opacity, ship_tex)
+
+    tail_candidates = _tail_candidate_tris(piece_smooth, bald_mesh, fit.bald_frame, fit.real_b) if include_tail_skin else 0
+    if include_tail_skin and tail_candidates >= max(50, SKIN_MIN_COMPONENT_TRIS // 2):
+        skin_tex_sz = min(1024, ship_tex)
+        skin_res = rebuild_closed_hair_skin(
+            piece_smooth, unified_tex, op_res.opacity, bald_mesh, fit.real_b,
+            tex_size=skin_tex_sz, hair_atlas=piece_smooth_atlas, bald_atlas=bald_atlas,
+        )
+        if len(skin_res.skin_mesh["faces"]) > 0:
+            blend_res = blend_cap_and_tail_skin(
+                piece_smooth, skin_res.skin_mesh, bald_mesh, fit.bald_frame, fit.real_b, bald_atlas=bald_atlas,
+            )
+            if blend_res.kept_tail_tris > 0:
+                carried = smooth_carried_flow(blend_res.tail_mesh, flow, fit.real_b, tex_size=skin_res.texture.shape[0])
+                recomb = recomb_tail_skin(blend_res.tail_mesh, skin_res.texture, carried, fit.real_b)
+                tail_skin_used = True
+                tail_tris = int(blend_res.kept_tail_tris)
+                front_mesh, f_role = _compact_mesh(blend_res.front_mesh)
+                tail_mesh, t_role = _compact_mesh(
+                    blend_res.tail_mesh, np.full(len(blend_res.tail_mesh["verts"]), 2, dtype=np.int8),
+                )
+                front_tris = int(len(front_mesh["faces"]))
+                if front_tris > 0:
+                    half = max(512, ship_tex // 2)
+                    combined_sz = half * 2
+                    ship_tex = combined_sz
+                    front_uv = front_mesh["uv"].copy()
+                    front_uv[:, 0] = front_uv[:, 0] * 0.5
+                    front_uv[:, 1] = 0.5 + front_uv[:, 1] * 0.5
+                    tail_uv = tail_mesh["uv"].copy()
+                    tail_uv[:, 0] = 0.5 + tail_uv[:, 0] * 0.5
+                    tail_uv[:, 1] = 0.5 + tail_uv[:, 1] * 0.5
+                    offset = len(front_mesh["verts"])
+                    final_mesh = {
+                        "verts": np.vstack([front_mesh["verts"], tail_mesh["verts"]]),
+                        "uv": np.vstack([front_uv, tail_uv]),
+                        "vnormals": np.vstack([front_mesh["vnormals"], tail_mesh["vnormals"]]),
+                        "faces": np.vstack([front_mesh["faces"], tail_mesh["faces"] + offset]),
+                    }
+                    final_role = np.concatenate([f_role, t_role]).astype(np.int8)
+                    final_rgba = np.zeros((combined_sz, combined_sz, 4), dtype=np.uint8)
+                    final_rgba[:half, :half] = _resize_rgba(unified_tex, op_res.opacity, half)
+                    tail_alpha = np.full(recomb.texture.shape[:2], 255, dtype=np.uint8)
+                    final_rgba[:half, half:] = _resize_rgba(recomb.texture, tail_alpha, half)
+                else:
+                    final_mesh, final_role = tail_mesh, t_role
+                    tail_alpha = np.full(recomb.texture.shape[:2], 255, dtype=np.uint8)
+                    final_rgba = _resize_rgba(recomb.texture, tail_alpha, ship_tex)
+
+    verts = final_mesh["verts"]
+    tris = final_mesh["faces"]
+    uv_verts = final_mesh["uv"]
+    vnormals = final_mesh["vnormals"]
+    if len(flow.points_m) > 0:
+        _, jf = flow.tree.query(verts * fit.real_b)
+        vflow = flow.directions[jf].astype(np.float32)
+    else:
+        vflow = np.tile(np.array([0.0, -1.0, 0.0], dtype=np.float32), (len(verts), 1))
+
+    files: dict[str, Path] = {}
+    if lining.lined_count > 0:
+        files["base_color"] = face.save_rgb(lining.bald_texture, out / "base_color.png")
+
+    hair_base_path = out / "hair_base_color.png"
+    Image.fromarray(final_rgba, "RGBA").save(hair_base_path, "PNG")
+    files["hair_base_color"] = hair_base_path
+
+    hair_normal_path = out / "hair_normal.png"
+    Image.new("RGB", (64, 64), (128, 128, 255)).save(hair_normal_path, "PNG")
+    files["hair_normal"] = hair_normal_path
+
+    hair_rough_path = out / "hair_roughness.png"
+    Image.new("L", (64, 64), int(round(hairfit.ROUGHNESS * 255))).save(hair_rough_path, "PNG")
+    files["hair_roughness"] = hair_rough_path
+
+    hair_npz_path = out / "hair_mesh.npz"
+    np.savez_compressed(
+        hair_npz_path,
+        verts=verts.astype(np.float32),
+        tris=tris.astype(np.int32),
+        uv=uv_verts[tris].astype(np.float32),
+        role=final_role.astype(np.int8),
+        flow=vflow,
+    )
+    files["hair_mesh"] = hair_npz_path
+
+    flow_error = None
+    try:
+        flow_png = hairfit._flow_png(hair_npz_path, ship_tex, out / "hair_flow.png")
+        if flow_png is not None and flow_png.is_file():
+            files["hair_flow"] = flow_png
+    except Exception as ex:  # noqa: BLE001
+        flow_error = str(ex)[:200]
+
+    hair_glb_path = out / "hair.glb"
+    with_hair_glb_path = out / "with_hair.glb"
+    _write_hair_glbs(
+        verts, tris, uv_verts, vnormals, hair_base_path, Path(bald_glb), hair_glb_path, with_hair_glb_path,
+    )
+    files["hair_glb"] = hair_glb_path
+    files["with_hair_glb"] = with_hair_glb_path
+
+    metrics: dict[str, Any] = {
+        "ran": True,
+        "split_tris": int(split.mask.sum()),
+        "piece_tris": int(len(piece["faces"])),
+        "hair_tris": int(len(tris)),
+        "front_tris": int(front_tris),
+        "tail_tris": int(tail_tris),
+        "tail_skin_used": bool(tail_skin_used),
+        "lined_texels": int(lining.lined_count),
+        "lining_tris": int(lining.lining_tris),
+        "cleared_front_texels": int(op_res.cleared_front_count),
+        "body_gap_mm": round(float(fit.body_gap_mm), 2),
+        "face_gap_mm": round(float(fit.face_gap_mm), 2),
+        "tex": int(ship_tex),
+        "alpha": "cutout",
+        "hair_alpha": "cutout",
+        "two_sided": True,
+    }
+    if flow_error:
+        metrics["flow_error"] = flow_error
+    return {"ran": True, "files": files, "metrics": metrics}
+
