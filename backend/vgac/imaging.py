@@ -295,10 +295,10 @@ def face_islands(faces: np.ndarray, vertex_count: int) -> np.ndarray:
 def load_uv_mesh(glb: Path | str) -> dict[str, np.ndarray] | None:
     """{uv (n, 2), faces (m, 3), up (m,) the up component of each face normal, island (m,) the UV island of each face}
     from a GLB, or None when it has no UVs. Islands are faces connected through shared vertices; glTF vertices are
-    split along UV seams, so that is the UV island."""
-    import trimesh
+    split along UV seams, so that is the UV island. The body only when the eyes have their own material."""
+    from . import face  # noqa: PLC0415
 
-    mesh = trimesh.load(str(glb), force="mesh", process=False)
+    mesh = face.load_body(glb)
     uv = getattr(getattr(mesh, "visual", None), "uv", None)
     if uv is None or len(uv) != len(mesh.vertices) or len(mesh.faces) == 0:
         return None

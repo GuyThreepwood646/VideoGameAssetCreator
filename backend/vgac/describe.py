@@ -28,7 +28,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from . import face, imaging, library, paintsave, srcproject
+from . import face, glbparts, imaging, library, paintsave, srcproject
 from .graphs.qwen_edit import edit_graph
 
 MASK_INPUT = "describe_mask_input.png"
@@ -282,7 +282,10 @@ async def run(sc: Any, params: dict[str, Any]) -> None:
         found = project(atlas, cam, ras, mask)
         if not found["texel"].size:
             raise ValueError(NOT_SEEN)
-        render = srcproject.render_colour(ras, base[..., :3].astype(np.float64) / 255.0, bg=1.0)
+        # the picture shows the eyes too; the texels painted back are the body's alone (ras)
+        shown_mesh, shown = glbparts.whole_model(glb, mesh, base[..., :3].astype(np.float64) / 255.0,
+                                                 library.version_file(parent, "eye_base_color", sc.settings))
+        render = srcproject.render_colour(ras if shown_mesh is mesh else srcproject.Raster(shown_mesh, cam), shown, bg=1.0)
         render_file = sc.dir / "describe_render.png"
         Image.fromarray(face.to_uint8(render)).resize((PICTURE_SIZE, PICTURE_SIZE), Image.LANCZOS).save(render_file)
         screen = screen_mask(ras, mask)

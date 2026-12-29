@@ -45,7 +45,7 @@ import numpy as np
 from PIL import Image
 
 from . import evenlight as R
-from . import face, headtris
+from . import face, glbparts, headtris
 
 log = logging.getLogger("vgac.evenfinish")
 
@@ -409,7 +409,8 @@ async def run(sc, glb: Path, maps: dict[str, Path], head_yaw: float | None = Non
                 return None
             with Image.open(old_base) as im:
                 tex = np.asarray(im.convert("RGB")).copy()
-            cuts = [render(mesh, tex, c) for c in cameras(mesh, VIEWS, SIZE)]
+            seen, picture = glbparts.whole_model(glb, mesh, tex, sc.file("eye_base_color"))
+            cuts = [render(seen, picture, c) for c in cameras(mesh, VIEWS, SIZE)]
             sh = sheet(cuts)
             sh.save(out_dir / "sheet.png")
             t_render[0] = time.monotonic() - t0

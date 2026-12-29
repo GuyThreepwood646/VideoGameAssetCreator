@@ -165,6 +165,31 @@ def model(doc: dict[str, Any], ps: list[dict[str, Any]], pictures: dict[int, np.
             "tri_part": np.concatenate(tri_part), "tri_offset": np.asarray(toff), "vert_offset": np.asarray(voff)}
 
 
+def whole_model(glb: Path | str, mesh: dict[str, Any], tex: np.ndarray,
+                eye_base: Path | str | None) -> tuple[dict[str, Any], np.ndarray]:
+    """What a finished model is drawn from for looks, (mesh, picture): `mesh` and `tex` (the body alone when the eyes
+    have their own material) joined with the eyes' part and their picture, so a render shows no open sockets. Without
+    the eyes' picture or part, `mesh` and `tex` as given. The picture keeps the type of `tex` (uint8 or 0..1). For
+    renders only: texel and UV work stays on the body."""
+    from . import face  # noqa: PLC0415
+
+    if eye_base is None or not Path(eye_base).is_file():
+        return mesh, tex
+    doc = read(glb)
+    ps = parts(doc)
+    name = lambda m: None if m is None else doc["json"]["materials"][m].get("name")
+    eyes = {p["material"] for p in ps if face.is_eyes_material(name(p["material"]))}
+    body = [p["material"] for p in ps if p["material"] not in eyes]
+    if not eyes or not body:
+        return mesh, tex
+    top = 255.0 if tex.dtype == np.uint8 else 1.0
+    pictures = {m: face.read_rgb(eye_base) for m in eyes}
+    pictures[body[0]] = tex.astype(np.float64) / top
+    whole = model(doc, ps, pictures)
+    picture = whole["picture"] * top
+    return whole["mesh"], np.clip(picture + .5, 0, 255).astype(np.uint8) if tex.dtype == np.uint8 else picture
+
+
 def set_part(doc: dict[str, Any], part: dict[str, Any], local: np.ndarray, normals: np.ndarray | None = None) -> None:
     """Write new stored positions (and normals) for one part into the binary data in place, and the position bounds."""
     for acc, arr in ((part["position"], local), (part["normal"], normals)):

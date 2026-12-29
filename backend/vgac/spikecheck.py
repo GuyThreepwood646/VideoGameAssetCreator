@@ -103,9 +103,7 @@ def protrusions(verts: np.ndarray, faces: np.ndarray, eyes3d: list[np.ndarray], 
 
 
 def _texture_of(glb: Path | str) -> np.ndarray | None:
-    import trimesh
-
-    mesh = trimesh.load(str(glb), force="mesh", process=False)
+    mesh = face.load_body(glb)
     mat = getattr(getattr(mesh, "visual", None), "material", None)
     img = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
     if img is None:
