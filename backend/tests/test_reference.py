@@ -44,7 +44,8 @@ def test_styles_and_platforms():
 
 
 def test_budget_lookup():
-    assert reference.budget("humanoid", "pc_mid") == {"triangles": 20000, "texture": 2048}
+    assert reference.budget("humanoid", "pc_mid") == {"triangles": 20000, "texture": 4096}
+    assert reference.budget("prop_rigid", "pc_mid") == {"triangles": 5000, "texture": 2048}
     assert reference.budget("prop_rigid", "mobile_low") == {"triangles": 1000, "texture": 512}
     assert reference.budget("material", "high")["triangles"] == 0
 

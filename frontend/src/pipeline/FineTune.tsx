@@ -90,11 +90,10 @@ export function FineTune({
     // Add-ons: only the choices this version made ({id: off | subtle | normal | strong}); the rest follow the recipe.
     // A setting the version does not have shows the LoRAs that start on for this kind of asset.
     for (const p of visible) if (p.type === 'addons' || isEditKnob(p.type)) out[p.name] = target.params?.[p.name] == null ? loraStart(p.name) : addonChoices(target.params[p.name])
-    // A character gets Three-quarter (other side) whenever Three-quarter is drawn (turnaround with_second_quarter), so
-    // the ticks show it unless this version left it out (second_quarter false).
+    // A character only gets Three-quarter (other side) pre-ticked when this version explicitly enabled second_quarter.
     if (stage === 'turnaround' && asset.category === 'humanoid' && Array.isArray(out.views)) {
       const v = (out.views as unknown[]).map(String)
-      if (v.includes('quarter') && !v.includes('quarter2') && target.params?.second_quarter !== false) {
+      if (v.includes('quarter') && !v.includes('quarter2') && target.params?.second_quarter === true) {
         const p = visible.find((x) => x.name === 'views')
         out.views = (p?.options ?? []).filter((o) => v.includes(String(o)) || String(o) === 'quarter2')
       }

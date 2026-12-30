@@ -399,7 +399,8 @@ HANDOFF_DONE = "vgac_import.done.json"
 HANDOFF_NOTE = "Sent to your open Unity project. It finishes importing when you switch to Unity."
 # The importer's own texture inputs (VgacImport.Import copies these from its input folder).
 HANDOFF_TEXTURES = ("base_color.png", "normal.png", "metallic.png", "roughness.png", "ao.png", "emission.png",
-                    "hair_base_color.png", "hair_normal.png", "hair_ao.png", "hair_flow.png")
+                    "hair_base_color.png", "hair_normal.png", "hair_ao.png", "hair_flow.png",
+                    "eye_base_color.png", "eye_orm.png")
 
 
 def _open_exclusive(path: Path):
