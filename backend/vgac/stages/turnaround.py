@@ -28,19 +28,20 @@ from .concept import redraw_words, stage_recipe
 from .picture_loras import chosen_ids, edit_loras
 
 DEFAULT_VIEWS = ["front", "left", "back", "right", "quarter"]
-# The three-quarter view from the other side: drawn whenever the clean-up paints the texture from the views, because
-# one three-quarter view leaves the other cheek and flank to a full side view alone. Clean-up does that by itself for
-# these categories (SECOND_QUARTER_CATEGORIES: humanoid; buildings and rigid props paint by themselves too but never from drawn views), and for any category on which the person
-# turned it on (source_project, in this step's settings or copied from the clean-up's). `second_quarter: false` on the
-# version leaves it out; the step then warns (second_quarter_check) and offers to draw just that view (add_views).
+# The three-quarter view from the other side: off by default for humanoids (`second_quarter: false`), and opt-in via
+# `second_quarter: true` (or when `source_project: true` is turned on for another category). When `second_quarter` is
+# off, quarter2 is not added and second_quarter_check returns None (no warning). When opted in and missing, the step
+# warns (second_quarter_check) and offers to draw just that view (add_views).
 SECOND_QUARTER = "quarter2"
 SECOND_QUARTER_CATEGORIES = ("humanoid",)
 
 
 def wants_second_quarter(category: str | None, params: dict[str, Any]) -> bool:
-    """Whether this asset's clean-up paints from both three-quarter views: a character, or any asset on which the
-    person turned the paint-from-the-views pass on."""
-    return category in SECOND_QUARTER_CATEGORIES or params.get("source_project") is True
+    """Whether this asset draws the second three-quarter view (`quarter2`): for humanoids, only when explicitly opted
+    in (`second_quarter=True`, off by default); for other categories, when `source_project=True`."""
+    if category in SECOND_QUARTER_CATEGORIES:
+        return params.get("second_quarter") is True
+    return params.get("source_project") is True
 
 
 def with_second_quarter(views: list[str], category: str | None, params: dict[str, Any]) -> list[str]:
@@ -52,9 +53,9 @@ def with_second_quarter(views: list[str], category: str | None, params: dict[str
 
 
 def second_quarter_check(category: str | None, params: dict[str, Any], views: Any) -> dict[str, Any] | None:
-    """second_quarter (warn): the failed check when the clean-up would paint from the views but this step holds no
-    second three-quarter view (switched off, or an older version made without it); None when it is there or the
-    asset does not need it."""
+    """second_quarter (warn): the failed check when the second three-quarter view was opted into (or clean-up paints
+    from the views on another category) but this step holds no second three-quarter view; None when it is there, when
+    second_quarter is off (the default for humanoids), or the asset does not need it."""
     if not wants_second_quarter(category, params) or SECOND_QUARTER in views:
         return None
     switched_off = params.get("second_quarter") is False
@@ -1292,6 +1293,7 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
         sc.set_metrics(cards=cards)
     sc.set_params(views=list(views), lora_strength=lora_strength, auto_reroll=auto_reroll, seed=base_seed,
                   **({"pose_ready": True} if posed is not None else {}),
+                  **({"second_quarter": bool(params["second_quarter"])} if params.get("second_quarter") is not None else {}),
                   lora_strength_source="chosen" if chosen is not None else "recipe", turn_method=chosen_method,
                   supplied_views=sorted({*(params.get("supplied_views") or []), *supplied}))
     # The LoRAs behind every view this version holds, the ones copied from the parent included (a view from before
@@ -1594,6 +1596,9 @@ async def adjust(sc: StageContext, params: dict[str, Any]) -> None:
     for key in ("refined_view", "refined_views"):
         merged.pop(key, None)  # what the parent's change redrew is not what this settings change does
     views = list(merged.get("views") or DEFAULT_VIEWS)
+    if params.get("second_quarter") is False and "views" not in params and SECOND_QUARTER in views:
+        views = [v for v in views if v != SECOND_QUARTER]
+    views = with_second_quarter(views, _category(sc), merged)
     if parent is not None and parent.stage == "turnaround":
         # The concept source is the turnaround parent's parent; this version's own parent stays the turnaround.
         source = concept_of(sc, parent)
