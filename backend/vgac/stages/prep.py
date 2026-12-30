@@ -524,7 +524,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         tiling = report.get("tiling_png")
         if tiling and Path(tiling).is_file():
             sc.register("tiling", Path(tiling))
-    own_hair_on = sc.asset.category == "humanoid" and params.get("own_hair_piece") is True
+    own_hair_on = sc.asset.category == "humanoid" and params.get("own_hair_piece") is not False
     own_hair_attached = False
     own_hair_bald_frame: headframe.HeadFrame | None = None
     own_hair_obs: list[ownhair.HeadViewObservation] = []
@@ -762,6 +762,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 budget_triangles=tri_limit.get("limit"),
             )
         else:
+            sc.set_params(own_hair_piece=True)
             sc.set_metrics(own_hair={"ran": False, "reason": "no_bald_base_color",
                                      "message": "The bald model has no base colour texture, so own hair was skipped."})
     if hair is not None and not own_hair_attached:
@@ -1241,6 +1242,13 @@ def _is_haired_prep(v: Any, bald_mesh_id: str | None, db: Any) -> tuple[bool, An
     return True, mv
 
 
+def _is_bald_mesh(sc: StageContext, bald_mesh_v: Any) -> bool:
+    """True when the current build is a bald build (`hair_source == library`)."""
+    if bald_mesh_v is not None:
+        return redo.used(bald_mesh_v).get("hair_source") == hairlib.LIBRARY
+    return hairlib.is_library(sc)
+
+
 def resolve_own_hair_sources(
     sc: StageContext,
     params: dict[str, Any],
@@ -1286,33 +1294,39 @@ def resolve_own_hair_sources(
                 )):
                     haired_prep_v = pv
                     break
-    elif db is not None:
-        from sqlalchemy import select
+    else:
+        if not _is_bald_mesh(sc, bald_mesh_v):
+            return None, {
+                "reason": "not_bald_build",
+                "message": "This 3D build already has hair, so own-hair attachment was skipped.",
+            }
+        if db is not None:
+            from sqlalchemy import select
 
-        preps = db.scalars(
-            select(Version)
-            .where(Version.asset_id == sc.asset.id, Version.stage == "prep", Version.status == "done")
-            .order_by(Version.selected.desc(), Version.created_at.desc())
-        ).all()
-        for pv in preps:
-            if pv.id == sc.version.id:
-                continue
-            ok, mv = _is_haired_prep(pv, bald_mesh_id, db)
-            if ok and library.version_file(pv, "glb", sc.settings) and library.version_file(pv, "base_color", sc.settings):
-                haired_prep_v, haired_mesh_v = pv, mv
-                break
-        if haired_prep_v is None:
-            meshes = db.scalars(
+            preps = db.scalars(
                 select(Version)
-                .where(Version.asset_id == sc.asset.id, Version.stage == "mesh", Version.status == "done")
+                .where(Version.asset_id == sc.asset.id, Version.stage == "prep", Version.status == "done")
                 .order_by(Version.selected.desc(), Version.created_at.desc())
             ).all()
-            for mv in meshes:
-                if mv.id == bald_mesh_id or redo.used(mv).get("hair_source") == hairlib.LIBRARY:
+            for pv in preps:
+                if pv.id == sc.version.id:
                     continue
-                if library.version_file(mv, "glb", sc.settings) and library.version_file(mv, "base_color", sc.settings):
-                    haired_mesh_v = mv
+                ok, mv = _is_haired_prep(pv, bald_mesh_id, db)
+                if ok and library.version_file(pv, "glb", sc.settings) and library.version_file(pv, "base_color", sc.settings):
+                    haired_prep_v, haired_mesh_v = pv, mv
                     break
+            if haired_prep_v is None:
+                meshes = db.scalars(
+                    select(Version)
+                    .where(Version.asset_id == sc.asset.id, Version.stage == "mesh", Version.status == "done")
+                    .order_by(Version.selected.desc(), Version.created_at.desc())
+                ).all()
+                for mv in meshes:
+                    if mv.id == bald_mesh_id or redo.used(mv).get("hair_source") == hairlib.LIBRARY:
+                        continue
+                    if library.version_file(mv, "glb", sc.settings) and library.version_file(mv, "base_color", sc.settings):
+                        haired_mesh_v = mv
+                        break
 
     prep_glb = library.version_file(haired_prep_v, "glb", sc.settings) if haired_prep_v is not None else None
     prep_base = library.version_file(haired_prep_v, "base_color", sc.settings) if haired_prep_v is not None else None
