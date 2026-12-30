@@ -967,6 +967,7 @@ def test_h11_dense_closed_skin_over_65536_tris_steps_atlas_and_packs_cleanly(mon
         haired_frame=frame,
         bald_frame=frame,
         tex_size=1024,
+        triangle_budget=None,
     )
     assert res["ran"] is True
     assert res["metrics"]["tail_skin_used"] is True
@@ -985,6 +986,153 @@ def test_h11_dense_closed_skin_over_65536_tris_steps_atlas_and_packs_cleanly(mon
     sampled = face.sample(rgba, px[:, 0], px[:, 1])
     assert float(sampled[..., 3].min()) == pytest.approx(1.0, abs=1e-3)
     assert float(sampled[..., :3].min()) > 0.05
+
+
+# --- PL-412: temple cap recovery, cheek skin clear, dark-brown preservation, and triangle budget ---------------------
+
+
+def test_pl412_temple_cap_recovery_and_cheek_skin_clear():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    # Right-temple patch (x < -0.5*iod, ahead < 0.8*iod, y > eye_y + 0.2*iod) plus crown, face cheeks, and cheek lock.
+    crown = _make_grid_patch(
+        np.linspace(-1.2 * iod, 1.2 * iod, 9),
+        np.linspace(eye_y + 0.9 * iod, eye_y + 1.8 * iod, 7),
+        lambda x, y: np.full_like(x, cz),
+        uv_x=(0.05, 0.45), uv_y=(0.55, 0.95),
+    )
+    temple = _make_grid_patch(
+        np.linspace(-1.4 * iod, -0.8 * iod, 7),
+        np.linspace(eye_y + 0.2 * iod, eye_y + 0.9 * iod, 7),
+        lambda x, y: np.full_like(x, cz - 0.2 * iod),
+        uv_x=(0.55, 0.95), uv_y=(0.55, 0.95),
+    )
+    cheeks = _make_grid_patch(
+        np.linspace(-0.9 * iod, 0.9 * iod, 7),
+        np.linspace(eye_y - 1.4 * iod, eye_y - 0.4 * iod, 7),
+        lambda x, y: np.full_like(x, cz + 1.5 * iod),
+        uv_x=(0.05, 0.45), uv_y=(0.05, 0.45),
+    )
+    # Front cheek lock with built hair colour across the whole patch, but skin painted over bottom half.
+    cheek_lock = _make_grid_patch(
+        np.linspace(-1.1 * iod, -0.5 * iod, 7),
+        np.linspace(eye_y - 1.0 * iod, eye_y + 0.2 * iod, 9),
+        lambda x, y: np.full_like(x, cz + 1.2 * iod),
+        uv_x=(0.55, 0.95), uv_y=(0.05, 0.45),
+    )
+    mesh = _merge_parts([crown, temple, cheeks, cheek_lock])
+    n_crown = len(crown["faces"])
+    n_temple = len(temple["faces"])
+    temple_sl = slice(n_crown, n_crown + n_temple)
+
+    t_size = 128
+    hair_b = _lab_to_rgb1(42.0, 6.0, 22.0)
+    skin_rgb = _lab_to_rgb1(70.0, 12.0, 20.0)
+    glare_rgb = _lab_to_rgb1(62.0, 8.0, 20.0)  # closer to skin than hair_b in built_tex
+    dark_hair = _lab_to_rgb1(18.0, 9.0, 15.0)
+
+    built_tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    built_tex[:64, :64] = hair_b       # crown
+    built_tex[:64, 64:] = glare_rgb    # temple glare in built_tex
+    built_tex[64:, :64] = skin_rgb     # cheeks
+    built_tex[64:, 64:] = hair_b       # cheek_lock looks like hair in built_tex
+
+    painted_tex = built_tex.copy()
+    painted_tex[:64, :64] = dark_hair
+    painted_tex[:64, 64:] = dark_hair
+    painted_tex[96:, 64:] = skin_rgb   # bottom half of cheek_lock painted as cheek skin
+
+    # Without painted_tex, temple glare is missed; with painted_tex, temple patch is recovered.
+    split_built = ownhair.split_hair(mesh, built_tex, frame)
+    assert not split_built.mask[temple_sl].all()
+    split_fixed = ownhair.split_hair(mesh, built_tex, frame, painted_tex=painted_tex)
+    assert split_fixed.mask[temple_sl].all()
+
+    at = sp.Atlas(mesh, t_size)
+    op_res = ownhair.build_opacity_map(mesh, built_tex, painted_tex, split_fixed, frame, atlas=at)
+    # Temple UV quadrant stays opaque despite built_tex glare; skin-painted cheek flap is cleared.
+    assert float(op_res.opacity[12:52, 76:116].mean()) > 240.0
+    assert float(op_res.opacity[102:118, 76:116].mean()) < 15.0
+
+
+def test_pl412_colour_preserves_dark_brown_without_olive_drift():
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    crown = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 9),
+        np.linspace(eye_y + 0.3 * iod, eye_y + 1.5 * iod, 9),
+        lambda x, y: np.full_like(x, cz + 0.4 * iod),
+        uv_x=(0.15, 0.45), uv_y=(0.55, 0.85),
+    )
+    tail = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 9),
+        np.linspace(eye_y - 3.0 * iod, eye_y - 0.5 * iod, 13),
+        lambda x, y: np.full_like(x, cz - 1.5 * iod),
+        uv_x=(0.55, 0.85), uv_y=(0.15, 0.45),
+        flip_normals=True,
+    )
+    mesh = _merge_parts([crown, tail])
+
+    t_size = 128
+    dark_brown = np.array([22.0, 10.0, 16.0])
+    olive_tan = np.array([47.0, 4.0, 29.0])
+    grey_inner = np.array([35.0, 0.0, 3.0])
+
+    built_tex = np.full((t_size, t_size, 3), _lab_to_rgb1(*olive_tan), dtype=np.float64)
+    painted_tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    painted_tex[:64, :] = _lab_to_rgb1(*dark_brown)
+    painted_tex[64:, :] = _lab_to_rgb1(*olive_tan)
+    # Plant grey-blue inner-wall defect inside the crown UV island (v in 0.55..0.85 -> rows ~20..57, cols ~20..57).
+    painted_tex[32:40, 32:40] = _lab_to_rgb1(*grey_inner)
+
+    split = ownhair.HairSplit(
+        mask=np.ones(len(mesh["faces"]), dtype=bool),
+        hair_colour=olive_tan.copy(),
+        face_colour=np.array([70.0, 12.0, 18.0]),
+        body_colour=np.array([70.0, 12.0, 18.0]),
+        neighbours=ownhair.triangle_neighbours(mesh["faces"], ownhair.weld_vertices(mesh["verts"])),
+        weld=ownhair.weld_vertices(mesh["verts"]),
+    )
+    at = sp.Atlas(mesh, t_size)
+    op_res = ownhair.build_opacity_map(mesh, built_tex, painted_tex, split, frame, atlas=at)
+    col_res = ownhair.colour_hair_from_paint(painted_tex, op_res, at, frame)
+    unified = ownhair.unify_hair_colour(col_res.texture, op_res.opacity, at, ref_lab=op_res.hair_lab)
+
+    crown_lab = face.to_lab(unified[24:52, 24:52])
+    tail_lab = face.to_lab(unified[76:104, 76:104])
+    defect_lab = face.to_lab(unified[34:38, 34:38])
+
+    # Crown keeps rich dark brown (no lightness wash or olive-green shift); defect is filled; tail shifts toward brown.
+    assert float(np.median(crown_lab[..., 0])) < 30.0
+    assert float(np.median(crown_lab[..., 1])) > 7.0
+    assert float(np.median(defect_lab[..., 1])) > 6.5
+    assert float(np.median(tail_lab[..., 0])) < 36.0
+    assert float(np.median(tail_lab[..., 2])) < 22.0
+
+
+def test_pl412_decimate_mesh_respects_triangle_budget():
+    sphere = _make_sphere_mesh((0.0, 1.5, 0.0), 0.12, n_lat=32, n_lon=48)
+    assert len(sphere["faces"]) > 2500
+
+    dv, df = ownhair._decimate_mesh(sphere["verts"], sphere["faces"], target_tris=600)
+    assert 4 <= len(df) <= 600
+    assert df.max() < len(dv)
+    area2 = np.linalg.norm(np.cross(dv[df[:, 1]] - dv[df[:, 0]], dv[df[:, 2]] - dv[df[:, 0]]), axis=1)
+    assert (area2 > 1e-12).all()
+
+    # Open patch preserves boundary perimeter while simplifying interior.
+    patch = _make_grid_patch(np.linspace(-0.1, 0.1, 21), np.linspace(1.3, 1.6, 21), lambda x, y: np.zeros_like(x))
+    pv, pf = ownhair._decimate_mesh(patch["verts"], patch["faces"], target_tris=200, preserve_boundary=True)
+    assert 4 <= len(pf) <= 200
+    assert float(pv[:, 0].min()) == pytest.approx(-0.1, abs=1e-4)
+    assert float(pv[:, 0].max()) == pytest.approx(0.1, abs=1e-4)
+
 
 
 
