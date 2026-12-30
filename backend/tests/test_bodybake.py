@@ -235,3 +235,129 @@ def test_six_views_are_redrawn_in_order_and_the_result_is_registered(tmp_path, m
                      ("right", -90.0, True), ("back", 180.0, False)]
     assert out["base_color"] == sc.files["base_color"] and out["base_color"] != maps["base_color"]
     assert sc.metrics["body_from_model"]["card_seconds"] == 6.0 and len(kept["body"].redraws) == 6
+
+
+def test_combine_and_incremental_laydown_match_reference(tmp_path, monkeypatch):
+    # 1. combine(): pre-indexed Lab, w>0 sampling, and 1-channel region render match full-array reference.
+    monkeypatch.setattr(bodybake, "COMBINE_VIEWS", [(-35.0, 0.0), (0.0, 0.0), (35.0, 0.0)])
+    monkeypatch.setattr(bodybake, "COMBINE_SIZE", 128)
+    monkeypatch.setattr(bodybake, "TRUST_SIZE", 128)
+    mesh = model()
+    size = 128
+    atlas = srcproject.Atlas(mesh, size)
+    x, y = atlas.pos[:, 0], atlas.pos[:, 1]
+    head = (y > 0.35).astype(np.float64)
+    a = np.tile([0.65, 0.50, 0.42], (size, size, 1))
+    b = np.tile([0.65, 0.50, 0.42], (size, size, 1))
+    a.reshape(-1, 3)[atlas.idx[(x < 0.0) & (y <= 0.35)]] = [0.06, 0.06, 0.06]
+    b.reshape(-1, 3)[atlas.idx[(x < 0.0) & (y <= 0.35)]] = [0.06, 0.08, 0.18]
+    a.reshape(-1, 3)[atlas.idx[(x >= 0.0) & (y > 0.0) & (y <= 0.35)]] = [0.09, 0.05, 0.03]
+    b.reshape(-1, 3)[atlas.idx[(x >= 0.0) & (y > 0.0) & (y <= 0.35)]] = [0.60, 0.50, 0.22]
+
+    out, info = bodybake.combine(mesh, atlas, a, b, head)
+    assert info["dark_held_share"] > 0.0 and info["region_override_share"] > 0.0
+
+    # Unoptimized reference for _gather_trust + combine using full-image Lab and 3-channel sampling.
+    centre, scale = srcproject.model_frame(mesh)
+    n_tex = len(atlas.idx)
+    dis_sum, wmat_sum, w_sum = np.zeros(n_tex), np.zeros(n_tex), np.zeros(n_tex)
+    view_hits = np.zeros(n_tex, dtype=np.int32)
+    view_samples, view_dirs, trust_maps = [], [], []
+    for yaw, tilt in bodybake.COMBINE_VIEWS:
+        cam1 = srcproject._camera(centre, yaw, scale, bodybake.TRUST_SIZE, tilt=tilt)
+        r1 = srcproject.Raster(mesh, cam1)
+        a1, b1 = srcproject.render_colour(r1, a, bg=modelviews.GREY), srcproject.render_colour(r1, b, bg=modelviews.GREY)
+        dis1, wmat1 = bodybake.distrust(a1, b1, r1.mask), bodybake.wrong_material(a1, b1, r1.mask)
+        trust_maps.append((np.round(np.clip(dis1, 0, 1) * 255).astype(np.uint8),
+                           np.round(np.clip(wmat1, 0, 1) * 255).astype(np.uint8)))
+        p, depth = cam1.project(atlas.pos)
+        xi = np.clip(p[:, 0].astype(int), 0, bodybake.TRUST_SIZE - 1)
+        yi = np.clip(p[:, 1].astype(int), 0, bodybake.TRUST_SIZE - 1)
+        cos = cam1.cos_to_camera(atlas.nrm, atlas.pos)
+        tol = 2.5 * (cam1.scale / bodybake.TRUST_SIZE) / np.maximum(np.abs(cos), 0.15)
+        seen1 = ((p[:, 0] >= 0) & (p[:, 0] < bodybake.TRUST_SIZE) & (p[:, 1] >= 0) & (p[:, 1] < bodybake.TRUST_SIZE)
+                 & (depth <= r1.z[yi, xi] + tol) & (cos > bodybake.COMBINE_COS_MIN))
+        inside = face.erode(r1.mask, 2)
+        w1 = np.where(seen1 & inside[yi, xi], np.clip(cos, 0, 1) ** 8.0, 0.0)
+        samp = srcproject._sample(np.dstack([dis1, wmat1, np.zeros_like(dis1)]), p[:, 0], p[:, 1])
+        dis_sum += samp[:, 0] * w1
+        wmat_sum += samp[:, 1] * w1
+        w_sum += w1
+        hit = seen1 & inside[yi, xi] & (cos > bodybake.VIEW_HIT_COS)
+        view_hits += hit.astype(np.int32)
+        view_samples.append((hit, np.round(np.clip(a1[yi[hit], xi[hit]], 0, 1) * 255).astype(np.uint8)))
+        view_dirs.append(cam1.basis[2])
+    dis_tex = dis_sum / np.maximum(w_sum, 1e-6)
+    wmat_tex = wmat_sum / np.maximum(w_sum, 1e-6)
+    la_ref = bodybake._lab(a).reshape(-1, 3)[atlas.idx]
+    lb_ref = bodybake._lab(b).reshape(-1, 3)[atlas.idx]
+    off = head < 0.5
+    dark_h = bodybake._dark_cloth_hold(la_ref, lb_ref, dis_tex, wmat_tex, off, view_hits)
+    reg_h = bodybake._region_override(mesh, atlas, la_ref, dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, off)
+    hold_h = np.clip(np.maximum(dark_h, reg_h), 0.0, 1.0)
+    if np.any(atlas.is_gut):
+        hold_h[atlas.is_gut] = hold_h[atlas.src[atlas.is_gut]]
+        reg_h[atlas.is_gut] = reg_h[atlas.src[atlas.is_gut]]
+    flat_b = b.reshape(-1, 3).copy()
+    flat_b[atlas.idx] = bodybake._rgb((lb_ref * (1.0 - hold_h[:, None]) + la_ref * hold_h[:, None])[None])[0]
+    b_held = flat_b.reshape(b.shape)
+    reg_tex = np.zeros(b.shape[:2], dtype=np.float64)
+    reg_tex.ravel()[atlas.idx] = reg_h
+    down = modelviews.Laydown(atlas, cos_min=bodybake.COMBINE_COS_MIN, edge_px=3)
+    trusted, seen_w = np.zeros(n_tex), np.zeros(n_tex)
+    for (yaw, tilt), (dis_u8, wmat_u8) in zip(bodybake.COMBINE_VIEWS, trust_maps):
+        cam = srcproject._camera(centre, yaw, scale, bodybake.COMBINE_SIZE, tilt=tilt)
+        ras = srcproject.Raster(mesh, cam)
+        dis_c = np.asarray(Image.fromarray(dis_u8.astype(np.float32) / 255.0, "F").resize((bodybake.COMBINE_SIZE, bodybake.COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
+        wmat_c = np.asarray(Image.fromarray(wmat_u8.astype(np.float32) / 255.0, "F").resize((bodybake.COMBINE_SIZE, bodybake.COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
+        ra, rb = srcproject.render_colour(ras, a, bg=modelviews.GREY), srcproject.render_colour(ras, b_held, bg=modelviews.GREY)
+        wmat_c = wmat_c * (1.0 - srcproject.render_colour(ras, np.dstack([reg_tex] * 3), bg=0.0)[..., 0])
+        trust = (1.0 - dis_c) * (1.0 - wmat_c)
+        mm = modelviews.mm_per_px(cam, mesh)
+        img = bodybake.split_combine(ra, rb, trust, modelviews.detail_sigma(bodybake.COMBINE_SPLIT_CM, mm))
+        before = down.wsum.copy()
+        down.add(modelviews.Render(cam, ras, ra, mm), img)
+        w = down.wsum - before
+        p, _ = cam.project(atlas.pos)
+        trusted += srcproject._sample(np.dstack([trust] * 3), p[:, 0], p[:, 1])[:, 0] * w
+        seen_w += w
+    ref_out, ref_cov = down.apply(b_held)
+    ref_flat = ref_out.reshape(-1, 3).copy()
+    ref_flat[atlas.idx] = ref_flat[atlas.idx] * (1 - head[:, None]) + a.reshape(-1, 3)[atlas.idx] * head[:, None]
+    ref_out = ref_flat.reshape(ref_out.shape)
+    assert np.allclose(out, ref_out, atol=1e-5)
+    assert info["picture_detail_share"] == round(float(((trusted / np.maximum(seen_w, 1e-6)) > 0.5).mean()), 4)
+    assert info["covered"] == round(float((ref_cov > 0.5).mean()), 4)
+
+    # 2. Incremental Laydown in _run() (level + up/down) matches full lay() + lay_up_down().
+    from tests.test_bodybake_updown import _three_panel_mesh
+
+    frame = headframe.HeadFrame(centre=np.array([0.0, 0.0]), eye_y=5.0, spacing=0.06, yaw_deg=0.0)
+    sc, maps, kept = _setup(tmp_path, monkeypatch, frame)
+    panel_mesh = _three_panel_mesh()
+    monkeypatch.setattr(face, "load_mesh", lambda glb: panel_mesh)
+    kept["views"] = [SimpleNamespace(name="other")]
+    monkeypatch.setattr(bodybake, "front_paint", lambda at, v, im: (np.zeros((len(at.idx), 3)), np.zeros(len(at.idx), bool)))
+    monkeypatch.setattr(face_detail, "hold_card", lambda s, step, msg: asyncio.sleep(0, result=("card", None)))
+    monkeypatch.setattr(bodybake.imaging, "glb_replace_images", lambda *a, **kw: None)
+
+    async def redraw(client, render, folder, name, **kw):
+        tint = np.where(render.mask[..., None], (0.8, 0.3, 0.2) if "above" in name else (0.2, 0.7, 0.4), render.image)
+        return tint, [{"seed": 11, "seconds": 0.5, "ok": True}]
+
+    monkeypatch.setattr(modelviews, "redraw_checked", redraw)
+    saved: dict[str, np.ndarray] = {}
+    orig_save = face.save_rgb
+
+    def spy_save(arr, path):
+        saved[path.name] = arr.copy()
+        return orig_save(arr, path)
+
+    monkeypatch.setattr(face, "save_rgb", spy_save)
+    asyncio.run(bodybake.run(sc, tmp_path / "m.glb", maps, maps, kept, 0.0))
+
+    panel_atlas = srcproject.Atlas(panel_mesh, saved["toned.png"].shape[0])
+    panel_head = bodybake._head_of(frame, panel_atlas)
+    ref_lvl = bodybake.lay(panel_atlas, saved["toned.png"], kept["body"].redraws, panel_head)[0]
+    ref_b = bodybake.lay_up_down(panel_atlas, ref_lvl, kept["body"].up_redraws, kept["body"].down_redraws, panel_head)[0]
+    assert np.allclose(saved["from_redraws.png"], ref_b, atol=1e-5)

@@ -265,3 +265,46 @@ def test_a_pale_parting_takes_the_hair_colour_and_other_pale_hair_stays(ball):
     changed = hb.darken_parting(col, atlas, hair, FRAME, 0.03)
     assert parting.any() and changed >= 0.95 * parting.sum()
     assert np.median(col[parting]) < 0.1 and col[shine].min() > 0.3
+
+
+def test_bake_matches_full_apply_reference(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+    base = _colour_tex(atlas, np.array([0.2, 0.25, 0.3]))
+    hair = atlas.pos[:, 1] > EYE_Y + 0.5 * S
+    region = headframe.head_region(FRAME, atlas.pos)
+
+    async def draw(name, render, prompt, seed):
+        col = np.array([0.85, 0.4, 0.35]) if name == "front" else np.array([0.65, 0.45, 0.35])
+        return np.where(render.mask[..., None], col, mv.GREY)
+
+    out, info = asyncio.run(hb.bake(mesh, atlas, base.copy(), hair, FRAME, specs, draw, region=region))
+
+    # Full-copy Laydown.apply reference.
+    down = mv.Laydown(atlas, power=hb.POWER)
+    hair_tex = np.zeros((SIDE * SIDE, 3))
+    hair_tex[atlas.idx] = hair[:, None]
+    hair_tex = hair_tex.reshape(SIDE, SIDE, 3)
+    work, cover = base.copy(), np.zeros(len(atlas.idx))
+    for spec in specs:
+        render = mv.render_view(mesh, work, spec.camera)
+        picture, _ = asyncio.run(hb.draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands."))
+        if not spec.front:
+            cov = np.zeros((SIDE * SIDE, 3))
+            cov[atlas.idx] = cover[:, None]
+            cov_px = sp.render_colour(render.raster, cov.reshape(SIDE, SIDE, 3), bg=0.0)[..., 0]
+            hair_px = render.mask & (sp.render_colour(render.raster, hair_tex, bg=0.0)[..., 0] > 0.5)
+            picture = hb.match_hair(picture, render.image, hair_px, cov_px)
+        down.add(render, picture, mv.cutout(picture, render.mask))
+        work, cover = down.apply(base, region=region, full_at=hb.FULL_AT)
+    flat = work.reshape(-1, 3).copy()
+    col = flat[atlas.idx]
+    seen = np.clip(down.wsum / hb.FULL_AT, 0, 1)
+    hb._fill_nearest(col, atlas.pos, np.nonzero((region > 0.5) & (seen < 0.5))[0],
+                     np.nonzero((region > 0.5) & (seen >= 1.0))[0], hb.FILL_REACH_M / hb.real_scale(mesh))
+    hb.darken_parting(col, atlas, hair & (region > 0.5), FRAME, hb.FILL_REACH_M / hb.real_scale(mesh))
+    flat[atlas.idx] = col
+    ref_out = flat.reshape(work.shape)
+
+    assert np.allclose(out, ref_out, atol=1e-5)
+    assert info["texels_filled"] >= 0
