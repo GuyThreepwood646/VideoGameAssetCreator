@@ -45,7 +45,7 @@ PICTURE_KEYS = (("front", "cutout", ("concept",)), ("front_turn", "front_cutout"
                 ("quarter", "quarter_cutout", ("turnaround",)), ("left", "left_cutout", ("turnaround",)),
                 ("right", "right_cutout", ("turnaround",)), ("back", "back_cutout", ("turnaround",)))
 # Not something to warn about: the pass does not apply.
-NOT_APPLICABLE = ("off", "not_category", "style", "strength_zero", "no_maps", "library")
+NOT_APPLICABLE = ("off", "not_category", "style", "strength_zero", "no_maps", "library", "head_bake_applied")
 METHOD = ("hair found by a vote of the model's colours and the turnaround pictures; strands and clumps painted along "
           "the hair's flow from 3D positions (line integral convolution), shading from the occlusion map and the hair's "
           "edges, a strand height in the normal map")

@@ -601,6 +601,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         if bodybake.wanted(params, sc.asset.category) and painted_on and not paint_first:
             with steptime.part(sc, "body_from_model"):
                 current = await bodybake.run(sc, out, current, built, body_views, head_yaw)
+        body_baked = bool(((getattr(sc.version, "metrics", None) or {}).get("body_from_model") or {}).get("applied"))
         head_frame = None   # set when the head was baked: its paint is then kept through a new layout
         if head_on:
             sc.set_params(head_bake=True)
@@ -608,6 +609,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 current, head_frame = await headbake.run(sc, out, current, builder_colour, body_views)
             if head_frame is not None:
                 body_views.pop("cheek", None)  # measured on the painter's head, which the bake replaced
+        head_baked = head_frame is not None or bool(((getattr(sc.version, "metrics", None) or {}).get("head_bake") or {}).get("applied"))
+        model_baked = body_baked or head_baked
 
         async def paint_body_again(glb_: Path, maps_: dict[str, Path], early: dict[str, Any] | None = None) -> dict[str, Path]:
             body = body_views.get("body")   # before run_again, which may be given a copy of body_views
@@ -641,17 +644,24 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         # the head means anything.
         current, sm = await clear_skin_metal(sc, out, current)
         sc.set_metrics(**sm["metrics"])
-        hf = await hair_detail.find(sc, out, current, rec, params,
-                                    skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None))
-        face_detail_seed = params.get("face_detail_seed")
         cheek_first = body_views.get("cheek")  # what the first picture paint left of the cheeks to fill (cheekfill.measure)
-        with steptime.part(sc, "face_detail"):   # the second compose and the sharpening redraw are inside it
-            fd = await face_detail.run(sc, out, current, rec, params, hair_plan=hf.get("plan"), face_detail_seed=face_detail_seed,
-                                       after_relayout=paint_body_again if painted_on and body_views.get("views") else None,
-                                       body_painted=painted_on and bool(body_views.get("views")),
-                                       head_yaw=head_yaw)
+        if head_baked:
+            # head_bake already replaced the head paint from seven redrawn views; skip face_detail (with second_compose),
+            # cheek_fill, and hair_detail so they neither waste GPU time nor overwrite the baked head.
+            hf = {}
+            fd = {"files": {}, "metrics": {"face_detail": {"ran": False, "skipped": "head_bake_applied"}}, "relayout": False}
+            sc.set_metrics(cheek_fill={"skipped": "head_bake_applied"})
+        else:
+            hf = await hair_detail.find(sc, out, current, rec, params,
+                                        skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None))
+            face_detail_seed = params.get("face_detail_seed")
+            with steptime.part(sc, "face_detail"):   # the second compose and the sharpening redraw are inside it
+                fd = await face_detail.run(sc, out, current, rec, params, hair_plan=hf.get("plan"), face_detail_seed=face_detail_seed,
+                                           after_relayout=paint_body_again if painted_on and body_views.get("views") else None,
+                                           body_painted=painted_on and bool(body_views.get("views")),
+                                           head_yaw=head_yaw)
         fdm = (fd.get("metrics") or {}).get("face_detail") or {}
-        cheek = None if head_frame is not None else cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
+        cheek = None if (head_frame is not None or head_baked) else cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
         steptime.add(sc, "sharpening", fdm.get("redraw_seconds") or None)
         steptime.add(sc, "face_rebake", (fdm.get("layout") or {}).get("rebake_seconds") or None)
         if own_hair_on and body_views.get("views"):
@@ -675,14 +685,20 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             # the new layout (the face's own texels in particular)
             after_face, sm2 = await clear_skin_metal(sc, out, after_face)
             sc.set_metrics(skin_metal_again=sm2["metrics"]["skin_metal"])
-        hd = await steptime.run(sc, "hair_detail", hair_detail.run(sc, out, after_face, rec, params, hf, fd.get("layout")))
+        if head_baked:
+            hd = {"files": {}, "metrics": {"hair_detail": {"ran": False, "skipped": "head_bake_applied"}}, "relayout": False}
+        else:
+            hd = await steptime.run(sc, "hair_detail", hair_detail.run(sc, out, after_face, rec, params, hf, fd.get("layout")))
         for key, p in hd["files"].items():
             sc.register(key, p)
         sc.set_metrics(**hd["metrics"])
         if hd["relayout"]:
             sc.set_metrics(**await asyncio.to_thread(layout_measures, out, tex, "hair detail"))
         final = {**after_face, **{k: Path(p) for k, p in hd["files"].items() if k in TEXTURE_KEYS}}
-        if light_after and not even and final.get("base_color"):
+        if model_baked:
+            if light_after and not even and final.get("base_color"):
+                sc.set_metrics(light_fix={"ran": False, "skipped": "model_bake_applied"})
+        elif light_after and not even and final.get("base_color"):
             final = await remove_light(sc, out, final, hf)
         if cheek is not None:  # after the face and hair passes and the light removal (unless filled before the hair, above)
             final = await fill_cheeks(sc, out, final, cheek)
@@ -696,7 +712,12 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         # on and painted from the lit picture, and after a Low-poly building's signs, repainted from it; before the facets and
         # the shrink. Their decisions and the glow keep reading the colour as painted (base_color_lit).
         signs, lit = None, None
-        if even and final.get("base_color"):
+        if model_baked:
+            if even and final.get("base_color"):
+                sc.set_metrics(even_finish={"used": False, "skipped": "model_bake_applied"})
+                if light_after:
+                    sc.set_metrics(light_fix={"ran": False, "skipped": "model_bake_applied"})
+        elif even and final.get("base_color"):
             if (rec.get("surface") or {}).get("colour_per_face") and sc.category.get("keep_signs"):
                 final, signs = await find_signs(sc, out, final)
             final, used = await steptime.run(sc, "even_finish", evenfinish.run(sc, out, final, float(head_yaw or 0.0) if sc.asset.category == "humanoid" else None))
@@ -1973,8 +1994,8 @@ def surface_checks(metrics: dict[str, Any], params: dict[str, Any] | None = None
         out.append(quality.check("atlas_used", float(m["atlas_used"]) >= ATLAS_USED_MIN, round(float(m["atlas_used"]), 4), ATLAS_USED_MIN,
                                  vars={"symmetric": bool(p.get("symmetric"))}))
     lf = m.get("light_fix") or {}
-    if (m.get("even_finish") or {}).get("used"):
-        pass   # the light was evened out by the finished-model pass: neither "Remove" nor "kept on purpose" would be true
+    if (m.get("even_finish") or {}).get("used") or lf.get("skipped") == "model_bake_applied":
+        pass   # the light was evened out by the finished-model pass or replaced by a model bake: neither "Remove" nor "kept on purpose" would be true
     elif m.get("delight_deferred") and lf:
         # the light was measured (and removed when strong) on the finished colour, after the pictures were painted on
         if not lf.get("measured"):
