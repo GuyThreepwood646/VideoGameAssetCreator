@@ -261,6 +261,7 @@ public static class VgacImport
         public string hairMaterial = "";       // Version 13: the hair's own material ("" when there is none)
         public string hairShader = "";
         public string eyeMaterial = "";        // the eyes' own material asset ("" when the eyes use the body's texture)
+        public List<string> eyeTexturesAssigned = new List<string>();
         public int hairSubmeshes;              // renderers that got the hair material on their second sub-mesh
         public int hairTriangles;              // LOD0's hair sub-mesh
         public List<string> hairTexturesAssigned = new List<string>();
@@ -516,11 +517,22 @@ public static class VgacImport
                 if (a.hair && File.Exists(src) && (f != "hair_normal.png" || a.normalMap)) File.Copy(src, dst, true);
                 else if (File.Exists(dst)) AssetDatabase.DeleteAsset(dst);
             }
-            // the eyes' own texture (clean-up step, no room in the body's texture): BuildEyeMaterial reads it from here
-            var eyeSrc = Path.Combine(input, "eye_base_color.png");
-            var eyeDst = assetDir + "/eye_base_color.png";
-            if (File.Exists(eyeSrc)) File.Copy(eyeSrc, eyeDst, true);
-            else if (File.Exists(eyeDst)) AssetDatabase.DeleteAsset(eyeDst);
+            // the eyes' own textures (clean-up step, no room in the body's texture): BuildEyeMaterial reads them from here
+            var eyeMs = "T_" + name + "_Eye_MetallicSmoothness.png";
+            foreach (var f in new[] { "eye_base_color.png", "eye_orm.png" })
+            {
+                var src = Path.Combine(input, f);
+                var dst = assetDir + "/" + f;
+                if (File.Exists(src)) File.Copy(src, dst, true);
+                else if (File.Exists(dst)) AssetDatabase.DeleteAsset(dst);
+            }
+            var eyeAoDst = assetDir + "/eye_ao.png";
+            var eyeMsDst = assetDir + "/" + eyeMs;
+            if (!UnpackEyeOrm(assetDir + "/eye_orm.png", eyeAoDst, eyeMsDst))
+            {
+                if (File.Exists(eyeAoDst)) AssetDatabase.DeleteAsset(eyeAoDst);
+                if (File.Exists(eyeMsDst)) AssetDatabase.DeleteAsset(eyeMsDst);
+            }
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
 
             ConfigureTextures(assetDir, msName, report, a);
@@ -588,7 +600,7 @@ public static class VgacImport
             if (File.Exists(assetDir + "/eye_base_color.png"))
             {
                 if (File.Exists(staleEye)) AssetDatabase.DeleteAsset(staleEye);
-                eyeMat = BuildEyeMaterial(assetDir, name);
+                eyeMat = BuildEyeMaterial(assetDir, name, report);
                 AssetDatabase.CreateAsset(eyeMat, staleEye);
                 report.eyeMaterial = staleEye;
             }
@@ -1682,18 +1694,57 @@ public static class VgacImport
     // smoothness is 1 minus that roughness. Its flat normal is left out.
     const float EyeSmoothness = 0.15f;
 
-    static Material BuildEyeMaterial(string assetDir, string name)
+    // Unpack glTF ORM (R=occlusion, G=roughness, B=metallic) into Unity's linear AO and MetallicSmoothness (RGB=metallic, A=1-roughness).
+    static bool UnpackEyeOrm(string ormPath, string aoPath, string msPath)
     {
-        var mat = new Material(PickShader());
-        var baseTex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/eye_base_color.png");
-        if (baseTex)
+        if (!File.Exists(ormPath)) return false;
+        Texture2D src = null, ao = null, ms = null;
+        try
         {
-            if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", baseTex);
-            if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", baseTex);
+            var bytes = File.ReadAllBytes(ormPath);
+            src = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+            if (!src.LoadImage(bytes)) return false;
+            int w = src.width, h = src.height;
+            var px = src.GetPixels32();
+            var aoPx = new Color32[px.Length];
+            var msPx = new Color32[px.Length];
+            for (int i = 0; i < px.Length; i++)
+            {
+                var c = px[i];
+                aoPx[i] = new Color32(c.r, c.r, c.r, 255);
+                msPx[i] = new Color32(c.b, c.b, c.b, (byte)(255 - c.g));
+            }
+            ao = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+            ao.SetPixels32(aoPx);
+            ao.Apply(false, false);
+            File.WriteAllBytes(aoPath, ao.EncodeToPNG());
+            ms = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+            ms.SetPixels32(msPx);
+            ms.Apply(false, false);
+            File.WriteAllBytes(msPath, ms.EncodeToPNG());
+            return true;
         }
-        if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
-        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", EyeSmoothness);
-        if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", EyeSmoothness);
+        catch { return false; }
+        finally
+        {
+            if (src != null) UnityEngine.Object.DestroyImmediate(src);
+            if (ao != null) UnityEngine.Object.DestroyImmediate(ao);
+            if (ms != null) UnityEngine.Object.DestroyImmediate(ms);
+        }
+    }
+
+    static Material BuildEyeMaterial(string assetDir, string name, Report report = null)
+    {
+        var tmp = new Report { normalMap = false };
+        var eyeMs = "T_" + name + "_Eye_MetallicSmoothness.png";
+        var mat = BuildMaterialFrom(assetDir, "eye_base_color.png", "", "eye_ao.png", eyeMs, tmp);
+        if (report != null) report.eyeTexturesAssigned.AddRange(tmp.texturesAssigned);
+        if (!tmp.texturesAssigned.Contains("metallic_smoothness"))
+        {
+            if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", EyeSmoothness);
+            if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", EyeSmoothness);
+        }
         mat.name = name + "_Eyes";
         return mat;
     }
@@ -1834,9 +1885,11 @@ public static class VgacImport
         report.textureMipmaps = true;
         report.textureCompression = "Compressed";
         var names = new List<string> { "base_color.png", "normal.png", "metallic.png", "roughness.png", "ao.png", "emission.png", msName };
-        var hairMs = "T_" + msName.Substring(2, msName.Length - 2 - "_MetallicSmoothness.png".Length) + "_Hair_MetallicSmoothness.png";
+        var stem = msName.Substring(2, msName.Length - 2 - "_MetallicSmoothness.png".Length);
+        var hairMs = "T_" + stem + "_Hair_MetallicSmoothness.png";
+        var eyeMs = "T_" + stem + "_Eye_MetallicSmoothness.png";
         names.AddRange(new[] { "hair_base_color.png", "hair_normal.png", "hair_ao.png", "hair_flow.png", hairMs });
-        names.AddRange(new[] { "eye_base_color.png", "eye_orm.png" });
+        names.AddRange(new[] { "eye_base_color.png", "eye_orm.png", "eye_ao.png", eyeMs });
         foreach (var t in names)
         {
             var ti = AssetImporter.GetAtPath(assetDir + "/" + t) as TextureImporter;
@@ -1897,7 +1950,7 @@ public static class VgacImport
             }
             ti.SaveAndReimport();
             report.textureSizes.Add(t + ":" + Mathf.Max(sw, sh) + ":" + ti.maxTextureSize);
-            report.textureSettings.Add(t + ": " + ti.textureType + (ti.sRGBTexture ? ", sRGB" : ", linear") + (t == msName || t == hairMs ? ", alpha " + ti.alphaSource : "")
+            report.textureSettings.Add(t + ": " + ti.textureType + (ti.sRGBTexture ? ", sRGB" : ", linear") + (t == msName || t == hairMs || t == eyeMs ? ", alpha " + ti.alphaSource : "")
                 + ", " + ti.filterMode + (ti.mipmapEnabled ? ", mipmaps" : ", no mipmaps") + ", " + ti.textureCompression
                 + (sharpColour ? quality + ", aniso " + ti.anisoLevel : ""));
         }
@@ -1927,7 +1980,7 @@ public static class VgacImport
         report.shader = shader.name;
         bool urp = shader.name.StartsWith("Universal Render Pipeline");
         var baseTex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + baseName);
-        var normalTex = report.normalMap ? AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + normalName) : null;
+        var normalTex = report.normalMap && !string.IsNullOrEmpty(normalName) ? AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + normalName) : null;
         var aoTex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + aoName);
         var msTex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + msName);
         if (baseTex)
