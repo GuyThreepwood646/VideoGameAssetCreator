@@ -196,3 +196,57 @@ def test_glb_compress_preserves_4096_when_targeted_and_keeps_2048_default() -> N
 
     out_override, _ = glb_compress.compress(raw_4096, fmt="png", target_size=4096, max_size=2048)
     assert _embedded_image_sizes(out_override) == [(2048, 2048), (4096, 4096)]
+
+
+def test_srcproject_stretch_gate_4096_matches_2048() -> None:
+    """A 4096 atlas must evaluate physical surface-to-picture stretch identically to 2048."""
+    import pytest
+
+    # 0.632 m x 0.632 m quad (~0.40 m^2) mapped to [0.4, 0.6]^2 (~0.04 of UV space): ~1.54 mm/texel at 2048.
+    half = 0.316
+    verts = np.array([[-half, -half, 0.0], [half, -half, 0.0], [half, half, 0.0], [-half, half, 0.0]], dtype=np.float64)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
+    uv = np.array([[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]], dtype=np.float64)
+    quad = {"verts": verts, "faces": faces, "uv": uv, "vnormals": srcproject.face.smooth_normals(verts, faces)}
+
+    fit = {"s": 0.9, "rot": 0.0, "t": (0.0, 0.0), "n": srcproject.FIT_N}
+    cam_scale = 2.0
+    px_m_by_size = {}
+    for wsize in (2048, 4096):
+        m = srcproject.sim_to_full(fit, srcproject.PIC_N_BIG, wsize)
+        px_m_by_size[wsize] = (cam_scale / wsize) / float(np.hypot(m[0, 0], m[1, 0])) * (
+            srcproject.PIC_N_BIG / float(srcproject.PIC_N)
+        )
+    assert px_m_by_size[4096] == pytest.approx(px_m_by_size[2048], rel=1e-9)
+
+    atlas_2048 = srcproject.Atlas(quad, 2048, gutter=0)
+    atlas_4096 = srcproject.Atlas(quad, 4096, gutter=0)
+    assert atlas_4096.pitch_m == pytest.approx(0.5 * atlas_2048.pitch_m, rel=0.01)
+
+    ras_size = 256
+    for yaw_deg in (0.0, 35.0, 65.0):
+        cam = srcproject.face.Camera(target=np.zeros(3), yaw_deg=yaw_deg, scale=cam_scale, size=ras_size)
+        ras = srcproject.Raster(quad, cam)
+
+        def make_view(wsize: int) -> srcproject.View:
+            v = srcproject.View("source", 1.0)
+            v.cam = cam
+            v.raster = ras
+            v.size = wsize
+            v.feather = v.feather0 = np.ones((ras_size, ras_size), dtype=np.float64)
+            v.gate_ag = v.gate_fs = np.ones((ras_size, ras_size), dtype=np.float32)
+            v.pic_px_m = px_m_by_size[wsize]
+            return v
+
+        v_2048 = make_view(2048)
+        v_4096 = make_view(4096)
+        p_2048 = srcproject.project_view(atlas_2048, v_2048)
+        p_4096 = srcproject.project_view(atlas_4096, v_4096)
+
+        accept_2048 = len(p_2048["sel"]) / len(atlas_2048.idx)
+        accept_4096 = len(p_4096["sel"]) / len(atlas_4096.idx)
+        assert accept_4096 == pytest.approx(accept_2048, abs=0.01)
+        assert v_4096.stats["removed_by_stretch"] == pytest.approx(v_2048.stats["removed_by_stretch"], abs=0.005)
+        if yaw_deg <= 35.0:
+            assert v_4096.stats["removed_by_stretch"] == 0.0
+            assert accept_4096 > 0.95
