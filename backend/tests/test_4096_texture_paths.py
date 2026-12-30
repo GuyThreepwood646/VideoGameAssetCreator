@@ -94,25 +94,29 @@ def test_srcproject_working_size_scales_to_4096_and_keeps_2048_default(tmp_path:
     assert seen_sizes == [2048, 4096]
 
 
-def test_mesh_targets_and_hy3d_unwrap_preserve_4096_and_keep_pc_mid_2048(tmp_path: Path, monkeypatch) -> None:
+def test_mesh_targets_and_hy3d_unwrap_preserve_4096_for_humanoid_pc_mid_and_keep_non_humanoid_2048(tmp_path: Path, monkeypatch) -> None:
     rec_mid = reference.recipe("painted", "humanoid", "pc_mid")
     rec_high = reference.recipe("painted", "humanoid", "high")
     rec_max = reference.recipe("painted", "humanoid", "max_detail")
+    rec_prop_mid = reference.recipe("painted", "prop_rigid", "pc_mid")
     pc_mid = reference.budget("humanoid", "pc_mid")
     high = reference.budget("humanoid", "high")
     max_detail = reference.budget("humanoid", "max_detail")
+    prop_pc_mid = reference.budget("prop_rigid", "pc_mid")
 
-    assert mesh.resolve_targets(rec_mid, {}, pc_mid, "humanoid")["texture_size"] == 2048
+    assert mesh.resolve_targets(rec_mid, {}, pc_mid, "humanoid")["texture_size"] == 4096
     assert mesh.resolve_targets(rec_high, {}, high, "humanoid")["texture_size"] == 4096
     assert mesh.resolve_targets(rec_max, {}, max_detail, "humanoid")["texture_size"] == 4096
-    assert mesh.resolve_targets(rec_mid, {"texture_size": 4096}, pc_mid, "humanoid")["texture_size"] == 4096
+    assert mesh.resolve_targets(rec_mid, {"texture_size": 2048}, pc_mid, "humanoid")["texture_size"] == 2048
+    assert mesh.resolve_targets(rec_prop_mid, {}, prop_pc_mid, "prop_rigid")["texture_size"] == 2048
 
-    assert mesh.hy3d_unwrap_resolution(rec_mid, {}, pc_mid, "humanoid") == 2048
+    assert mesh.hy3d_unwrap_resolution(rec_mid, {}, pc_mid, "humanoid") == 4096
     assert mesh.hy3d_unwrap_resolution(rec_high, {}, high, "humanoid") == 4096
     assert mesh.hy3d_unwrap_resolution(rec_max, {}, max_detail, "humanoid") == 4096
-    assert mesh.hy3d_unwrap_resolution(rec_mid, {"texture_size": 4096}, pc_mid, "humanoid") == 4096
+    assert mesh.hy3d_unwrap_resolution(rec_mid, {"texture_size": 2048}, pc_mid, "humanoid") == 2048
     assert mesh.hy3d_unwrap_resolution(rec_mid, {"texture_size": 1024}, pc_mid, "humanoid") == 2048
     assert mesh.hy3d_unwrap_resolution(rec_mid, {"texture_size": 8192}, pc_mid, "humanoid") == 4096
+    assert mesh.hy3d_unwrap_resolution(rec_prop_mid, {}, prop_pc_mid, "prop_rigid") == 2048
 
     captured: dict[str, object] = {}
 
@@ -183,17 +187,20 @@ def test_prep_hy3d_placeholder_resolution_uses_4096_when_targeted() -> None:
     assert prep.hy3d_placeholder_resolution(None, None, None, "prop_rigid") == 2048
 
 
-def test_humanoid_default_texture_size_4096_preserves_pc_mid_overrides_and_other_categories(tmp_path: Path) -> None:
+def test_humanoid_default_texture_size_4096_on_pc_mid_preserves_overrides_and_other_categories(tmp_path: Path) -> None:
+    assert reference.budget("humanoid", "pc_mid")["texture"] == 4096
     assert reference.default_texture_size("humanoid") == 4096
     assert reference.default_texture_size("humanoid", "high") == 4096
     assert reference.default_texture_size("humanoid", "max_detail") == 4096
-    assert reference.default_texture_size("humanoid", "pc_mid") == 2048
+    assert reference.default_texture_size("humanoid", "pc_mid") == 4096
     assert reference.default_texture_size("humanoid", "mobile_low") == 1024
     assert reference.default_texture_size("prop_rigid") == 2048
     assert reference.default_texture_size("prop_rigid", "pc_mid") == 2048
     assert reference.default_texture_size(None) == 2048
 
-    # Explicit texture_size overrides are preserved below 4096; non-humanoid pc_mid stays 2048.
+    # Explicit texture_size=2048 overrides are preserved; non-humanoid pc_mid stays 2048.
+    rec_mid = reference.recipe("painted", "humanoid", "pc_mid")
+    assert mesh.resolve_targets(rec_mid, {"texture_size": 2048}, reference.budget("humanoid", "pc_mid"), "humanoid")["texture_size"] == 2048
     rec_high = reference.recipe("painted", "humanoid", "high")
     assert mesh.resolve_targets(rec_high, {"texture_size": 2048}, reference.budget("humanoid", "high"), "humanoid")["texture_size"] == 2048
     rec_prop_mid = reference.recipe("painted", "prop_rigid", "pc_mid")

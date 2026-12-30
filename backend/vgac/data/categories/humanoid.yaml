@@ -71,7 +71,7 @@ pose_block_palms_down: >-
   background, soft even studio lighting, no hard shadows, no cropping.
 budgets:
   mobile_low: {triangles: 5000, texture: 1024}
-  pc_mid: {triangles: 20000, texture: 2048}
+  pc_mid: {triangles: 20000, texture: 4096}
   high: {triangles: 60000, texture: 4096}
   max_detail: {triangles: 0, texture: 4096}
 # A step 1 picture drawn from the person's one picture (vgac/partial.py): the looks in which "part" (the whole thing
