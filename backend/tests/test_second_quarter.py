@@ -1,6 +1,6 @@
-"""The second three-quarter view (stages/turnaround.py wants_second_quarter, second_quarter_check, _add_views; docs
-AFTER-TEST-CHANGES.md A2): drawn by default for every asset whose clean-up paints from the views, a plain warning with a
-fix when it is missing, and the fix draws only that view."""
+"""The second three-quarter view (stages/turnaround.py wants_second_quarter, second_quarter_check, _add_views):
+off by default for humanoids, explicit opt-in via second_quarter=True (or source_project=True on other categories),
+no false warning when second_quarter is off, and the fix draws only that view."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from vgac import guidance, imaging
+from vgac import guidance, imaging, reference
 from vgac.stages import turnaround
 
 from test_stage_offloop import FakeDB, FakeSC, _lineage, _rgba
@@ -18,8 +18,11 @@ STANDARD = ["front", "left", "back", "right", "quarter"]
 
 
 @pytest.mark.parametrize("category, params, wanted", [
-    ("humanoid", {}, True),
-    ("humanoid", {"source_project": False}, True),   # the view is also for the face pass; the warning still applies
+    ("humanoid", {}, False),
+    ("humanoid", {"source_project": False}, False),
+    ("humanoid", {"source_project": True}, False),
+    ("humanoid", {"second_quarter": False}, False),
+    ("humanoid", {"second_quarter": True}, True),
     ("quadruped", {}, False),
     ("prop_rigid", {}, False),
     ("vehicle", {}, False),
@@ -35,21 +38,30 @@ def test_which_assets_get_the_second_three_quarter_view(category, params, wanted
 
 
 def test_switched_off_or_no_three_quarter_view_leaves_it_out():
+    assert "quarter2" not in turnaround.with_second_quarter(list(STANDARD), "humanoid", {})
     assert "quarter2" not in turnaround.with_second_quarter(list(STANDARD), "humanoid", {"second_quarter": False})
-    assert "quarter2" not in turnaround.with_second_quarter(["front", "back"], "humanoid", {})
+    assert "quarter2" not in turnaround.with_second_quarter(["front", "back"], "humanoid", {"second_quarter": True})
 
 
-def test_the_check_is_none_when_the_view_is_there_or_not_needed():
+def test_schema_and_help_default_second_quarter_off_for_humanoids():
+    entry = next(p for p in reference.STAGE_SCHEMAS["turnaround"] if p["name"] == "second_quarter")
+    assert entry["type"] == "boolean" and entry["default"] is False and entry["categories"] == ["humanoid"]
+    assert "second_quarter" in guidance.PARAM_HELP
+
+
+def test_the_check_is_none_when_the_view_is_there_or_off_or_not_needed():
     both = {"quarter": {}, "quarter2": {}}
-    assert turnaround.second_quarter_check("humanoid", {}, both) is None
+    assert turnaround.second_quarter_check("humanoid", {}, {"quarter": {}}) is None
+    assert turnaround.second_quarter_check("humanoid", {"second_quarter": False}, {"quarter": {}}) is None
+    assert turnaround.second_quarter_check("humanoid", {"second_quarter": True}, both) is None
     assert turnaround.second_quarter_check("quadruped", {}, {"quarter": {}}) is None
 
 
-@pytest.mark.parametrize("params, words", [({"second_quarter": False}, "was switched off"), ({}, "was not drawn for this version")])
-def test_the_warning_in_plain_words_with_a_fix_that_draws_only_that_view(params, words):
-    c = turnaround.second_quarter_check("humanoid", params, {"quarter": {}})
+def test_the_warning_in_plain_words_with_a_fix_that_draws_only_that_view():
+    c = turnaround.second_quarter_check("humanoid", {"second_quarter": True}, {"quarter": {}})
     assert c is not None and c["passed"] is False and c["severity"] == "warn"
-    assert "far side of the face and body will be painted with less to go on" in c["help"] and words in c["help"]
+    assert "far side of the face and body will be painted with less to go on" in c["help"]
+    assert "was not drawn for this version" in c["help"]
     assert c["fix"]["stage"] == "turnaround" and c["fix"]["params"] == {"add_views": ["quarter2"], "second_quarter": True}
     assert c["fix_label"] == "Draw the other three-quarter view"
     ok = guidance.describe_check({"name": "second_quarter", "passed": True, "ok": True, "value": 1, "limit": 1})
@@ -99,14 +111,22 @@ def parent_without_it(tmp_path, params=None):
     return concept, ta, new
 
 
-def test_a_character_made_without_it_warns_when_the_step_finishes(tmp_path, drawn):
+def test_humanoid_default_and_explicit_off_emit_no_second_quarter_warning(tmp_path, drawn):
     concept, ta, new = parent_without_it(tmp_path, {"second_quarter": False})
     sc = MetricsSC(tmp_path, new, FakeDB(concept, ta, new))
     asyncio.run(turnaround.adjust(sc, {"second_quarter": False}))
     assert "quarter2" not in {v for v, _ in drawn}
-    checks = new.metrics["checks"]
-    assert [c["name"] for c in checks] == ["second_quarter"] and new.metrics["gate_ok"] is False
-    assert checks[0]["fix"]["params"]["add_views"] == ["quarter2"]
+    assert not any(c["name"] == "second_quarter" for c in (new.metrics.get("checks") or []))
+
+    # Fresh humanoid run with default params also omits quarter2 and emits no warning.
+    drawn.clear()
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    concept2, ta2, _ = _lineage(fresh_dir)
+    fresh_sc = MetricsSC(fresh_dir, ta2, FakeDB(concept2, ta2))
+    asyncio.run(turnaround.run(fresh_sc, {"seed": 1}))
+    assert "quarter2" not in {v for v, _ in drawn}
+    assert "checks" not in ta2.metrics
 
 
 def test_the_fix_draws_only_the_missing_view_and_clears_the_warning(tmp_path, drawn):
@@ -131,11 +151,12 @@ def test_adding_a_view_that_is_there_draws_nothing(tmp_path, drawn):
     assert drawn == [] and "checks" not in new.metrics
 
 
-def test_a_character_run_draws_it_without_a_warning(tmp_path, drawn):
-    concept, ta, new = parent_without_it(tmp_path)
-    sc = MetricsSC(tmp_path, new, FakeDB(concept, ta, new))
-    asyncio.run(turnaround._run_views(sc, turnaround.with_second_quarter(list(STANDARD), "humanoid", {}), {"seed": 1}, concept))
-    assert "quarter2" in {v for v, _ in drawn} and "checks" not in new.metrics
+def test_explicit_second_quarter_opt_in_draws_it_without_a_warning(tmp_path, drawn):
+    concept, ta, _ = _lineage(tmp_path)
+    sc = MetricsSC(tmp_path, ta, FakeDB(concept, ta))
+    asyncio.run(turnaround.run(sc, {"second_quarter": True, "seed": 1}))
+    assert "quarter2" in {v for v, _ in drawn} and ta.params["second_quarter"] is True
+    assert "checks" not in ta.metrics
 
 
 def test_a_prop_never_warns(tmp_path, drawn):

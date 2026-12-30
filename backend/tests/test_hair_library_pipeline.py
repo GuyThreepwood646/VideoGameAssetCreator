@@ -430,8 +430,7 @@ ADDED_ON = {
              "metrics": {"hair_library", "body_glb_hash"}, "checks": {"hair_fit", "hair_skin_through", "hair_triangles"}},
 }
 # Texture fidelity (2026-11): the report-only measure in both steps, and the picture painted onto a character by itself.
-for _stage, _part, _keys in (("turnaround", "files", ["quarter2", "quarter2_cutout", "quarter2_white"]),
-                             ("mesh", "metrics", ["texture_fidelity", "texture_speckle"]), ("prep", "params", ["source_project_mode"]),
+for _stage, _part, _keys in (("mesh", "metrics", ["texture_fidelity", "texture_speckle"]), ("prep", "params", ["source_project_mode"]),
                              ("prep", "metrics", ["srcproject_applied", "srcproject_reason", "srcproject_upscale", "texture_fidelity", "texture_speckle"]),
                              # whether the step 1 picture's turn may be expected (srcproject.picture_known_of)
                              ("prep", "metrics", ["srcproject_picture_known"]),
@@ -538,7 +537,7 @@ def test_off_is_unchanged(settings, engines, lane1, hair):
     assert all("l2" in g for g in engines.graphs)  # no bald edit was sent
     assert not lane1.rank_calls and not lane1.attach_calls
     assert chain["prep"].metrics["hair_detail"]["skipped"] == "too_little"  # the hair pass ran as today
-    assert all(set(s) == {"quarter", "quarter2", "left", "right"} and all("bald" not in str(p) for p in s.values()) for s in engines.face_sides)
+    assert all(set(s) == {"quarter", "left", "right"} and all("bald" not in str(p) for p in s.values()) for s in engines.face_sides)
     # Today's 3D input: the haired quarter view, as the autopilot runs it (no input_view in the payload).
     assert chain["mesh"].params["input_view"] == "quarter"
     assert path_of(chain["mesh"], "input", settings).read_bytes() == path_of(chain["turnaround"], "quarter_cutout", settings).read_bytes()
@@ -569,11 +568,12 @@ def test_library_chain_bald_pictures_mesh_and_prep(settings, engines, lane1):
     assert edits[0]["pos"]["inputs"]["prompt"] == turn_stage.BALD_PROMPT  # the trial's words; no beard is named
     bald_views = [g for g in engines.graphs if "l2" in g and "bald" in g["img"]["inputs"]["image"]]
     assert len(bald_views) == 4  # both three-quarter views, left and right
-    seeds = {v: turn.metrics["views"][v]["seed"] for v in ("quarter", "quarter2", "left", "right")}
+    seeds = {v: turn.metrics["views"][v]["seed"] for v in ("quarter", "left", "right")}
+    seeds["quarter2"] = turn.params["bald_seed"] + 11
     assert sorted(g["ks"]["inputs"]["seed"] for g in bald_views) == sorted(seeds.values())  # each with its haired view's seed
     for key in BALD_FILES | {"hair_outline_front", "hair_picture", "bald_sheet"}:
         assert path_of(turn, key, settings).is_file(), key
-    assert "bald" not in turn.metrics["views"] and set(turn.metrics["views"]) == {"front", "left", "back", "right", "quarter", "quarter2"}
+    assert "bald" not in turn.metrics["views"] and set(turn.metrics["views"]) == {"front", "left", "back", "right", "quarter"}
     with Image.open(path_of(turn, "hair_outline_front", settings)) as im:
         assert im.mode == "L" and im.size == (S, S)
     pic = json.loads(path_of(turn, "hair_picture", settings).read_text())
