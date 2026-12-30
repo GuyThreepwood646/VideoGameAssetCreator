@@ -223,22 +223,22 @@ def _refs(g, enc):
 
 def test_a_demo_is_understood_and_never_drawn_from():
     g = Q.understood_graph(["pic.png"], ["demo.png"], "p", 7, "x", 1024, 1024)
-    for enc in ("pos", "neg"):
-        assert "vae" not in g[enc]["inputs"]  # no picture adds a latent of its own
-        assert g[enc]["inputs"]["image2"] == ["sc2", 0]  # the demo is seen by the text side
-        assert _refs(g, enc) == ["sc"]  # only the person's picture is drawn from
+    assert "vae" not in g["pos"]["inputs"]  # no picture adds a latent of its own
+    assert g["pos"]["inputs"]["image2"] == ["sc2", 0]  # the demo is seen by the text side
+    assert _refs(g, "pos") == ["sc"]  # only the person's picture is drawn from
+    assert g["negr"] == {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["posr", 0]}}
     assert g["img2"]["inputs"]["image"] == "demo.png"
     # the same wiring as the hover pads edit's meaning_graph
     m = Q.meaning_graph("pic.png", "demo.png", "p", 7, "x", 1024, 1024)
-    assert {k: v["class_type"] for k, v in m.items() if k not in ("rl_pos", "rl_neg")} == \
-        {k: v["class_type"] for k, v in g.items() if k not in ("rl1_pos", "rl1_neg")}
+    assert {k: v["class_type"] for k, v in m.items() if k != "rl_pos"} == \
+        {k: v["class_type"] for k, v in g.items() if k != "rl1_pos"}
 
 
 def test_a_stick_figure_stays_drawn_from_beside_a_demo():
     g = Q.understood_graph(["pic.png", "guide.png"], ["demo.png"], "p", 7, "x", 1024, 1216)
-    for enc in ("pos", "neg"):
-        assert _refs(g, enc) == ["sc", "sc2"]
-        assert g[enc]["inputs"]["image3"] == ["sc3", 0]
+    assert _refs(g, "pos") == ["sc", "sc2"]
+    assert g["pos"]["inputs"]["image3"] == ["sc3", 0]
+    assert g["negr"]["class_type"] == "ConditioningZeroOut"
     assert g["lat"]["inputs"]["width"] == 1024 and g["lat"]["inputs"]["height"] == 1216
 
 
