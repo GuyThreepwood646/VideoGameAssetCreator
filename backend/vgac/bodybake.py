@@ -27,6 +27,8 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import label
+from scipy.spatial import cKDTree
 
 from . import face, facemarks, headframe, heavywork, imaging, modelviews, srcproject as sp
 
@@ -66,6 +68,20 @@ LO, HI, WIN, REACH = 2.5, 10.0, 12.0, 12.0      # pixels at TRUST_SIZE: about 0.
 U0, U1 = 0.55, 0.85             # share of B's structure A fails to reproduce: trust starts to fall, is gone
 MAT_PX, MAT0, MAT1 = 8.0, 14.0, 24.0    # colours compared at about 1.5 cm; Lab difference where trust falls, is gone
 MAT_L = 0.4                     # lightness counts less than colour, so a drawn highlight is not another material
+VIEW_HIT_COS = 0.4              # minimum view-facing cosine for multi-view counts
+DARK_L0, DARK_L1 = 24.0, 34.0   # A lightness where dark-cloth hold is full, gone
+DARK_C0, DARK_C1 = 15.0, 24.0   # A chroma where dark-cloth hold is full, gone
+DARK_BL0, DARK_BL1 = 42.0, 52.0 # B lightness cap so dark bleeds do not pull bright cloth or metal
+DARK_KEEP = 0.92                # broad colour share held to A on trusted dark cloth
+REGION_CELL_M = 0.02            # 3D voxel size on a modelviews.FIGURE_HEIGHT_M figure
+REGION_MIN_SHARE = 0.015        # minimum share of off-head body texels for a whole-region override
+REGION_MIN_SPAN_M = 0.08        # minimum middle 3D extent on a FIGURE_HEIGHT_M figure (rules out narrow strips)
+REGION_SPREAD_MAX = 14.0        # maximum internal Lab spread of A inside an overridden region
+REGION_VIEW_AGREE = 14.0        # maximum Lab distance of any view's median A colour from the region mean
+REGION_VIEW_DEG = 25.0          # minimum angular spread across agreeing views
+REGION_SIM0, REGION_SIM1 = 16.0, 26.0   # A Lab distance where region growth stays full, fades
+REGION_GROW_MAX = 24.0          # A Lab distance limit for 3D connected growth from the seed component
+REGION_REACH_M = 0.025          # 3D feather reach outside the grown region on a FIGURE_HEIGHT_M figure
 
 
 def _lab(rgb: np.ndarray) -> np.ndarray:
@@ -278,23 +294,189 @@ def split_combine(a: np.ndarray, b: np.ndarray, trust: np.ndarray, sigma: float)
     return _rgb(low_b + t * (la - low_a) + (1 - t) * (lb - low_b))
 
 
+def _gather_trust(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarray,
+                  centre: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]], list[np.ndarray], list[tuple[np.ndarray, np.ndarray]]]:
+    """Per-view fit and material evidence at TRUST_SIZE, projected onto atlas texels."""
+    n_tex = len(atlas.idx)
+    sz = TRUST_SIZE
+    dis_sum = np.zeros(n_tex)
+    wmat_sum = np.zeros(n_tex)
+    w_sum = np.zeros(n_tex)
+    view_hits = np.zeros(n_tex, dtype=np.int32)
+    view_samples: list[tuple[np.ndarray, np.ndarray]] = []
+    view_dirs: list[np.ndarray] = []
+    trust_maps: list[tuple[np.ndarray, np.ndarray]] = []
+    for yaw, tilt in COMBINE_VIEWS:
+        cam1 = sp._camera(centre, yaw, scale, sz, tilt=tilt)
+        r1 = sp.Raster(mesh, cam1)
+        a1, b1 = sp.render_colour(r1, a, bg=modelviews.GREY), sp.render_colour(r1, b, bg=modelviews.GREY)
+        dis1 = distrust(a1, b1, r1.mask)
+        wmat1 = wrong_material(a1, b1, r1.mask)
+        trust_maps.append((np.round(np.clip(dis1, 0, 1) * 255).astype(np.uint8),
+                           np.round(np.clip(wmat1, 0, 1) * 255).astype(np.uint8)))
+        p, depth = cam1.project(atlas.pos)
+        xi = np.clip(p[:, 0].astype(int), 0, sz - 1)
+        yi = np.clip(p[:, 1].astype(int), 0, sz - 1)
+        cos = cam1.cos_to_camera(atlas.nrm, atlas.pos)
+        tol = 2.5 * (cam1.scale / sz) / np.maximum(np.abs(cos), 0.15)
+        seen1 = ((p[:, 0] >= 0) & (p[:, 0] < sz) & (p[:, 1] >= 0) & (p[:, 1] < sz)
+                 & (depth <= r1.z[yi, xi] + tol) & (cos > COMBINE_COS_MIN))
+        inside = face.erode(r1.mask, 2)
+        w1 = np.where(seen1 & inside[yi, xi], np.clip(cos, 0, 1) ** 8.0, 0.0)
+        samp = sp._sample(np.dstack([dis1, wmat1, np.zeros_like(dis1)]), p[:, 0], p[:, 1])
+        dis_sum += samp[:, 0] * w1
+        wmat_sum += samp[:, 1] * w1
+        w_sum += w1
+        hit = seen1 & inside[yi, xi] & (cos > VIEW_HIT_COS)
+        view_hits += hit.astype(np.int32)
+        view_samples.append((hit, np.round(np.clip(a1[yi[hit], xi[hit]], 0, 1) * 255).astype(np.uint8)))
+        view_dirs.append(cam1.basis[2])
+    dis_tex = dis_sum / np.maximum(w_sum, 1e-6)
+    wmat_tex = wmat_sum / np.maximum(w_sum, 1e-6)
+    return dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, trust_maps
+
+
+def _dark_cloth_hold(la_tex: np.ndarray, lb_tex: np.ndarray, dis_tex: np.ndarray, wmat_tex: np.ndarray,
+                     off: np.ndarray, view_hits: np.ndarray) -> np.ndarray:
+    """Hold weight (0..DARK_KEEP) keeping trusted dark cloth close to A's broad colour so B's redraw drift and
+    adjacent boundary haze do not shift neutral darks toward navy or pale tones."""
+    ca_tex = np.hypot(la_tex[:, 1], la_tex[:, 2])
+    dark_a = (1.0 - face.smoothstep(DARK_L0, DARK_L1, la_tex[:, 0])) * (1.0 - face.smoothstep(DARK_C0, DARK_C1, ca_tex))
+    not_bright_b = 1.0 - face.smoothstep(DARK_BL0, DARK_BL1, lb_tex[:, 0])
+    trusted_line = 1.0 - face.smoothstep(0.15, 0.45, dis_tex)
+    same_mat = 1.0 - face.smoothstep(0.35, 0.65, wmat_tex)
+    multi = 1.0 if len(COMBINE_VIEWS) < 2 else (view_hits >= 2).astype(np.float64)
+    return DARK_KEEP * dark_a * not_bright_b * trusted_line * same_mat * multi * off
+
+
+def _agreeing_views(in_r: np.ndarray, cnt: int, view_samples: list[tuple[np.ndarray, np.ndarray]],
+                    view_dirs: list[np.ndarray]) -> bool:
+    """Whether at least two separated camera directions see this component with consistent median Lab colour in A."""
+    min_px = max(30, int(0.05 * cnt))
+    v_meds, v_dirs = [], []
+    for (hit, rgb_u8), vdir in zip(view_samples, view_dirs):
+        sel = in_r[hit]
+        if int(sel.sum()) < min_px:
+            continue
+        rgb = rgb_u8[sel].astype(np.float64) / 255.0
+        v_meds.append(np.median(_lab(rgb[None])[0], axis=0))
+        v_dirs.append(vdir)
+    if len(v_meds) < 2:
+        return False
+    cos_sep = math.cos(math.radians(REGION_VIEW_DEG))
+    separated = any(float(np.dot(v_dirs[i], v_dirs[j])) < cos_sep
+                    for i in range(len(v_dirs)) for j in range(i + 1, len(v_dirs)))
+    if not separated:
+        return False
+    v_mean = np.mean(v_meds, axis=0)
+    return max(float(np.linalg.norm(vm - v_mean)) for vm in v_meds) <= REGION_VIEW_AGREE
+
+
+def _region_override(mesh: dict[str, np.ndarray], atlas: Any, la_tex: np.ndarray, dis_tex: np.ndarray,
+                     wmat_tex: np.ndarray, w_sum: np.ndarray, view_hits: np.ndarray,
+                     view_samples: list[tuple[np.ndarray, np.ndarray]], view_dirs: list[np.ndarray],
+                     off: np.ndarray) -> np.ndarray:
+    """Smooth override weight (0..1) where A passes the lines test over a whole connected 3D region and multiple
+    views consistently agree on a different material from B. Narrow strips and mixed misfits stay 0."""
+    n_tex = len(atlas.idx)
+    region_hold = np.zeros(n_tex)
+    if len(COMBINE_VIEWS) < 2 or not n_tex:
+        return region_hold
+    min_texels = max(100, int(REGION_MIN_SHARE * max(int(off.sum()), 1)))
+    seed_mask = off & (w_sum > 0.05) & (view_hits >= 2) & (dis_tex < 0.25) & (wmat_tex > 0.35)
+    if int(seed_mask.sum()) < min_texels:
+        return region_hold
+    unit = max(float(np.ptp(mesh["verts"][:, 1])), 1e-3) / modelviews.FIGURE_HEIGHT_M
+    vox = max(REGION_CELL_M * unit, 2.0 * float(getattr(atlas, "pitch_m", 0.0)))
+    cell = np.floor((atlas.pos - atlas.pos.min(0)) / vox).astype(np.int64)
+    grid = np.zeros(cell.max(0) + 1, dtype=bool)
+    grid[tuple(cell[seed_mask].T)] = True
+    lbl, _ = label(grid, structure=np.ones((3, 3, 3)))
+    comp = lbl[tuple(cell[seed_mask].T)]
+    idx_s = np.flatnonzero(seed_mask)
+    order = np.argsort(comp)
+    uniq, starts, counts = np.unique(comp[order], return_index=True, return_counts=True)
+    for c, st, cnt in zip(uniq, starts, counts):
+        if c == 0 or cnt < min_texels:
+            continue
+        r = idx_s[order[st:st + cnt]]
+        if np.sort(np.ptp(atlas.pos[r], axis=0))[1] / unit < REGION_MIN_SPAN_M:
+            continue
+        if float(np.median(dis_tex[r])) > 0.20:
+            continue
+        med_a = np.median(la_tex[r], axis=0)
+        if float(np.median(np.linalg.norm(la_tex[r] - med_a, axis=1))) > REGION_SPREAD_MAX:
+            continue
+        in_r = np.zeros(n_tex, dtype=bool)
+        in_r[r] = True
+        if not _agreeing_views(in_r, int(cnt), view_samples, view_dirs):
+            continue
+        # Grow across 3D-connected texels sharing A's colour, then feather smoothly to avoid mottling.
+        da_reg = np.linalg.norm(la_tex - med_a, axis=1)
+        trusted_reg = 1.0 - face.smoothstep(0.45, 0.75, dis_tex)
+        sim_a = (1.0 - face.smoothstep(REGION_SIM0, REGION_SIM1, da_reg)) * trusted_reg * off
+        grow_mask = ((da_reg <= REGION_GROW_MAX) & (dis_tex < 0.60) & off) | in_r
+        g_grid = np.zeros(cell.max(0) + 1, dtype=bool)
+        g_grid[tuple(cell[grow_mask].T)] = True
+        s_grid = np.zeros(cell.max(0) + 1, dtype=bool)
+        s_grid[tuple(cell[r].T)] = True
+        g_lbl, _ = label(g_grid, structure=np.ones((3, 3, 3)))
+        seed_labels = np.unique(g_lbl[s_grid])
+        seed_labels = seed_labels[seed_labels > 0]
+        in_grown = np.isin(g_lbl[tuple(cell.T)], seed_labels) & grow_mask
+        region_hold[in_grown] = np.maximum(region_hold[in_grown], trusted_reg[in_grown])
+        core_pts = atlas.pos[in_grown]
+        cand_mask = off & ~in_grown & (sim_a > 0.01)
+        if int(cand_mask.sum()) and len(core_pts):
+            dist_m, _ = cKDTree(core_pts).query(atlas.pos[cand_mask])
+            reach = max(REGION_REACH_M * unit, 2.0 * float(getattr(atlas, "pitch_m", 0.0)))
+            spatial = 1.0 - face.smoothstep(0.0, reach, dist_m)
+            region_hold[cand_mask] = np.maximum(region_hold[cand_mask], spatial * sim_a[cand_mask])
+    return region_hold
+
+
 def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarray,
             head: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
     """Materials from b, detail from a where a can be trusted, seen from COMBINE_VIEWS and laid straight on b; the head
-    keeps a. a and b are textures of the same size, head per texel (1 on it)."""
+    keeps a. Trusted dark cloth and unanimous multi-view regions where a passes the lines test hold broad colour to a.
+    a and b are textures of the same size, head per texel (1 on it)."""
     centre, scale = sp.model_frame(mesh)
+    dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, trust_maps = _gather_trust(mesh, atlas, a, b, centre, scale)
+    la_tex = _lab(a).reshape(-1, 3)[atlas.idx]
+    lb_tex = _lab(b).reshape(-1, 3)[atlas.idx]
+    off = head < 0.5
+    dark_hold = _dark_cloth_hold(la_tex, lb_tex, dis_tex, wmat_tex, off, view_hits)
+    region_hold = _region_override(mesh, atlas, la_tex, dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, off)
+    hold_tex = np.clip(np.maximum(dark_hold, region_hold), 0.0, 1.0)
+    if np.any(getattr(atlas, "is_gut", False)):
+        hold_tex[atlas.is_gut] = hold_tex[atlas.src[atlas.is_gut]]
+        region_hold[atlas.is_gut] = region_hold[atlas.src[atlas.is_gut]]
+    b_held = b
+    if np.any(hold_tex > 1e-4):
+        b_held_lab = lb_tex * (1.0 - hold_tex[:, None]) + la_tex * hold_tex[:, None]
+        flat_b = b.reshape(-1, 3).copy()
+        flat_b[atlas.idx] = _rgb(b_held_lab[None])[0]
+        b_held = flat_b.reshape(b.shape)
+    has_reg = bool(np.any(region_hold > 1e-4))
+    reg_tex = None
+    if has_reg:
+        reg_tex = np.zeros(b.shape[:2], dtype=np.float64)
+        reg_tex.ravel()[atlas.idx] = region_hold
+
     down = modelviews.Laydown(atlas, cos_min=COMBINE_COS_MIN, edge_px=3)
     trusted = np.zeros(len(atlas.idx))
     seen = np.zeros(len(atlas.idx))
-    for yaw, tilt in COMBINE_VIEWS:
-        r1 = sp.Raster(mesh, sp._camera(centre, yaw, scale, TRUST_SIZE, tilt=tilt))
-        a1, b1 = sp.render_colour(r1, a, bg=modelviews.GREY), sp.render_colour(r1, b, bg=modelviews.GREY)
-        trust1 = (1 - distrust(a1, b1, r1.mask)) * (1 - wrong_material(a1, b1, r1.mask))
+    for (yaw, tilt), (dis_u8, wmat_u8) in zip(COMBINE_VIEWS, trust_maps):
         cam = sp._camera(centre, yaw, scale, COMBINE_SIZE, tilt=tilt)
         ras = sp.Raster(mesh, cam)
-        trust = np.asarray(Image.fromarray(trust1.astype(np.float32), "F").resize((COMBINE_SIZE, COMBINE_SIZE), Image.BILINEAR),
-                           dtype=np.float64)
-        ra, rb = sp.render_colour(ras, a, bg=modelviews.GREY), sp.render_colour(ras, b, bg=modelviews.GREY)
+        dis1 = dis_u8.astype(np.float32) / 255.0
+        wmat1 = wmat_u8.astype(np.float32) / 255.0
+        dis_c = np.asarray(Image.fromarray(dis1, "F").resize((COMBINE_SIZE, COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
+        wmat_c = np.asarray(Image.fromarray(wmat1, "F").resize((COMBINE_SIZE, COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
+        ra, rb = sp.render_colour(ras, a, bg=modelviews.GREY), sp.render_colour(ras, b_held, bg=modelviews.GREY)
+        if has_reg and reg_tex is not None:
+            wmat_c = wmat_c * (1.0 - sp.render_colour(ras, np.dstack([reg_tex] * 3), bg=0.0)[..., 0])
+        trust = (1.0 - dis_c) * (1.0 - wmat_c)
         mm = modelviews.mm_per_px(cam, mesh)
         img = split_combine(ra, rb, trust, modelviews.detail_sigma(COMBINE_SPLIT_CM, mm))
         view = modelviews.Render(cam, ras, ra, mm)
@@ -304,12 +486,14 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
         p, _ = cam.project(atlas.pos)
         trusted += sp._sample(np.dstack([trust] * 3), p[:, 0], p[:, 1])[:, 0] * w
         seen += w
-    out, cover = down.apply(b)
+    out, cover = down.apply(b_held)
     flat = out.reshape(-1, 3).copy()
     flat[atlas.idx] = flat[atlas.idx] * (1 - head[:, None]) + a.reshape(-1, 3)[atlas.idx] * head[:, None]
     share = trusted / np.maximum(seen, 1e-6)
     return flat.reshape(out.shape), {"covered": round(float((cover > 0.5).mean()), 4),
-                                     "picture_detail_share": round(float((share > 0.5).mean()), 4)}
+                                     "picture_detail_share": round(float((share > 0.5).mean()), 4),
+                                     "dark_held_share": round(float((dark_hold > 0.25).mean()), 4),
+                                     "region_override_share": round(float((region_hold > 0.25).mean()), 4)}
 
 
 def _head_of(frame: headframe.HeadFrame, atlas: Any) -> np.ndarray:
