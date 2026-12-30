@@ -465,7 +465,9 @@ for _stage, _part, _keys in (("turnaround", "files", ["quarter2", "quarter2_cuto
                              # The body from the built model, on by default for people (vgac/bodybake.py): its record, applied or not.
                              ("prep", "metrics", ["body_from_model"]),
                              # People's heads are baked from close-ups by default (vgac/headbake.py): asked for and recorded.
-                             ("prep", "params", ["head_bake"]), ("prep", "metrics", ["head_bake"])):
+                             ("prep", "params", ["head_bake"]), ("prep", "metrics", ["head_bake"]),
+                             # Character's own hair piece, on by default for people (vgac/ownhair.py): asked for and recorded.
+                             ("prep", "params", ["own_hair_piece"]), ("prep", "metrics", ["own_hair"])):
     GOLDEN_OFF[_stage][_part] = sorted(GOLDEN_OFF[_stage][_part] + _keys)
 # Today's checks that stand back when the model is bald on purpose.
 GONE_ON = {"prep": {"checks": {"hair_matches_picture"}}}

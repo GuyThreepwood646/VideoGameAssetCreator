@@ -137,19 +137,21 @@ def _make_context(settings, category: str = "humanoid", hair_source: str | None 
         return asset.id, bald_mesh_v.id, prep_v.id
 
 
-def test_own_hair_option_defaults_off_and_humanoid_only():
+def test_own_hair_option_defaults_on_and_humanoid_only():
     prep_schema = {p["name"]: p for p in reference.STAGE_SCHEMAS["prep"]}
     opt = prep_schema["own_hair_piece"]
     assert opt["type"] == "boolean"
-    assert opt["default"] is False
+    assert opt["default"] is True
+    assert reference.stage_defaults("prep")["own_hair_piece"] is True
     assert opt["categories"] == ["humanoid"]
 
     help_entry = guidance.PARAM_HELP["own_hair_piece"]
     assert help_entry["simple"] is False
-    assert help_entry["help"]["meaning"]
+    assert "On by default" in help_entry["help"]["meaning"]
     assert help_entry["help"]["why"]
     assert help_entry["help"]["technical"]
 
+    assert reference.validate_params("prep", {"own_hair_piece": False}, category="humanoid")["own_hair_piece"] is False
     assert reference.validate_params("prep", {"own_hair_piece": True}, category="humanoid")["own_hair_piece"] is True
     assert "own_hair_piece" not in reference.validate_params("prep", {"own_hair_piece": True}, category="prop_rigid")
 
@@ -292,12 +294,140 @@ def test_own_hair_synthetic_end_to_end_produces_export_compatible_hair_piece(set
         assert "--hair-two-sided" in args
 
 
-def test_own_hair_default_off_skips_own_hair_path(settings):
-    _, bald_mesh_id, prep_id = _make_context(settings, hair_source=None)
+def _run_minimal_prep(settings, monkeypatch, *, category: str = "humanoid", params: dict | None = None,
+                      hair_source: str | None = "library"):
+    _, bald_mesh_id, prep_id = _make_context(settings, category=category, hair_source=hair_source)
+
+    async def fake_blender(self, script, args, log_name=""):
+        out = self.dir / "prep.glb"
+        out.write_bytes(b"glTF")
+        (self.dir / "prep_report.json").write_text('{"triangles": 5000, "rebaked": false}', encoding="utf-8")
+
+    async def fake_clear_skin(sc_, glb, maps):
+        return maps, {"metrics": {"skin_metal": {"ran": False}}}
+
+    async def fake_hair_find(*a, **kw):
+        return {"plan": None, "record": {"ran": False}}
+
+    async def fake_hair_run(*a, **kw):
+        return {"files": {}, "metrics": {"hair_detail": {"ran": False}}, "relayout": False}
+
+    async def fake_face_run(*a, **kw):
+        return {"files": {}, "metrics": {"face_detail": {"ran": False}}, "relayout": False}
+
+    async def fake_judge(*a, **kw):
+        return None
+
+    monkeypatch.setattr(stage_base.StageContext, "blender", fake_blender)
+    monkeypatch.setattr(prep_stage.facing, "toes_of_file", lambda *a: {"found": False})
+    monkeypatch.setattr(prep_stage, "facing_picture", lambda *a, **kw: None)
+    monkeypatch.setattr(prep_stage, "layout_gutter_short", lambda *a: False)
+    monkeypatch.setattr(prep_stage, "texture_pass", lambda *a: {
+        "files": {},
+        "metrics": {"export_mesh_hash": "h", "light_score": 0.1, "pbr": {"albedo_out": 0.0, "metal_mixed": 0.0}},
+    })
+    monkeypatch.setattr(prep_stage, "clear_skin_metal", fake_clear_skin)
+    monkeypatch.setattr(prep_stage.srcproject, "on", lambda *a, **kw: False)
+    monkeypatch.setattr(prep_stage.evenfinish, "wanted", lambda *a, **kw: False)
+    monkeypatch.setattr(prep_stage, "eyes_wanted", lambda *a, **kw: False)
+    monkeypatch.setattr(prep_stage.face_detail, "run", fake_face_run)
+    monkeypatch.setattr(prep_stage.hair_detail, "find", fake_hair_find)
+    monkeypatch.setattr(prep_stage.hair_detail, "run", fake_hair_run)
+    monkeypatch.setattr(prep_stage, "remeasure_pbr", lambda *a: None)
+    monkeypatch.setattr(prep_stage, "judge", fake_judge)
+    monkeypatch.setattr(prep_stage.tint, "finished", lambda *a: None)
+
     ctx = JobContext(job_id="j", instance="b", payload={}, settings=settings, clients={}, _progress_cb=lambda f, m: None)
     with session_factory()() as db:
+        asset = db.get(Version, bald_mesh_id).asset
+        bald_mesh_v = db.get(Version, bald_mesh_id)
+        md = library.version_dir(asset, bald_mesh_v, settings)
+        m_glb = md / "model.glb"
+        m_glb.parent.mkdir(parents=True, exist_ok=True)
+        m_glb.write_bytes(b"glTF")
+        m_png = md / "base_color.png"
+        Image.new("RGB", (64, 64), (200, 160, 140)).save(m_png)
+        library.register_files(bald_mesh_v, {"glb": m_glb, "base_color": m_png}, settings)
+        db.commit()
+
         prep_v = db.get(Version, prep_id)
         sc = stage_base.StageContext(ctx, db, prep_v)
-        assert sc.asset.category == "humanoid"
-        assert reference.validate_params("prep", {}, category="humanoid").get("own_hair_piece") is None
-        assert "own_hair" not in (prep_v.metrics or {})
+        asyncio.run(prep_stage._prep(sc, dict(params or {})))
+        db.refresh(prep_v)
+        return dict(prep_v.params or {}), dict(prep_v.metrics or {})
+
+
+def test_own_hair_default_on_skips_cleanly_without_haired_source_and_respects_off_switch(settings, monkeypatch):
+    # Default ON for humanoids: runs and skips cleanly when no haired source exists.
+    p_default, m_default = _run_minimal_prep(settings, monkeypatch, category="humanoid", params={})
+    assert p_default.get("own_hair_piece") is True
+    assert m_default["own_hair"]["ran"] is False
+    assert m_default["own_hair"]["reason"] == "missing_haired_source"
+
+    # Explicit False turns it off without recording own_hair metrics.
+    p_off, m_off = _run_minimal_prep(settings, monkeypatch, category="humanoid", params={"own_hair_piece": False})
+    assert p_off.get("own_hair_piece") is not True
+    assert "own_hair" not in m_off
+
+    # Non-humanoids skip cleanly with no own_hair metric under default params, and record not_humanoid if forced.
+    p_prop, m_prop = _run_minimal_prep(settings, monkeypatch, category="prop_rigid", params={})
+    assert "own_hair_piece" not in p_prop
+    assert "own_hair" not in m_prop
+    _, m_prop_forced = _run_minimal_prep(settings, monkeypatch, category="prop_rigid", params={"own_hair_piece": True})
+    assert m_prop_forced["own_hair"]["ran"] is False
+    assert m_prop_forced["own_hair"]["reason"] == "not_humanoid"
+
+
+def test_own_hair_haired_build_skips_auto_discovery_even_with_other_mesh_versions(settings, monkeypatch):
+    aid, current_mesh_id, prep_id = _make_context(settings, category="humanoid", hair_source=None)
+    ctx = JobContext(job_id="j", instance="b", payload={}, settings=settings, clients={}, _progress_cb=lambda f, m: None)
+    with session_factory()() as db:
+        asset = db.get(Asset, aid)
+        other_mesh_v = Version(asset_id=aid, stage="mesh", status="done", selected=False)
+        other_mesh_v.params = {"hair_source": "model"}
+        db.add(other_mesh_v)
+        db.commit()
+        omd = library.version_dir(asset, other_mesh_v, settings)
+        o_glb = omd / "model.glb"
+        o_glb.parent.mkdir(parents=True, exist_ok=True)
+        o_glb.write_bytes(b"glTF")
+        o_png = omd / "base_color.png"
+        Image.new("RGB", (64, 64), (90, 60, 40)).save(o_png)
+        library.register_files(other_mesh_v, {"glb": o_glb, "base_color": o_png}, settings)
+
+        current_mesh_v = db.get(Version, current_mesh_id)
+        cmd = library.version_dir(asset, current_mesh_v, settings)
+        c_glb = cmd / "model.glb"
+        c_glb.parent.mkdir(parents=True, exist_ok=True)
+        c_glb.write_bytes(b"glTF")
+        c_png = cmd / "base_color.png"
+        Image.new("RGB", (64, 64), (200, 160, 140)).save(c_png)
+        library.register_files(current_mesh_v, {"glb": c_glb, "base_color": c_png}, settings)
+        db.commit()
+
+        called: list[str] = []
+        monkeypatch.setattr(prep_stage.ownhair, "run_own_hair", lambda *a, **kw: called.append("run") or {"ran": False})
+
+        prep_v = db.get(Version, prep_id)
+        sc = stage_base.StageContext(ctx, db, prep_v)
+        # Already-haired build with default params: skips auto-discovery cleanly (not_bald_build).
+        attached = asyncio.run(prep_stage.attach_own_hair(
+            sc, c_glb, {"base_color": c_png}, {}, current_mesh_v,
+        ))
+        assert attached is False
+        assert called == []
+        assert sc.version.metrics["own_hair"]["reason"] == "not_bald_build"
+
+        # Explicit own_hair_source_mesh still resolves even when current build has hair_source=None.
+        sources_explicit, skip_explicit = prep_stage.resolve_own_hair_sources(
+            sc, {"own_hair_source_mesh": other_mesh_v.id}, current_mesh_v,
+        )
+        assert skip_explicit is None and sources_explicit is not None
+        assert sources_explicit["haired_mesh_id"] == other_mesh_v.id
+
+        # Bald build (hair_source="library") still auto-discovers the older haired mesh.
+        current_mesh_v.params = {"hair_source": "library"}
+        db.commit()
+        sources_bald, skip_bald = prep_stage.resolve_own_hair_sources(sc, {}, current_mesh_v)
+        assert skip_bald is None and sources_bald is not None
+        assert sources_bald["haired_mesh_id"] == other_mesh_v.id
