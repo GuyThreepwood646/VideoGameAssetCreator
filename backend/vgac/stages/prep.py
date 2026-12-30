@@ -237,12 +237,15 @@ def paints_full_first(mesh_v: Any, own_maps: dict[str, Path]) -> bool:
     return bool(mesh_v is not None and redo.used(mesh_v).get("engine") == "hy3d" and not own_maps.get("base_color"))
 
 
-def hy3d_placeholder_resolution(mesh_metrics: dict[str, Any] | None, mesh_params: dict[str, Any] | None, budget_texture: int | None) -> int:
-    """Placeholder atlas size for an untextured mesh: recorded unwrap_resolution, else target texture size clamped to [2048, 4096]."""
+def hy3d_placeholder_resolution(mesh_metrics: dict[str, Any] | None, mesh_params: dict[str, Any] | None,
+                                budget_texture: int | None, category_id: str | None = None) -> int:
+    """Placeholder atlas size for an untextured mesh: recorded unwrap_resolution, else target texture size (4096 default
+    for humanoids when budget_texture is unset) clamped to [2048, 4096]."""
     recorded = (mesh_metrics or {}).get("unwrap_resolution")
     if recorded:
         return int(recorded)
-    target = int((mesh_params or {}).get("texture_size") or budget_texture or 2048)
+    fallback = reference.default_texture_size(category_id)
+    target = int((mesh_params or {}).get("texture_size") or budget_texture or fallback)
     return min(max(target, 2048), 4096)
 
 
@@ -463,9 +466,10 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     paint_first = paints_full_first(mesh_v, mesh_maps)
     if paint_first:
         # the paint goes on at the mesh's UV size, at full detail; the budget is applied after the paint (below)
-        placeholder_tex = hy3d_placeholder_resolution(mesh_v.metrics if mesh_v else None, redo.used(mesh_v) if mesh_v else None, sc.budget.get("texture"))
+        placeholder_tex = hy3d_placeholder_resolution(mesh_v.metrics if mesh_v else None, redo.used(mesh_v) if mesh_v else None,
+                                                      sc.budget.get("texture"), sc.asset.category)
         mesh_maps = placeholder_maps(sc.dir / "placeholder", placeholder_tex, keep_normal)
-    tex = texture_size_of(mesh_maps, redo.used(mesh_v), sc.budget.get("texture"))
+    tex = texture_size_of(mesh_maps, redo.used(mesh_v), sc.budget.get("texture"), sc.asset.category)
     if mesh_maps:
         maps_json = sc.dir / "bake_maps.json"
         maps_json.write_text(json.dumps({k: str(p) for k, p in mesh_maps.items()}), encoding="utf-8")
@@ -1826,11 +1830,13 @@ def texture_look(rec: dict[str, Any]) -> dict[str, Any]:
     return {"cap": m.get("texture"), "normal_map": bool(m.get("normal_map", True)), "style": rec.get("style")}
 
 
-def texture_size_of(maps: dict[str, Path], mesh_params: dict[str, Any], budget_texture: int | None) -> int:
-    """The atlas size: the base colour's width, else the mesh version's texture_size, else the platform budget."""
+def texture_size_of(maps: dict[str, Path], mesh_params: dict[str, Any], budget_texture: int | None,
+                    category_id: str | None = None) -> int:
+    """The atlas size: the base colour's width, else the mesh version's texture_size, else the platform budget (4096
+    default for humanoids when unset)."""
     if maps.get("base_color"):
         return int(imaging.image_size(maps["base_color"])[0])
-    return int(mesh_params.get("texture_size") or budget_texture or 2048)
+    return int((mesh_params or {}).get("texture_size") or budget_texture or reference.default_texture_size(category_id))
 
 
 def texture_pass(final_glb: Path, bake_glb: Path, maps: dict[str, Path], out_dir: Path, tex: int, delight_mode: str,
