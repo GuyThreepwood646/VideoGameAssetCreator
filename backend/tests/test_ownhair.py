@@ -856,3 +856,135 @@ def test_h13_tensor_smoothing_reduces_chevron_variance_and_recombs_tail():
     assert np.allclose(recomb_direct.texture, recomb.texture)
 
 
+def test_h11_dense_closed_skin_over_65536_tris_steps_atlas_and_packs_cleanly(monkeypatch, tmp_path):
+    """Closed skin exceeding 65,536 triangles (1024px 4x4 patch cap) steps up cleanly without seam bleed."""
+    from pathlib import Path
+
+    from PIL import Image
+    import trimesh
+
+    frame = _standard_frame()
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    bald_head = _make_sphere_mesh((0.0, eye_y, cz), 0.10, n_lat=12, n_lon=16, uv_rect=(0.05, 0.45, 0.05, 0.95))
+    bald_torso = _make_sphere_mesh((0.0, 1.10, cz), 0.20, n_lat=10, n_lon=14, uv_rect=(0.55, 0.95, 0.05, 0.45), scale_y=2.0)
+    bald = _merge_parts([bald_head, bald_torso])
+
+    hair_cap = _make_sphere_mesh((0.0, eye_y + 0.04, cz + 0.01), 0.11, n_lat=12, n_lon=16, uv_rect=(0.55, 0.95, 0.76, 0.95))
+    hair_tail = _make_grid_patch(
+        np.linspace(-0.08, 0.08, 20),
+        np.linspace(eye_y - 0.25, eye_y + 0.04, 24),
+        lambda x, y: np.full_like(x, cz - 0.135),
+        uv_x=(0.55, 0.95),
+        uv_y=(0.55, 0.74),
+        flip_normals=True,
+    )
+    haired = _merge_parts([bald_head, bald_torso, hair_cap, hair_tail])
+
+    t_size = 128
+    skin_rgb = _lab_to_rgb1(74.0, 12.0, 18.0)
+    torso_rgb = np.array([0.25, 0.35, 0.70], dtype=np.float64)
+    hair_rgb = _lab_to_rgb1(42.0, 12.0, 28.0)
+
+    def _make_tex(hair_c: np.ndarray) -> np.ndarray:
+        tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+        tex[:, : t_size // 2] = skin_rgb
+        tex[t_size // 2 :, t_size // 2 :] = torso_rgb
+        tex[: t_size // 2, t_size // 2 :] = hair_c
+        return tex
+
+    bald_tex = _make_tex(skin_rgb)
+    built_tex = _make_tex(hair_rgb)
+
+    dense_patch = _make_grid_patch(
+        np.linspace(-0.07, 0.07, 210),
+        np.linspace(eye_y - 0.23, eye_y - 0.06, 210),
+        lambda x, y: np.full_like(x, cz - 0.135),
+        flip_normals=True,
+    )
+    assert len(dense_patch["faces"]) == 87362  # > 65,536 patches in 1024px
+
+    monkeypatch.setattr(
+        ownhair,
+        "_extract_voxel_surface",
+        lambda closed, lo, h: (dense_patch["verts"].copy(), dense_patch["faces"].copy()),
+    )
+
+    skin_res = ownhair.rebuild_closed_hair_skin(
+        hair_tail,
+        built_tex,
+        np.full((t_size, t_size), 255, dtype=np.uint8),
+        bald,
+        real_b=1.0,
+        tex_size=1024,
+        bald_atlas=sp.Atlas(bald, 128),
+    )
+    assert len(skin_res.skin_mesh["faces"]) > 65536
+    assert skin_res.texture.shape == (2048, 2048, 3)
+
+    def _save_glb(mesh_d: dict[str, np.ndarray], tex_rgb: np.ndarray, path: Path) -> Path:
+        img = Image.fromarray(np.clip(np.round(tex_rgb * 255.0), 0, 255).astype(np.uint8), "RGB")
+        mat = trimesh.visual.material.PBRMaterial(baseColorTexture=img, roughnessFactor=0.8, metallicFactor=0.0)
+        trimesh.Trimesh(
+            vertices=mesh_d["verts"],
+            faces=mesh_d["faces"],
+            vertex_normals=mesh_d["vnormals"],
+            visual=trimesh.visual.TextureVisuals(uv=mesh_d["uv"], material=mat),
+            process=False,
+        ).export(str(path))
+        return path
+
+    haired_glb = _save_glb(haired, built_tex, tmp_path / "haired.glb")
+    bald_glb = _save_glb(bald, bald_tex, tmp_path / "bald.glb")
+    built_png = face.save_rgb(built_tex, tmp_path / "built.png")
+    bald_png = face.save_rgb(bald_tex, tmp_path / "bald.png")
+
+    orig_flow = ownhair.smooth_carried_flow
+    orig_recomb = ownhair.recomb_tail_skin
+    monkeypatch.setattr(
+        ownhair,
+        "smooth_carried_flow",
+        lambda tail_mesh, flow, real_b, tex_size=ownhair.SKIN_TEX_SIZE, **kw: orig_flow(
+            tail_mesh, flow, real_b, tex_size=tex_size, rounds=1, **kw
+        ),
+    )
+    monkeypatch.setattr(
+        ownhair,
+        "recomb_tail_skin",
+        lambda tail_mesh, skin_tex, carried_flow, real_b=None, **kw: orig_recomb(
+            tail_mesh, skin_tex, carried_flow, real_b, steps=1, **kw
+        ),
+    )
+
+    res = ownhair.run_own_hair(
+        haired_glb,
+        built_png,
+        built_png,
+        bald_glb,
+        bald_png,
+        tmp_path / "out",
+        haired_frame=frame,
+        bald_frame=frame,
+        tex_size=1024,
+    )
+    assert res["ran"] is True
+    assert res["metrics"]["tail_skin_used"] is True
+    assert res["metrics"]["front_tris"] > 0
+    assert res["metrics"]["tail_tris"] > 65536
+    assert res["metrics"]["tex"] == 2048
+
+    with Image.open(res["files"]["hair_base_color"]) as him:
+        rgba = np.asarray(him.convert("RGBA"), dtype=np.float64) / 255.0
+    assert rgba.shape[:2] == (2048, 2048)
+
+    npz = np.load(res["files"]["hair_mesh"])
+    tail_mask = npz["role"][npz["tris"][:, 0]] == 2
+    tail_uv = npz["uv"][tail_mask].reshape(-1, 2)
+    px = face.uv_pixels(tail_uv, rgba.shape[0])
+    sampled = face.sample(rgba, px[:, 0], px[:, 1])
+    assert float(sampled[..., 3].min()) == pytest.approx(1.0, abs=1e-3)
+    assert float(sampled[..., :3].min()) > 0.05
+
+
+
