@@ -363,6 +363,10 @@ class Prepared:
                 fut.set_exception(e)
         return fut.result()
 
+    def clear(self) -> None:
+        with self._lock:
+            self._done.clear()
+
 
 # --- camera, raster ---------------------------------------------------------------------------------------------
 
@@ -378,19 +382,22 @@ def model_frame(mesh: dict[str, np.ndarray]) -> tuple[np.ndarray, float]:
 class Raster:
     """One camera's view of the mesh: triangle map, depth, facing cosines, and the atlas position of every pixel."""
 
-    def __init__(self, mesh: dict[str, np.ndarray], cam: face.Camera):
+    def __init__(self, mesh: dict[str, np.ndarray], cam: face.Camera, *, with_cos: bool = True, with_uv: bool = True):
         self.cam = cam
         ras = face.view_raster(mesh, cam)
         self.mask = ras["tri"] >= 0
         self.z = ras["z"]
         m = self.mask
-        n = face.interpolate(mesh["vnormals"], mesh["faces"], ras)
-        n /= np.maximum(np.linalg.norm(n, axis=2, keepdims=True), 1e-12)
-        if cam.is_ortho:
-            self.cos = np.where(m, -(n @ cam.basis[2]), 0.0)
+        if with_cos:
+            n = face.interpolate(mesh["vnormals"], mesh["faces"], ras)
+            n /= np.maximum(np.linalg.norm(n, axis=2, keepdims=True), 1e-12)
+            if cam.is_ortho:
+                self.cos = np.where(m, -(n @ cam.basis[2]), 0.0)
+            else:
+                pos = face.interpolate(mesh["verts"], mesh["faces"], ras)
+                self.cos = np.where(m, cam.cos_to_camera(n, pos), 0.0)
         else:
-            pos = face.interpolate(mesh["verts"], mesh["faces"], ras)
-            self.cos = np.where(m, cam.cos_to_camera(n, pos), 0.0)
+            self.cos = None
         v, f = mesh["verts"], mesh["faces"]
         fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
         fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
@@ -399,7 +406,7 @@ class Raster:
         else:
             fpos = face.interpolate(mesh["verts"], mesh["faces"], ras)
             self.fcos = np.where(m, cam.cos_to_camera(fn[np.maximum(ras["tri"], 0)], fpos), 0.0)
-        self.uv = face.interpolate(face.uv_pixels(mesh["uv"], 1), mesh["faces"], ras)
+        self.uv = face.interpolate(face.uv_pixels(mesh["uv"], 1), mesh["faces"], ras) if with_uv else None
 
 
 def render_colour(ras: Raster, tex: np.ndarray, bg: float = BG) -> np.ndarray:
@@ -672,6 +679,67 @@ class View:
         self.info: dict[str, Any] = {"name": name}
 
 
+_VIEW_BUFFER_ATTRS = (
+    "render", "disc", "pic_aligned", "pic_affine", "alpha_img", "valid",
+    "feather", "feather0", "gate_ag", "gate_fs", "flow_u", "pic_uv", "zone_img",
+)
+
+
+def release_view(v: Any, *, keep_info: bool = True) -> None:
+    """Release large numpy buffers held by a View and its Raster in place."""
+    if v is None:
+        return
+    for attr in _VIEW_BUFFER_ATTRS:
+        if hasattr(v, attr):
+            setattr(v, attr, None)
+    ras = getattr(v, "raster", None)
+    if ras is not None:
+        for attr in ("mask", "z", "cos", "fcos", "uv"):
+            if hasattr(ras, attr):
+                setattr(ras, attr, None)
+        v.raster = None
+    if not keep_info and hasattr(v, "info"):
+        v.info = {}
+
+
+def trim_kept_views(kept: dict[str, Any] | None, *, keep_head: bool = True, keep_front: bool = True) -> None:
+    """Release views and buffers from `kept` that are no longer needed downstream.
+
+    Retains `head*` views when `keep_head` is True and frontal body views (`source`, `front`, `picture`)
+    when `keep_front` is True; releases dropped views immediately and clears `zone`/`cheek` when full
+    repaint is no longer needed.
+    """
+    if not kept:
+        return
+    views = kept.get("views")
+    images = kept.get("images")
+    if isinstance(views, list):
+        front_names = {"source", "front", "picture"}
+        kept_views: list[Any] = []
+        kept_images: list[Any] = []
+        has_images = isinstance(images, list) and len(images) == len(views)
+        n_primary = int(kept.get("n_primary") or 0)
+        new_primary = 0
+        for i, v in enumerate(views):
+            name = getattr(v, "name", "")
+            if (keep_head and name.startswith(HEAD_VIEW)) or (keep_front and name in front_names):
+                kept_views.append(v)
+                if has_images:
+                    kept_images.append(images[i])
+                if i < n_primary:
+                    new_primary += 1
+            else:
+                release_view(v)
+        kept["views"] = kept_views
+        if has_images:
+            kept["images"] = kept_images
+        if "n_primary" in kept:
+            kept["n_primary"] = new_primary
+    if not (keep_head and keep_front):
+        kept.pop("zone", None)
+        kept.pop("cheek", None)
+
+
 def turn_score(colour: float, detail: float, head: float) -> float:
     """How well a picture agrees with the model's own colour at one turn, lower is better: the colour difference
     (Lab) less the fine detail's match over the whole figure and the head's coarser match (fit_view's pool of turns
@@ -738,7 +806,7 @@ def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alph
     if len(pool) > 1:
         for y in pool:
             f = fits[y]
-            rc = render_colour(Raster(mesh, _camera(centre, y, scale, n, tilt, lens)), tex)
+            rc = render_colour(Raster(mesh, _camera(centre, y, scale, n, tilt, lens), with_cos=False), tex)
             M = sim_matrix(f["s"], f["rot"], f["t"][0], f["t"][1], n)
             ys_, xs_ = np.mgrid[0:n, 0:n] + 0.5
             ap = catmull(pic_s, M[0, 0] * xs_ + M[0, 1] * ys_ + M[0, 2], M[1, 0] * xs_ + M[1, 1] * ys_ + M[1, 2])
@@ -788,7 +856,7 @@ def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alph
             log(f"view {name}: refused, {v.info['refused']}")
         return v
     cam = _camera(centre, yaw, scale, size, tilt, lens)
-    v.cam, v.raster = cam, Raster(mesh, cam)
+    v.cam, v.raster = cam, Raster(mesh, cam, with_cos=False)
     M = sim_to_full(fit, pic.shape[0], size)
     ys, xs = np.mgrid[0:size, 0:size] + 0.5
     qx, qy = M[0, 0] * xs + M[0, 1] * ys + M[0, 2], M[1, 0] * xs + M[1, 1] * ys + M[1, 2]
@@ -819,6 +887,7 @@ def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alph
         uf = np.stack([_rs(u[..., c], size, size) * k for c in range(2)], -1)
         qx2 = M[0, 0] * (xs + uf[..., 0]) + M[0, 1] * (ys + uf[..., 1]) + M[0, 2]
         qy2 = M[1, 0] * (xs + uf[..., 0]) + M[1, 1] * (ys + uf[..., 1]) + M[1, 2]
+        del xs, ys, uf
         a_flow = catmull(pic, qx2, qy2)
         inner = face.erode(small(rm.astype(np.float64), 1024) > 0.5, 3)
         fm0 = face.feature_match(small(a_aff, 1024), small(v.render, 1024), inner)
@@ -828,10 +897,16 @@ def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alph
             flow_used, a_use = True, a_flow
             al_use = _sample(alpha[..., None], qx2, qy2)[..., 0]
             q_use = (qx2, qy2)
+        else:
+            del a_flow
+        del qx, qy, qx2, qy2
+    else:
+        del xs, ys, qx, qy
     v.info["flow_used"] = flow_used
     # where each aligned pixel was read from, as a share of the picture's side: the glow map reads the item finder's result
     # on the picture itself through it (glow.early_gains)
     v.pic_uv = ((q_use[0] / pic.shape[1]).astype(np.float32), (q_use[1] / pic.shape[0]).astype(np.float32))
+    del q_use
     v.pic_aligned, v.pic_affine, v.alpha_img = a_use, a_aff, al_use
     v.valid = rm & (al_use > 0.5)
     r = max(2, size // 340)
@@ -914,8 +989,6 @@ def prepare_gates(v: "View", gates: dict[str, bool] | None = None) -> None:
     if g.get("disc") and not v.name.startswith(HEAD_VIEW) and getattr(v, "raster", None) is not None:
         valid = valid & ~overlap_band(v)
     v.feather = np.clip(face.blur(face.erode(valid, r).astype(np.float64), r * 0.8) / 0.9, 0.0, 1.0)
-    ones = np.ones((size, size), dtype=np.float32)
-    v.gate_ag = v.gate_fs = ones
     v.info["gate_pixels"] = {}
     if g.get("agree"):
         ga, share = agreement_gate(v, min(512, v.size))
@@ -928,6 +1001,12 @@ def prepare_gates(v: "View", gates: dict[str, bool] | None = None) -> None:
         v.gate_fs = _rs(f, size, size).astype(np.float32)
         inside = small(v.valid.astype(np.float64), fn) > 0.5
         v.info["gate_pixels"]["flow_cap"] = round(float(((f < 0.5) & inside).sum() / max(inside.sum(), 1)), 4)
+    if not g.get("agree") or not g.get("flowsat"):
+        ones = np.ones((size, size), dtype=np.float32)
+        if not g.get("agree"):
+            v.gate_ag = ones
+        if not g.get("flowsat"):
+            v.gate_fs = ones
 
 
 # --- the atlas side ---------------------------------------------------------------------------------------------
@@ -1728,7 +1807,7 @@ def make_head_view(mesh: dict[str, np.ndarray], name: str, cam: face.Camera, ren
                 a = {**a, "centre": (float(a["centre"][0]) + n, float(a["centre"][1]))}
     S = cam.size
     v = View(name, 1.0)
-    v.cam, v.raster = cam, Raster(mesh, cam)
+    v.cam, v.raster = cam, Raster(mesh, cam, with_cos=False)
     v.pic_aligned = v.pic_affine = np.clip(face.apply_alignment(crop["image"], a), 0.0, 1.0)
     v.alpha_img = face.apply_alignment(crop["alpha"], a)
     v.render = render["image"]
@@ -2407,12 +2486,15 @@ def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary
         join_rec = None
         if layers is not None:  # the views' colours matched where they meet, then blended again with the same weights
             cols, join_rec = tone_adjust(atlas, views, projs, layers)
+            del layers
             parts = {}
             paint_, alpha_, dom = blend(atlas, projs, images, n_primary, heads_, parts, shifts, colours=cols,
                                         front_face_priority=front_face_priority)
+            del cols
         handover = neck_handover(atlas, parts, zone) if zone and zone.get("found") else None
         if "head" in parts and "body" in parts and zone and zone.get("neck") and zone.get("chin"):
             paint_ = neck_tone_match(atlas, parts, zone, paint_)
+        del parts
         extra: dict[str, Any] = {}
         if atlas.zone is not None:  # which texels the head views painted (the chin fill's colour comes from them, see finish)
             hv = np.array([v.name.startswith(HEAD_VIEW) for v in views] + [False])
@@ -2627,7 +2709,7 @@ def _texels_painted(atlas: "Atlas", mesh: dict[str, np.ndarray], lab: np.ndarray
     """The texels a pose sees squarely (the picture's pixel at each texel's screen position is what the pose paints)."""
     turn, tilt, lens = pose
     cam = _camera(centre, turn, scale, D2_N, tilt, lens)
-    ras = Raster(mesh, cam)
+    ras = Raster(mesh, cam, with_cos=False, with_uv=False)
     sp_, sd = cam.project(atlas.pos)
     inb = (sp_[:, 0] >= 0) & (sp_[:, 0] < D2_N) & (sp_[:, 1] >= 0) & (sp_[:, 1] < D2_N)
     xi = np.clip(sp_[:, 0].astype(int), 0, D2_N - 1)
@@ -3269,10 +3351,17 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                 infos[f"{HEAD_VIEW}_{n}"] = srec
                 if sv is not None:
                     sides.append(sv)
+        if zone is not None:
+            zone.pop("view", None)
         if head_v is not None:  # the head on its own comes first, also when every whole-body fit was refused
             views[:0] = [head_v] + sides
         n_primary = len(views)
         if not views:
+            for v in list(fitted.values()) + [pv, front]:
+                release_view(v)
+            outlines.clear()
+            pose_outlines.clear()
+            prepared.clear()
             res["reason"] = front.info.get("refused", "the picture was refused")
             res["metrics"] = {"srcproject_views": infos, "srcproject_face_finder": finder,
                               "srcproject_seconds": round(time.time() - t0, 1)}
@@ -3284,9 +3373,18 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                 infos[name] = fitted[name].info
                 if fitted[name].ok and fitted[name] not in views:
                     views.append(fitted[name])
+        keep_ids = {id(v) for v in views}
+        for v in list(fitted.values()) + [pv, front]:
+            if v is not None and id(v) not in keep_ids:
+                release_view(v)
+        outlines.clear()
+        pose_outlines.clear()
         atlas = atlas_job.result()
         atlas.surface_reach = surface_reach(category)
         if atlas.shared > MAX_SHARED:
+            for v in views:
+                release_view(v)
+            prepared.clear()
             # A picture shows one side; on a mirrored layout its texels are the other side's too, and it comes out in pieces
             res["reason"] = "the model's two halves share one piece of texture (mirrored), so a picture cannot be painted on one side"
             res["metrics"] = {"srcproject_layout_shared": round(atlas.shared, 3), "srcproject_views": infos,
@@ -3302,6 +3400,9 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             head_record = limit_head_front(views, mesh, head_limit=head_limit, front_limit=front_limit)
 
         pictures_of = {"picture": picture, "source": source, "front": front_view, **(turnaround or {})}
+        mv = None if glow_only else next((v for v in views if not v.name.startswith(HEAD_VIEW)), views[0])
+        keep_emission = keep is not None and (glow_only or category is None or category in OBJECT_CATEGORIES)
+        keep_head_alpha = keep is not None and category in (None, "humanoid")
 
         def take_colour(v: View) -> None:
             name = picture_name(v)
@@ -3309,18 +3410,39 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                 recolour(v, prepared(colours[name], pic_n)[0], prepared(pictures_of[name], pic_n)[1])
                 v.info["colour"] = "unshaded copy"
 
+        def _release_post_ready(v: View, *, drop_aligned: bool = False) -> None:
+            v.render = None
+            v.disc = None
+            v.flow_u = None
+            if drop_aligned:
+                v.pic_aligned = None
+            if not keep_emission:
+                v.pic_uv = None
+            if v is not mv:
+                v.pic_affine = None
+                v.valid = None
+                if not (keep_emission or (keep_head_alpha and v.name.startswith(HEAD_VIEW))):
+                    v.alpha_img = None
+                if v.raster is not None:
+                    v.raster.uv = None
+                    v.raster.mask = None
+
         def ready(i: int) -> np.ndarray:
             v = views[i]
             if v.name.startswith(HEAD_VIEW):  # its gates were set when it was fitted
                 take_colour(v)
+                _release_post_ready(v)
                 return v.pic_aligned
             full = i < n_primary or mode == "full"
             drawn = i >= n_primary or v.name == other_name  # a view drawn from the picture, not the picture itself
             prepare_gates(v, {**GATES, "agree": False} if (drawn and full and not TURN_AGREE) else None)
             take_colour(v)  # after the gates, which compare the drawn picture with the model
-            return v.pic_aligned if full else detail_only(v, DETAIL_TEXELS * pitch_px)
+            img = v.pic_aligned if full else detail_only(v, DETAIL_TEXELS * pitch_px)
+            _release_post_ready(v, drop_aligned=not full)
+            return img
 
         images = list(pool.map(ready, range(len(views))))
+        prepared.clear()
     if glow_only:
         for v in views:
             infos.setdefault(v.name, v.info)
@@ -3328,13 +3450,23 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
         if keep is not None:
             keep.update(views=views, images=images, n_primary=n_primary, size=size, zone=zone_record(zone), category=category,
                         front_face_priority=front_face_priority)
+        else:
+            for v in views:
+                release_view(v)
         return res
     c = compose(atlas, views, images, n_primary, tex, zone, front_face_priority=front_face_priority)
+    c.pop("projs", None)
     paint_, alpha_, dom, new = c["paint"], c["alpha"], c["dom"], c["base_color"]
     for v in views:
         infos.setdefault(v.name, v.info)["gates"] = {**v.stats, **v.info.get("gate_pixels", {})}
-    mv = next((v for v in views if not v.name.startswith(HEAD_VIEW)), views[0])
     before, after = front_measures(mv, tex), front_measures(mv, new)  # against the first source that fitted
+    mv.pic_affine = None
+    mv.valid = None
+    if not (keep_emission or (keep_head_alpha and mv.name.startswith(HEAD_VIEW))):
+        mv.alpha_img = None
+    if mv.raster is not None:
+        mv.raster.uv = None
+        mv.raster.mask = None
     painted = alpha_ > 0.5
     m = {"srcproject_picture_is_front_view": front.info["front_view"], "srcproject_measured_against": mv.name, "srcproject_views": infos, "srcproject_mode": mode, "srcproject_painted_share": round(float(painted[~atlas.is_gut].mean()), 4),
          "srcproject_share_by_view": {views[i].name: round(float(((dom == i) & painted)[~atlas.is_gut].mean()), 4) for i in range(len(views))},
@@ -3351,6 +3483,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             f"(colour step {nh['step']}): a line across the neck")
     worse = after["lab_diff"] == after["lab_diff"] and before["lab_diff"] == before["lab_diff"] and after["lab_diff"] > before["lab_diff"] - 0.5
     if worse:
+        for v in views:
+            release_view(v)
         res["reason"] = "the result is no closer to the picture than the model's own colour"
         return res
     res.update(applied=True, base_color=new)
@@ -3359,6 +3493,9 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
                         front_face_priority=front_face_priority)
         if category == "humanoid":
             keep["cheek"] = cheekfill.measure(atlas, tex, c)
+    else:
+        for v in views:
+            release_view(v)
     return res
 
 

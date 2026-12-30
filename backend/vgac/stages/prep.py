@@ -649,9 +649,13 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         current, sm = await clear_skin_metal(sc, out, current)
         sc.set_metrics(**sm["metrics"])
         cheek_first = body_views.get("cheek")  # what the first picture paint left of the cheeks to fill (cheekfill.measure)
+        own_hair_need_snapshot = own_hair_on and _needs_own_hair_snapshot(sc, params, mesh_v)
         if head_baked:
             # head_bake already replaced the head paint from seven redrawn views; skip face_detail (with second_compose),
             # cheek_fill, and hair_detail so they neither waste GPU time nor overwrite the baked head.
+            if not sc.category.get("emission_map"):
+                srcproject.trim_kept_views(body_views, keep_head=own_hair_need_snapshot, keep_front=False)
+                body_views.pop("body", None)
             hf = {}
             fd = {"files": {}, "metrics": {"face_detail": {"ran": False, "skipped": "head_bake_applied"}}, "relayout": False}
             sc.set_metrics(cheek_fill={"skipped": "head_bake_applied"})
@@ -668,7 +672,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         cheek = None if (head_frame is not None or head_baked) else cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
         steptime.add(sc, "sharpening", fdm.get("redraw_seconds") or None)
         steptime.add(sc, "face_rebake", (fdm.get("layout") or {}).get("rebake_seconds") or None)
-        if own_hair_on and body_views.get("views"):
+        if own_hair_need_snapshot and body_views.get("views"):
             own_hair_bald_frame, own_hair_obs = await asyncio.to_thread(snapshot_own_hair_views, out, body_views["views"])
         if head_frame is not None:
             own_hair_bald_frame = head_frame
@@ -1251,6 +1255,11 @@ def _is_bald_mesh(sc: StageContext, bald_mesh_v: Any) -> bool:
     if bald_mesh_v is not None:
         return redo.used(bald_mesh_v).get("hair_source") == hairlib.LIBRARY
     return hairlib.is_library(sc)
+
+
+def _needs_own_hair_snapshot(sc: StageContext, params: dict[str, Any], bald_mesh_v: Any) -> bool:
+    """True when own-hair attachment can run (bald build or explicit haired source), so head-view snapshots are needed."""
+    return bool(params.get("own_hair_source_prep") or params.get("own_hair_source_mesh") or _is_bald_mesh(sc, bald_mesh_v))
 
 
 def resolve_own_hair_sources(
