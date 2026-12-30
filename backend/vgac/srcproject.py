@@ -98,7 +98,7 @@ GUTTER_PX = 3
 GUTTER_REACH_TEXELS = 8.0
 DETAIL_TEXELS = 2.0      # "detail" mode: the TRELLIS colour is kept below this many texels of surface
 BG = 0.5
-STRETCH = (2.0, 3.5)     # one picture pixel covering this many texels along the surface: weight falls from 1 to 0
+STRETCH = (2.0, 3.5)     # one picture pixel covering this many SIZE-grid texels along the surface: weight falls from 1 to 0
 DISC_PX = 4              # pixels (at the working size) kept away from depth discontinuities
 OVERLAP_JUMP_M = 0.03    # a step in depth of this much is one part of the body in front of another (a hand before the hip)
 OVERLAP_PX = 24          # pixels (at the working size) round such a step where a whole-body view paints neither part: the
@@ -1002,12 +1002,18 @@ def cos_weight(cosv: np.ndarray, cut: float = COS_CUT) -> np.ndarray:
     return np.clip(cosv, 0.0, 1.0) ** 4 * face.smoothstep(cut, cut + 0.12, cosv)
 
 
+def stretch_pitch_m(atlas: Atlas) -> float:
+    """Reference texel pitch (m) for the stretch gate: STRETCH is calibrated for a SIZE (2048) atlas, so finer atlases
+    scale back to the SIZE grid instead of doubling the measured surface-to-picture stretch."""
+    return atlas.pitch_m * max(1.0, float(getattr(atlas, "T", SIZE)) / float(SIZE))
+
+
 def project_view(atlas: Atlas, v: View, size: int | None = None, pitch_m: float | None = None) -> dict[str, np.ndarray]:
     """The texels this view sees squarely: index into atlas.idx, screen position, weight. A left, right or back view
     stays off the face region (atlas.zone, set by compose). `size` is ignored: the view's camera has its own."""
     cam = v.cam
     size = cam.size
-    pitch_m = atlas.pitch_m if pitch_m is None else pitch_m
+    pitch_m = stretch_pitch_m(atlas) if pitch_m is None else pitch_m
     sp, sd = cam.project(atlas.pos)
     xi = np.clip(sp[:, 0].astype(int), 0, size - 1)
     yi = np.clip(sp[:, 1].astype(int), 0, size - 1)
