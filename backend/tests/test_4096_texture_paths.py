@@ -177,6 +177,36 @@ def test_prep_hy3d_placeholder_resolution_uses_4096_when_targeted() -> None:
     assert prep.hy3d_placeholder_resolution({}, {}, 2048) == 2048
     assert prep.hy3d_placeholder_resolution({}, {}, 1024) == 2048
     assert prep.hy3d_placeholder_resolution(None, None, None) == 2048
+    assert prep.hy3d_placeholder_resolution(None, None, None, "humanoid") == 4096
+    assert prep.hy3d_placeholder_resolution({}, {}, 2048, "humanoid") == 2048
+    assert prep.hy3d_placeholder_resolution({}, {"texture_size": 2048}, None, "humanoid") == 2048
+    assert prep.hy3d_placeholder_resolution(None, None, None, "prop_rigid") == 2048
+
+
+def test_humanoid_default_texture_size_4096_preserves_pc_mid_overrides_and_other_categories(tmp_path: Path) -> None:
+    assert reference.default_texture_size("humanoid") == 4096
+    assert reference.default_texture_size("humanoid", "high") == 4096
+    assert reference.default_texture_size("humanoid", "max_detail") == 4096
+    assert reference.default_texture_size("humanoid", "pc_mid") == 2048
+    assert reference.default_texture_size("humanoid", "mobile_low") == 1024
+    assert reference.default_texture_size("prop_rigid") == 2048
+    assert reference.default_texture_size("prop_rigid", "pc_mid") == 2048
+    assert reference.default_texture_size(None) == 2048
+
+    # Explicit texture_size overrides are preserved below 4096; non-humanoid pc_mid stays 2048.
+    rec_high = reference.recipe("painted", "humanoid", "high")
+    assert mesh.resolve_targets(rec_high, {"texture_size": 2048}, reference.budget("humanoid", "high"), "humanoid")["texture_size"] == 2048
+    rec_prop_mid = reference.recipe("painted", "prop_rigid", "pc_mid")
+    assert mesh.resolve_targets(rec_prop_mid, {}, reference.budget("prop_rigid", "pc_mid"), "prop_rigid")["texture_size"] == 2048
+
+    # prep.texture_size_of defaults to 4096 for humanoids when budget is unset, while respecting pc_mid, overrides, and maps.
+    assert prep.texture_size_of({}, {}, None, "humanoid") == 4096
+    assert prep.texture_size_of({}, {}, 2048, "humanoid") == 2048
+    assert prep.texture_size_of({}, {"texture_size": 2048}, None, "humanoid") == 2048
+    assert prep.texture_size_of({}, {}, None, "prop_rigid") == 2048
+    base_2048 = tmp_path / "base.png"
+    Image.new("RGB", (2048, 2048), (128, 128, 128)).save(base_2048)
+    assert prep.texture_size_of({"base_color": base_2048}, {}, None, "humanoid") == 2048
 
 
 def test_glb_compress_preserves_4096_when_targeted_and_keeps_2048_default() -> None:

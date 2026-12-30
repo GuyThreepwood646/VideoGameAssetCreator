@@ -211,6 +211,7 @@ def test_without_the_head_the_step_leaves_the_paint_and_says_why(tmp_path, monke
 def test_six_views_are_redrawn_in_order_and_the_result_is_registered(tmp_path, monkeypatch):
     frame = headframe.HeadFrame(centre=np.array([0.0, 0.0]), eye_y=5.0, spacing=0.06, yaw_deg=0.0)   # far above the quad
     sc, maps, kept = _setup(tmp_path, monkeypatch, frame)
+    sc.version.params = {"body_up_down_views": False}
     kept["views"] = [SimpleNamespace(name="other")]
     monkeypatch.setattr(bodybake, "front_paint", lambda atlas, views, images: (np.zeros((len(atlas.idx), 3)), np.zeros(len(atlas.idx), bool)))
     asked = []

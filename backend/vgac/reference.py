@@ -138,7 +138,8 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="Empty uses the front picture's own angle, estimated from the picture; 20 is the builder's own default"),
         _param("input_view", "select", "concept", options=["concept", "front", "quarter", "quarter2"]),
         _param("target_faces", "integer", None, min=200, max=500000, description="The recipe's share of the category and platform budget when empty"),
-        _param("texture_size", "select", None, options=[256, 512, 1024, 2048, 4096], description="The recipe's texture size (never over the platform's) when empty"),
+        _param("texture_size", "select", None, options=[256, 512, 1024, 2048, 4096],
+               description="The recipe's texture size (4096 for humanoids where the platform allows it; never over the platform's) when empty"),
         _param("upsample", "select", 1024, options=[1024, 1536]),
         _param("tex_steps", "select", 24, options=[12, 24]),
         # The head built on its own (vgac/headgraft.py): people on the bald route (hair from the library) only.
@@ -635,6 +636,18 @@ def inherited_params(stage: str, parent_params: dict[str, Any] | None) -> dict[s
     return out
 
 
+DEFAULT_TEXTURE_SIZE = 2048
+HUMANOID_DEFAULT_TEXTURE_SIZE = 4096
+
+
+def default_texture_size(category_id: str | None = None, platform_id: str | None = None) -> int:
+    """Default texture size: 4096 for humanoids (capped by platform budget when given, e.g. pc_mid = 2048),
+    2048 for other categories."""
+    if platform_id:
+        return int(budget(category_id or "humanoid", platform_id)["texture"])
+    return HUMANOID_DEFAULT_TEXTURE_SIZE if category_id == "humanoid" else DEFAULT_TEXTURE_SIZE
+
+
 def budget(category_id: str, platform_id: str) -> dict[str, int | bool]:
     """Triangle and texture budget for a category on a platform, falling back to the platform table. A platform with
     `unlimited: true` (Max detail) has triangles 0 and "unlimited": True: no triangle limit, and no code may read the 0
@@ -643,7 +656,8 @@ def budget(category_id: str, platform_id: str) -> dict[str, int | bool]:
     p = platform(platform_id)
     b = (c.get("budgets") or {}).get(platform_id)
     if b:
-        out: dict[str, int | bool] = {"triangles": int(b.get("triangles", 0)), "texture": int(b.get("texture", 2048))}
+        out: dict[str, int | bool] = {"triangles": int(b.get("triangles", 0)),
+                                      "texture": int(b.get("texture", default_texture_size(category_id)))}
     else:
         is_character = c.get("rig_engine", "none") != "none"
         out = {"triangles": int(p["triangles_character"] if is_character else p["triangles_prop"]), "texture": int(p["texture"])}
@@ -1015,7 +1029,7 @@ def recipe(style_id: str, category_id: str, platform_id: str, strict: bool = Tru
     tris_budget = int(budget_.get("triangles") or 0)
     unlimited = bool(budget_.get("unlimited"))
     tris = min(tris_budget, max(floor, int(round(tris_budget * scale)))) if tris_budget else None
-    tex_budget = int(budget_.get("texture") or 2048)
+    tex_budget = int(budget_.get("texture") or default_texture_size(category_id))
     cap = mesh_raw.get("texture_cap")
     tex = min(int(cap), tex_budget) if cap else tex_budget
     # A platform's own upsample (Max detail: 1536) raises the look's; the other platforms set none.
