@@ -97,10 +97,12 @@ SKIN_PRE_MU = 1.0 / (0.1 - 1.0 / TAUBIN_LAMBDA)
 SKIN_INSET_M = 0.003
 SKIN_CLEARANCE_M = 0.004
 SKIN_TEX_SIZE = 2048
+DEFAULT_HAIR_BUDGET = 15500
 
 # H12 cap and tail blend
 BLEND_OLD_AHEAD_IOD = -0.6
 BLEND_OLD_HEAD_M = 0.020
+BLEND_SCALP_HEAD_M = 0.038
 BLEND_SKIN_AHEAD_IOD = -0.3
 BLEND_SKIN_HEAD_M = 0.012
 BLEND_MIN_FRONT_TRIS = 300
@@ -108,11 +110,11 @@ BLEND_MIN_FRONT_TRIS = 300
 # H13 carried flow smoothing and tail re-comb
 CARRIED_FLOW_NEIGHBOURS = 12
 CARRIED_FLOW_ROUNDS = 40
-RECOMB_STEPS = 14
-RECOMB_STEP_M = 0.0012
-RECOMB_MAX_GAP_M = 0.0025
-RECOMB_FINE_GRAIN = 0.10
-RECOMB_CLUMP_GRAIN = 0.09
+RECOMB_STEPS = 20
+RECOMB_STEP_M = 0.0015
+RECOMB_MAX_GAP_M = 0.003
+RECOMB_FINE_GRAIN = 0.06
+RECOMB_CLUMP_GRAIN = 0.05
 RECOMB_CLUMP_NEIGHBOURS = 8
 RECOMB_SEED = 5
 
@@ -401,13 +403,14 @@ def split_hair(
     frame: HeadFrame,
     *,
     max_growth_rounds: int = 400,
+    painted_tex: np.ndarray | None = None,
 ) -> HairSplit:
     """Split hair triangles off a haired build by builder colour per triangle, grown from the head after welding.
 
     On the head (from headframe.head_region), a triangle is seeded as hair when its builder Lab colour is nearer the
-    crown's median hair colour than the face's median skin colour (and not near-black). Below the head, hair candidates
-    near the hair colour and nearer hair than torso skin are grown triangle-to-triangle from the head seed across
-    welded UV seams, followed by two neighbour majority-voting rounds.
+    crown's median hair colour than the face's median skin colour (and not near-black), or when finished paint confirms
+    dark scalp hair under builder glare. Below the head, hair candidates near the hair colour and nearer hair than torso
+    skin are grown triangle-to-triangle from the head seed across welded UV seams, followed by majority-voting rounds.
     """
     if frame is None:
         raise ValueError("a HeadFrame is required to locate the crown, face and torso")
@@ -443,6 +446,17 @@ def split_hair(
     dh = np.linalg.norm(lab - hair_c, axis=1)
     dark = lab[:, 0] < 22.0
     hair = on_head & (dh < np.linalg.norm(lab - face_c, axis=1)) & ~dark
+    if painted_tex is not None:
+        lab_p = hair_mod.triangle_colours(mesh, painted_tex)
+        hair_p = np.median(lab_p[crown], axis=0)
+        face_p = np.median(lab_p[cheeks], axis=0)
+        scalp_cap = on_head & ((ahead < 0.8 * iod) | (cen[:, 1] > eye_y + 0.3 * iod))
+        paint_hair = (
+            scalp_cap
+            & (lab_p[:, 0] < 40.0)
+            & (np.linalg.norm(lab_p - hair_p, axis=1) < np.linalg.norm(lab_p - face_p, axis=1))
+        )
+        hair |= paint_hair
 
     where = ((r < 3.0 * iod) & (cen[:, 1] > eye_y - 3.5 * iod)) | ((ahead < 0.8 * iod) & (side < 5.0 * iod))
     cand = (
@@ -642,12 +656,20 @@ def build_opacity_map(
     import cv2  # noqa: PLC0415
 
     faces = mesh["faces"]
+    verts = mesh["verts"]
     hair_mask = split.mask
     nb = split.neighbours
     piece = hair_mask.copy()
     for _ in range(RIM_RINGS):
         piece |= (piece[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1)
-    rim = (piece & ~hair_mask) | (hair_mask & ((~hair_mask)[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1))
+
+    hc, iod = frame.centre, frame.spacing
+    fd = face_forward(frame)
+    tri_cen = verts[faces].mean(axis=1)
+    tri_ahead = (tri_cen[:, 0] - hc[0]) * fd[0] + (tri_cen[:, 2] - hc[1]) * fd[2]
+    front_tri = (tri_ahead > 0.25 * iod) & (tri_cen[:, 1] < frame.eye_y + 0.6 * iod)
+    inner_rim = hair_mask & ((~hair_mask)[np.maximum(nb, 0)] & (nb >= 0)).any(axis=1) & front_tri
+    rim = (piece & ~hair_mask) | inner_rim
 
     t_size = painted_tex.shape[0]
     uvp = face.uv_pixels(mesh["uv"], t_size)
@@ -674,7 +696,14 @@ def build_opacity_map(
     hair_b = np.asarray(split.hair_colour, dtype=np.float64)
 
     interior_sel = lbl == 1
-    if interior_sel.any():
+    a_t = (at.pos[:, 0] - hc[0]) * fd[0] + (at.pos[:, 2] - hc[1]) * fd[2]
+    front_crown_sel = interior_sel & (at.pos[:, 1] > frame.eye_y + 0.3 * iod) & (a_t > -0.2 * iod)
+    crown_sel = interior_sel & (at.pos[:, 1] > frame.eye_y + 0.4 * iod)
+    if int(front_crown_sel.sum()) >= 200 and int(front_crown_sel.sum()) >= int(0.01 * max(int(interior_sel.sum()), 1)):
+        hair_now = np.median(lt[front_crown_sel], axis=0)
+    elif int(crown_sel.sum()) >= 200 and int(crown_sel.sum()) >= int(0.02 * max(int(interior_sel.sum()), 1)):
+        hair_now = np.median(lt[crown_sel], axis=0)
+    elif interior_sel.any():
         hair_now = np.median(lt[interior_sel], axis=0)
     elif (lbl > 0).any():
         hair_now = np.median(lt[lbl > 0], axis=0)
@@ -688,9 +717,17 @@ def build_opacity_map(
         d_skin = np.linalg.norm(lb[rim_t] - skin_b, axis=1)
         alpha[rim_t] = (d_hair < d_skin).astype(np.float64)
 
-    hc, iod = frame.centre, frame.spacing
-    fd = face_forward(frame)
-    a_t = (at.pos[:, 0] - hc[0]) * fd[0] + (at.pos[:, 2] - hc[1]) * fd[2]
+    front_face = (lbl > 0) & (a_t > 0.25 * iod) & on_head & (at.pos[:, 1] < frame.eye_y + 0.6 * iod)
+    skin_paint_mask = (lbl == 0) & on_head & (a_t > 0.4 * iod)
+    if skin_paint_mask.any() and front_face.any():
+        face_p = np.median(lt[skin_paint_mask], axis=0)
+        if np.linalg.norm(face_p - hair_now) > 15.0 and face_p[0] > hair_now[0] + 15.0:
+            ff_idx = np.nonzero(front_face)[0]
+            d_hp = np.linalg.norm(lt[ff_idx] - hair_now, axis=1)
+            d_sp = np.linalg.norm(lt[ff_idx] - face_p, axis=1)
+            paint_skin = (lt[ff_idx, 0] > 42.0) & (d_sp < d_hp)
+            alpha[ff_idx[paint_skin]] = 0.0
+
     front = np.nonzero((lbl > 0) & (a_t > 0.3 * iod) & on_head)[0]
     seen = np.zeros(len(front), dtype=np.float64)
     skin_votes = np.zeros(len(front), dtype=np.float64)
@@ -749,6 +786,19 @@ def build_opacity_map(
     opacity = opacity.reshape(t_size, t_size)
     opacity = np.where(label == 2, cv2.medianBlur(opacity, 5), opacity)
 
+    # Smooth jagged cutout steps and pinholes on the front cheek/face boundary without eroding cap seams.
+    if front_face.any():
+        ff_2d = np.zeros(t_size * t_size, dtype=bool)
+        ff_2d[at.idx[front_face]] = True
+        ff_2d = ff_2d.reshape(t_size, t_size)
+        k_sz = max(3, (t_size // 192) | 1)
+        k_smooth = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+        ff_bin = ((opacity > 127) & (label > 0)).astype(np.uint8) * 255
+        ff_clean = cv2.morphologyEx(ff_bin, cv2.MORPH_OPEN, k_smooth)
+        ff_clean = cv2.morphologyEx(ff_clean, cv2.MORPH_CLOSE, k_smooth)
+        ff_clean = cv2.GaussianBlur(ff_clean, (5, 5), 0.9)
+        opacity = np.where(ff_2d, ff_clean, opacity)
+
     if (label > 0).any():
         dist_o, (iy, ix) = ndimage.distance_transform_edt(label == 0, return_indices=True)
         pad = (label == 0) & (dist_o <= bleed_px)
@@ -794,7 +844,10 @@ def colour_hair_from_paint(
     c_hair = float(np.hypot(hair_now[1], hair_now[2]))
 
     opaque_hair = (lbl > 0) & (alpha > 0.5)
-    bare = opaque_hair & ((chroma < 0.55 * c_hair) | (lt2[:, 2] < hair_now[2] - 8.0)) & (lt2[:, 0] < 60.0)
+    bare = opaque_hair & (lt2[:, 0] < 60.0) & (
+        ((chroma < 0.35 * c_hair) & (lt2[:, 1] < 4.0))
+        | ((lt2[:, 2] < hair_now[2] - 10.0) & (lt2[:, 1] < 3.0))
+    )
     off = opaque_hair & ((lt2[:, 0] > NOT_HAIR_MAX_L) | ((lt2[:, 0] > OLIVE_MIN_L) & (lt2[:, 2] > hair_now[2] + OLIVE_DELTA_B)))
 
     p90_pool = (lbl == 1) & (alpha > 0.5) & ~bare & ~off
@@ -924,27 +977,46 @@ def extract_opaque_hair_mesh(
     fd = face_forward(frame)
     lp = boundary_loops(faces[split.mask], split.weld)
     fan_verts: list[np.ndarray] = []
+    fan_uvs: list[np.ndarray] = []
+    fan_normals: list[np.ndarray] = []
     if lp:
         per = [float(np.linalg.norm(verts[l] - verts[np.roll(l, -1)], axis=1).sum()) * real_h for l in lp]
         biggest = int(np.argmax(per))
+        huv = haired_mesh["uv"]
         for i, loop in enumerate(lp):
             c0 = verts[loop].mean(axis=0)
+            side_c0 = abs((c0[0] - hc[0]) * fd[2] - (c0[2] - hc[1]) * fd[0])
             on_face = (
                 ((c0[0] - hc[0]) * fd[0] + (c0[2] - hc[1]) * fd[2] > 0.3 * iod)
+                and (side_c0 < 1.0 * iod)
                 and (eye_y - 2.2 * iod < c0[1] < eye_y + 1.2 * iod)
             )
             if i == biggest or per[i] > HOLE_MAX_PERIMETER_M or on_face:
                 continue
             arr = np.asarray(loop, dtype=np.int64)
             centre = hv[arr].mean(axis=0)
+            out_n = hn[arr].mean(axis=0)
+            out_norm = float(np.linalg.norm(out_n))
+            out_n = out_n / out_norm if out_norm > 1e-9 else np.array([0.0, 1.0, 0.0], dtype=np.float64)
             for a_idx, b_idx in zip(arr.tolist(), np.roll(arr, -1).tolist()):
-                fan_verts.extend([hv[a_idx], hv[b_idx], centre])
+                tri_n = np.cross(hv[b_idx] - hv[a_idx], centre - hv[a_idx])
+                if float(np.dot(tri_n, out_n)) < 0.0:
+                    v0, v1, uv0, uv1 = hv[b_idx], hv[a_idx], huv[b_idx], huv[a_idx]
+                else:
+                    v0, v1, uv0, uv1 = hv[a_idx], hv[b_idx], huv[a_idx], huv[b_idx]
+                if float(np.linalg.norm(uv1 - uv0)) > 0.05:
+                    uv1 = uv0
+                fan_verts.extend([v0, v1, centre])
+                fan_uvs.extend([uv0, uv1, uv0])
+                fan_normals.extend([out_n, out_n, out_n])
 
     fv = np.asarray(fan_verts, dtype=np.float64).reshape(-1, 3) if fan_verts else np.zeros((0, 3), dtype=np.float64)
+    fuv = np.asarray(fan_uvs, dtype=np.float64).reshape(-1, 2) if fan_uvs else np.zeros((0, 2), dtype=np.float64)
+    fnrm = np.asarray(fan_normals, dtype=np.float64).reshape(-1, 3) if fan_normals else np.zeros((0, 3), dtype=np.float64)
     fans_mesh = {
         "verts": fv,
-        "uv": np.full((len(fv), 2), 0.5, dtype=np.float64),
-        "vnormals": np.tile(np.array([0.0, 1.0, 0.0]), (len(fv), 1)),
+        "uv": fuv,
+        "vnormals": fnrm,
         "faces": np.arange(len(fv), dtype=np.int64).reshape(-1, 3),
     }
     return hair_piece, fans_mesh
@@ -1268,9 +1340,12 @@ def _taubin_smooth_vertices(
         on_edge = np.asarray(badj.sum(axis=1)).reshape(-1) > 0
         m_mat = (sparse.diags((~on_edge).astype(float)) @ adj + sparse.diags(on_edge.astype(float)) @ badj).tocsr()
     else:
+        on_edge = np.zeros(n_v, dtype=bool)
         m_mat = adj
     live = (np.asarray(adj.sum(axis=1)).reshape(-1) > 0).astype(np.float64)[:, None]
     w = live if weight is None else live * weight
+    if slide_open_edges and weight is not None and on_edge.any():
+        w = np.where(on_edge[:, None], np.maximum(w, 0.75 * live), w)
     deg = np.maximum(np.asarray(m_mat.sum(axis=1)).reshape(-1), 1.0)[:, None]
     x = verts.copy()
     for _ in range(rounds):
@@ -1339,6 +1414,7 @@ def unify_hair_colour(
     pad_mask: np.ndarray | None = None,
     pad_iy: np.ndarray | None = None,
     pad_ix: np.ndarray | None = None,
+    ref_lab: np.ndarray | None = None,
 ) -> np.ndarray:
     """Pull hair chroma three quarters toward the median and clamp lightness above the 90th percentile."""
     tex2 = np.clip(tex, 0.0, 1.0).copy()
@@ -1349,8 +1425,13 @@ def unify_hair_colour(
 
     lab = face.to_lab(tex2.reshape(-1, 1, 3)[atlas.idx[op]].reshape(1, -1, 3))[0]
     med = np.median(lab, axis=0)
+    target_ab = np.asarray(ref_lab[1:], dtype=np.float64) if ref_lab is not None else med[1:]
+    lab[:, 1:] = target_ab + (1.0 - ab_pull) * (lab[:, 1:] - target_ab)
+    if ref_lab is not None and med[0] > float(ref_lab[0]) + 8.0:
+        wash_cap = max(float(ref_lab[0]) + 8.0, 28.0)
+        washed = lab[:, 0] > wash_cap
+        lab[washed, 0] = wash_cap + (1.0 - highlight_pull) * (lab[washed, 0] - wash_cap)
     p90 = float(np.percentile(lab[:, 0], 90))
-    lab[:, 1:] = med[1:] + (1.0 - ab_pull) * (lab[:, 1:] - med[1:])
     hi = lab[:, 0] > p90
     lab[hi, 0] = p90 + (1.0 - highlight_pull) * (lab[hi, 0] - p90)
 
@@ -1425,6 +1506,173 @@ def _empty_skin_result(tex_size: int, face_dtype: np.dtype) -> SkinResult:
     )
 
 
+def _decimate_mesh(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    target_tris: int,
+    *,
+    preserve_boundary: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Simplify an indexed triangle mesh toward target_tris via batch independent-set QEM edge collapses."""
+    v = np.asarray(verts, dtype=np.float64).copy()
+    f = np.asarray(faces, dtype=np.int64).copy()
+    if len(f) <= target_tris or target_tris < 4:
+        return v, f
+
+    n_v = len(v)
+    p0 = v[f[:, 0]]
+    fn = np.cross(v[f[:, 1]] - p0, v[f[:, 2]] - p0)
+    area2 = np.linalg.norm(fn, axis=1)
+    valid = area2 > 1e-18
+    n = np.zeros_like(fn)
+    n[valid] = fn[valid] / area2[valid, None]
+    d = -(n * p0).sum(axis=1)
+    p = np.column_stack([n, d])
+    idx_i = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3]
+    idx_j = [0, 1, 2, 3, 1, 2, 3, 2, 3, 3]
+    qf = p[:, idx_i] * p[:, idx_j] * area2[:, None]
+    qv = np.zeros((n_v, 10), dtype=np.float64)
+    for k in range(3):
+        np.add.at(qv, f[:, k], qf)
+
+    bbox_scale = max(float(np.ptp(v, axis=0).max()), 1e-9)
+    reg_eps = 1e-8 * (bbox_scale ** 2)
+    live_f = np.ones(len(f), dtype=bool)
+
+    for _ in range(48):
+        live_idx = np.nonzero(live_f)[0]
+        cur_f = f[live_idx]
+        n_cur = len(cur_f)
+        if n_cur <= target_tris:
+            break
+
+        edges_all = np.sort(
+            np.concatenate([cur_f[:, [0, 1]], cur_f[:, [1, 2]], cur_f[:, [2, 0]]]),
+            axis=1,
+        )
+        ue, ecount = np.unique(edges_all, axis=0, return_counts=True)
+        if len(ue) == 0:
+            break
+
+        if preserve_boundary:
+            be = ue[ecount == 1]
+            is_bnd = np.zeros(n_v, dtype=bool)
+            if len(be) > 0:
+                is_bnd[be[:, 0]] = True
+                is_bnd[be[:, 1]] = True
+            u_all, w_all = ue[:, 0], ue[:, 1]
+            cand_mask = ~(is_bnd[u_all] | is_bnd[w_all])
+            if int(cand_mask.sum()) < max(10, (n_cur - target_tris) // 4):
+                cand_mask = ~(is_bnd[u_all] ^ is_bnd[w_all])
+            ue = ue[cand_mask]
+            if len(ue) == 0:
+                break
+
+        u, w = ue[:, 0], ue[:, 1]
+        qs = qv[u] + qv[w]
+        a_mat = np.empty((len(ue), 3, 3), dtype=np.float64)
+        a_mat[:, 0, 0] = qs[:, 0] + reg_eps
+        a_mat[:, 0, 1] = a_mat[:, 1, 0] = qs[:, 1]
+        a_mat[:, 0, 2] = a_mat[:, 2, 0] = qs[:, 2]
+        a_mat[:, 1, 1] = qs[:, 4] + reg_eps
+        a_mat[:, 1, 2] = a_mat[:, 2, 1] = qs[:, 5]
+        a_mat[:, 2, 2] = qs[:, 7] + reg_eps
+        b_vec = np.stack([-qs[:, 3], -qs[:, 6], -qs[:, 8]], axis=1)
+
+        mid = 0.5 * (v[u] + v[w])
+        try:
+            opt = np.linalg.solve(a_mat, b_vec[..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            opt = mid
+
+        elen = np.linalg.norm(v[w] - v[u], axis=1)
+        bad_opt = (~np.isfinite(opt).all(axis=1)) | (np.linalg.norm(opt - mid, axis=1) > 1.5 * np.maximum(elen, 1e-9))
+        opt[bad_opt] = mid[bad_opt]
+
+        x0, x1, x2 = opt[:, 0], opt[:, 1], opt[:, 2]
+        err = (
+            qs[:, 0] * x0 * x0
+            + 2.0 * qs[:, 1] * x0 * x1
+            + 2.0 * qs[:, 2] * x0 * x2
+            + 2.0 * qs[:, 3] * x0
+            + qs[:, 4] * x1 * x1
+            + 2.0 * qs[:, 5] * x1 * x2
+            + 2.0 * qs[:, 6] * x1
+            + qs[:, 7] * x2 * x2
+            + 2.0 * qs[:, 8] * x2
+            + qs[:, 9]
+        )
+        err = np.maximum(err, 0.0) + 1e-12 * (elen ** 2)
+
+        order = np.argsort(err)
+        need_drop_tris = n_cur - target_tris
+        max_collapses = max(1, min(max(1, need_drop_tris // 2), int(0.30 * len(ue))))
+
+        adj: list[list[int]] = [[] for _ in range(n_v)]
+        for a_i, b_i in zip(u.tolist(), w.tolist()):
+            adj[a_i].append(b_i)
+            adj[b_i].append(a_i)
+
+        locked = np.zeros(n_v, dtype=bool)
+        chosen: list[int] = []
+        for ei in order.tolist():
+            ua, wa = int(u[ei]), int(w[ei])
+            if locked[ua] or locked[wa]:
+                continue
+            chosen.append(ei)
+            locked[ua] = True
+            locked[wa] = True
+            for nb_v in adj[ua]:
+                locked[nb_v] = True
+            for nb_v in adj[wa]:
+                locked[nb_v] = True
+            if len(chosen) >= max_collapses:
+                break
+
+        if not chosen:
+            break
+
+        chosen_arr = np.asarray(chosen, dtype=np.int64)
+        cu, cw, copt = u[chosen_arr], w[chosen_arr], opt[chosen_arr]
+        v_new = v.copy()
+        v_new[cu] = copt
+        v_new[cw] = copt
+        remap = np.arange(n_v, dtype=np.int64)
+        remap[cw] = cu
+
+        touch = np.isin(cur_f, np.concatenate([cu, cw])).any(axis=1)
+        fl_t = cur_f[touch]
+        fn_old = np.cross(v[fl_t[:, 1]] - v[fl_t[:, 0]], v[fl_t[:, 2]] - v[fl_t[:, 0]])
+        fl_new = remap[fl_t]
+        non_deg = (fl_new[:, 0] != fl_new[:, 1]) & (fl_new[:, 1] != fl_new[:, 2]) & (fl_new[:, 2] != fl_new[:, 0])
+        fn_new = np.cross(v_new[fl_new[:, 1]] - v_new[fl_new[:, 0]], v_new[fl_new[:, 2]] - v_new[fl_new[:, 0]])
+        dot = (fn_old * fn_new).sum(axis=1)
+        flipped = non_deg & (dot < 0.2 * np.linalg.norm(fn_old, axis=1) * np.linalg.norm(fn_new, axis=1))
+        if flipped.any():
+            bad_verts = set(fl_t[flipped].ravel().tolist())
+            keep_c = [
+                k for k, (ua, wa) in enumerate(zip(cu.tolist(), cw.tolist()))
+                if ua not in bad_verts and wa not in bad_verts
+            ]
+            if not keep_c:
+                break
+            chosen_arr = chosen_arr[keep_c]
+            cu, cw, copt = u[chosen_arr], w[chosen_arr], opt[chosen_arr]
+
+        v[cu] = copt
+        qv[cu] = qv[cu] + qv[cw]
+        remap = np.arange(n_v, dtype=np.int64)
+        remap[cw] = cu
+        f[live_idx] = remap[cur_f]
+        fl_cur = f[live_idx]
+        deg = (fl_cur[:, 0] == fl_cur[:, 1]) | (fl_cur[:, 1] == fl_cur[:, 2]) | (fl_cur[:, 2] == fl_cur[:, 0])
+        live_f[live_idx[deg]] = False
+
+    f_out = f[live_f]
+    used, inv = np.unique(f_out.reshape(-1), return_inverse=True)
+    return v[used], inv.reshape(-1, 3).astype(np.int64)
+
+
 def rebuild_closed_hair_skin(
     hair_piece: dict[str, np.ndarray],
     hair_tex: np.ndarray,
@@ -1436,6 +1684,7 @@ def rebuild_closed_hair_skin(
     cell_m: float = SKIN_CELL_M,
     min_component_tris: int = SKIN_MIN_COMPONENT_TRIS,
     tex_size: int = SKIN_TEX_SIZE,
+    max_tris: int | None = None,
     hair_atlas: sp.Atlas | None = None,
     bald_atlas: sp.Atlas | None = None,
 ) -> SkinResult:
@@ -1545,6 +1794,19 @@ def rebuild_closed_hair_skin(
     if ins.any():
         x_verts[ins] += hnrm[j2[ins]] * (SKIN_CLEARANCE_M / real_b - depth[ins])[:, None]
 
+    if max_tris is not None and len(f_tris) > max_tris:
+        x_verts, f_tris = _decimate_mesh(x_verts, f_tris, int(max_tris), preserve_boundary=True)
+        fn = np.cross(x_verts[f_tris[:, 1]] - x_verts[f_tris[:, 0]], x_verts[f_tris[:, 2]] - x_verts[f_tris[:, 0]])
+        vn = np.zeros_like(x_verts)
+        for k in range(3):
+            np.add.at(vn, f_tris[:, k], fn)
+        vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+        dq2, j2 = htree.query(x_verts)
+        depth = ((x_verts - hpos[j2]) * hnrm[j2]).sum(axis=1)
+        ins = (dq2 < PUSH_SEARCH_M / real_b) & (depth < SKIN_CLEARANCE_M / real_b)
+        if ins.any():
+            x_verts[ins] += hnrm[j2[ins]] * (SKIN_CLEARANCE_M / real_b - depth[ins])[:, None]
+
     e2 = np.sort(np.concatenate([f_tris[:, [0, 1]], f_tris[:, [1, 2]], f_tris[:, [2, 0]]]), axis=1)
     _, ec = np.unique(e2, axis=0, return_counts=True)
     open_edges = int((ec == 1).sum())
@@ -1573,7 +1835,7 @@ def rebuild_closed_hair_skin(
 
     stex = np.zeros((tex_size, tex_size, 3), dtype=np.float64)
     p0, p1, p2 = x_verts[f_tris[:, 0]], x_verts[f_tris[:, 1]], x_verts[f_tris[:, 2]]
-    k_q = min(6, len(q_pts))
+    k_q = min(10, len(q_pts))
     for i in range(4):
         for j in range(4):
             u, v = (i - 0.5) / 2.5, (j - 0.5) / 2.5
@@ -1581,7 +1843,7 @@ def rebuild_closed_hair_skin(
             dq4, jq = qtree.query(pt, k=k_q)
             if k_q == 1:
                 dq4, jq = dq4[:, None], jq[:, None]
-            w4 = 1.0 / (dq4 + 0.3 * h)
+            w4 = 1.0 / (dq4 + 0.6 * h)
             stex[by + j, bx + i] = np.clip((q_col[jq] * w4[..., None]).sum(axis=1) / w4.sum(axis=1, keepdims=True), 0.0, 1.0)
 
     return SkinResult(
@@ -1633,7 +1895,12 @@ def blend_cap_and_tail_skin(
 
     ah_o, dh_o = _where(hair_piece)
     ah_s, dh_s = _where(skin_mesh)
-    keep_old = (ah_o > ahead_old_iod) | (dh_o < head_dist_old_m)
+    if len(ah_o) > 0:
+        cen_o_y = hair_piece["verts"][hair_piece["faces"]].mean(axis=1)[:, 1]
+        on_scalp_cap = (cen_o_y > bald_frame.eye_y - 0.1 * iodb) & (dh_o < BLEND_SCALP_HEAD_M)
+    else:
+        on_scalp_cap = np.zeros(0, dtype=bool)
+    keep_old = (ah_o > ahead_old_iod) | (dh_o < head_dist_old_m) | on_scalp_cap
     keep_skin = (ah_s < ahead_skin_iod) & (dh_s > head_dist_skin_m)
 
     fo = hair_piece["faces"][keep_old] if len(keep_old) > 0 else np.zeros((0, 3), dtype=hair_piece["faces"].dtype)
@@ -2077,6 +2344,7 @@ def run_own_hair(
     haired_painted_glb: Path | str | None = None,
     tex_size: int | None = None,
     include_tail_skin: bool = True,
+    triangle_budget: int | None = DEFAULT_HAIR_BUDGET,
 ) -> dict[str, Any]:
     """Run the full own-hair pipeline on a haired + bald build pair and write library-compatible hair-piece files.
 
@@ -2136,7 +2404,7 @@ def run_own_hair(
             }
             haired_frame = transform_frame(haired_frame, 1.0, r_y, np.zeros(3, dtype=np.float64))
 
-    split = split_hair(haired_mesh, built_tex, haired_frame)
+    split = split_hair(haired_mesh, built_tex, haired_frame, painted_tex=painted_tex)
     if not split.mask.any():
         return {
             "ran": False,
@@ -2155,7 +2423,15 @@ def run_own_hair(
     op_res = build_opacity_map(placed_full, built_tex, painted_tex, split, fit.bald_frame, head_views, atlas=full_atlas)
     col_res = colour_hair_from_paint(painted_tex, op_res, full_atlas, fit.bald_frame)
 
-    piece, _fans = extract_opaque_hair_mesh(haired_mesh, fit, bald_mesh, op_res, split, haired_frame)
+    piece, fans = extract_opaque_hair_mesh(haired_mesh, fit, bald_mesh, op_res, split, haired_frame)
+    if len(fans["faces"]) > 0 and len(piece["faces"]) > 0:
+        v_off = len(piece["verts"])
+        piece = {
+            "verts": np.vstack([piece["verts"], fans["verts"]]),
+            "uv": np.vstack([piece["uv"], fans["uv"]]),
+            "vnormals": np.vstack([piece["vnormals"], fans["vnormals"]]),
+            "faces": np.vstack([piece["faces"], fans["faces"] + v_off]),
+        }
     if len(piece["faces"]) == 0:
         return {
             "ran": False,
@@ -2176,6 +2452,7 @@ def run_own_hair(
     unified_tex = unify_hair_colour(
         combed_tex, op_res.opacity, piece_smooth_atlas,
         pad_mask=op_res.pad_mask, pad_iy=op_res.pad_iy, pad_ix=op_res.pad_ix,
+        ref_lab=op_res.hair_lab,
     )
 
     front_tris = int(len(piece_smooth["faces"]))
@@ -2188,10 +2465,22 @@ def run_own_hair(
 
     tail_candidates = _tail_candidate_tris(piece_smooth, bald_mesh, fit.bald_frame, fit.real_b) if include_tail_skin else 0
     if include_tail_skin and tail_candidates >= max(50, SKIN_MIN_COMPONENT_TRIS // 2):
+        max_tail_tris = None
+        if triangle_budget is not None:
+            empty_skin = {
+                "verts": np.zeros((0, 3), dtype=np.float64),
+                "uv": np.zeros((0, 2), dtype=np.float64),
+                "vnormals": np.zeros((0, 3), dtype=np.float64),
+                "faces": np.zeros((0, 3), dtype=np.int64),
+            }
+            est_front = blend_cap_and_tail_skin(
+                piece_smooth, empty_skin, bald_mesh, fit.bald_frame, fit.real_b, bald_atlas=bald_atlas,
+            ).kept_front_tris
+            max_tail_tris = max(SKIN_MIN_COMPONENT_TRIS, int(triangle_budget) - est_front)
         skin_tex_sz = max(SKIN_TEX_SIZE, ship_tex)
         skin_res = rebuild_closed_hair_skin(
             piece_smooth, unified_tex, op_res.opacity, bald_mesh, fit.real_b,
-            tex_size=skin_tex_sz, hair_atlas=piece_smooth_atlas, bald_atlas=bald_atlas,
+            tex_size=skin_tex_sz, max_tris=max_tail_tris, hair_atlas=piece_smooth_atlas, bald_atlas=bald_atlas,
         )
         if len(skin_res.skin_mesh["faces"]) > 0:
             blend_res = blend_cap_and_tail_skin(
