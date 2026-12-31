@@ -1,5 +1,5 @@
 """The even-light recipe (vgac/evenlight.py): the recipe's bytes, its measured gates, its planted faults, the graphs, the card
-calls of make_set on a fake card, the call time limit and the note check.
+call time limit and the note check.
 
 Nothing here uses a card or the app. The recipe is run on made pictures whose true paint and light are known ("set A": three
 1024 px pictures with four plain parts, fine brush noise, side ramps, a hard shadow and a dark view; both sheets are the exact
@@ -23,9 +23,8 @@ import pytest
 from PIL import Image
 
 from vgac import evenlight as E
-from vgac import library, quality
+from vgac import quality
 from vgac.graphs import evenlight as G
-from vgac.jobs import JobCancelled
 
 cv2.setNumThreads(2)
 N = 1024
@@ -114,7 +113,7 @@ class patched:
 
 
 def run(cutouts, albedo, flat, **fault):
-    """The recipe on one sheet: the module's own steps, the way make_set takes them. Returns (pictures, info, group)."""
+    """The recipe on one sheet: the module's own steps, group by group. Returns (pictures, info, group)."""
     with patched(**fault):
         gs = E.groups([(f"k{i}", c) for i, c in enumerate(cutouts)])
         assert len(gs) == 1
@@ -428,15 +427,6 @@ def test_alpha_and_size_stay_for_square_narrow_and_large_pictures():
 
 
 # ---------------------------------------------------------------- the set of a version
-def test_set_keys_have_every_cutout_of_a_library_hair_version_and_not_the_refused_one():
-    files = ["front", "front_cutout", "left_cutout", "back_cutout", "right_cutout", "quarter_cutout", "quarter2_cutout", "top_cutout",
-             "pose_ready_cutout", "pose_refused_cutout", "bald_front_cutout", "bald_quarter_cutout", "bald_quarter2_cutout",
-             "bald_left_cutout", "bald_right_cutout", "zz_cutout", "aa_cutout", "front_cutout_even"]
-    keys = E.set_keys(files)
-    assert keys == ["front_cutout", "left_cutout", "back_cutout", "right_cutout", "quarter_cutout", "quarter2_cutout", "top_cutout",
-                    "pose_ready_cutout", "bald_front_cutout", "bald_quarter_cutout", "bald_quarter2_cutout", "bald_left_cutout",
-                    "bald_right_cutout", "aa_cutout", "zz_cutout"]
-    assert "bald_quarter2_cutout" in keys and "pose_refused_cutout" not in keys and "front" not in keys
 
 
 def test_groups_put_the_step_one_picture_first_on_every_sheet_and_merge_equal_pictures():
@@ -525,221 +515,6 @@ def test_the_graphs_name_only_files_on_the_model_list():
     size = lambda s: sum(dl[{"model": "models", "addon": "addons", "project_file": "project_files"}[i.partition(":")[0]]][i.partition(":")[2]]["size"] for i in s["items"])
     assert len(starter["items"]) == 29 and size(starter) == 77_395_173_148
     assert dl["models"]["marigold_albedo"]["size"] + dl["models"]["marigold_albedo_vae"]["size"] + dl["models"]["marigold_albedo_conditioning"]["size"] == 1_960_144_342
-
-
-# ---------------------------------------------------------------- make_set on a fake card
-class FakeCtx:
-    def __init__(self):
-        self.instance, self.clients = "a", {"a": object()}
-        self.cancelled = self.rerouted = False
-        self.prompts = []
-
-    def check_cancelled(self):
-        if self.cancelled or self.rerouted:
-            raise JobCancelled()
-
-    def progress(self, *a):
-        pass
-
-
-class FakeClient:
-    async def object_info(self, node):
-        return None
-
-
-class FakeCard:
-    """The sheets a fake engine returns: what each call does, and a count of the calls."""
-
-    def __init__(self, marigold=None, klein=None):
-        self.marigold = marigold or (lambda sheet: FLAT)
-        self.klein = klein or (lambda sheet: FLAT)
-        self.calls = []                     # "marigold" or "klein", in order
-
-
-class FakeSC:
-    def __init__(self, tmp, card, cutouts, files, source_cut):
-        self.ctx = FakeCtx()
-        self.settings = SimpleNamespace(stage_instances={"concept": "a"})
-        self.dir = tmp
-        self.version = SimpleNamespace(id="v" * 32, files=files)
-        self.card = card
-        self.staged = {}
-        self.fractions, self.messages, self.registered, self.models, self.timeouts = [], [], {}, [], []
-        self.paths = {}
-        self.source = SimpleNamespace(paths={"cutout": source_cut})
-
-    def client(self, instance=None):
-        return FakeClient()
-
-    def prefix(self, tag=""):
-        return f"vgac/x/{tag}"
-
-    async def stage_input(self, path, name, instance=None):
-        self.staged[name] = Image.open(path).convert("RGB")
-        return name
-
-    async def comfy(self, graph, instance=None, poll=1.0, message="", base=0.0, span=1.0, timeout=None):
-        kind = "marigold" if "MarigoldV2PostProcess" in classes(graph) else "klein"
-        self.card.calls.append(kind)
-        self.timeouts.append(timeout)
-        self.progress(base, message)
-        sheet = self.staged[next(n["inputs"]["image"] for n in graph.values() if n["class_type"] == "LoadImage")]
-        result = (self.card.marigold if kind == "marigold" else self.card.klein)(sheet)
-        self.progress(base + span, f"{message}: finished, now working on the result on this computer")
-        return {"image": result}
-
-    async def download_image(self, entry, node, dest, instance=None):
-        entry["image"].save(dest)
-        return Path(dest)
-
-    def progress(self, fraction=None, message=None):
-        self.ctx.progress(fraction, message)
-        if fraction is not None:
-            self.fractions.append(fraction)
-        if message:
-            self.messages.append(message)
-        self.ctx.check_cancelled()
-
-    def register(self, key, path):
-        self.registered[key] = Path(path)
-
-    def use_model(self, mid):
-        self.models.append(mid)
-
-
-def make_world(tmp_path, monkeypatch, card, sub="w"):
-    tmp_path = tmp_path / sub
-    tmp_path.mkdir()
-    names = ["front_cutout", "left_cutout"]
-    files = {}
-    paths = {}
-    for k, c in zip(names, LIT[1:]):
-        p = tmp_path / f"{k}.png"
-        c.save(p)
-        files[k] = str(p)
-        paths[k] = p
-    step1 = tmp_path / "step1.png"
-    LIT[0].save(step1)
-    out = tmp_path / "out"
-    out.mkdir()
-    sc = FakeSC(out, card, LIT, files, step1)
-    sc.version.paths = paths
-    monkeypatch.setattr(library, "version_file", lambda v, k, s=None: getattr(v, "paths", {}).get(k))
-    return sc
-
-
-def make(sc):
-    return asyncio.run(E.make_set(sc, sc.source))
-
-
-def test_make_set_with_both_models(tmp_path, monkeypatch):
-    card = FakeCard()
-    sc = make_world(tmp_path, monkeypatch, card)
-    row = make(sc)
-    assert row["used"] is True and row["passes"] == 2 and row["why"] is None and row["note"] is None
-    assert card.calls == ["marigold", "klein"]                                  # one call each
-    assert set(sc.registered) == {"concept_cutout_even", "front_cutout_even", "left_cutout_even"}
-    assert sc.models == ["qwen_edit", "marigold_albedo", "klein"] and row["pictures"] == 3 and row["method"] == E.METHOD
-    assert set(row["of"]) == {"concept_cutout", "front_cutout", "left_cutout"} and set(row["match"]) == set(row["of"])
-    assert row["of"]["front_cutout"] == hashlib.sha1(Path(sc.version.paths["front_cutout"]).read_bytes()).hexdigest()
-    assert row["before"] and row["after"] and set(row["seconds"]) == {"card", "work"}
-    ref, _ = R.even_set(LIT, FLAT, FLAT)
-    got = [Image.open(sc.registered[k]).convert("RGBA") for k in ("concept_cutout_even", "front_cutout_even", "left_cutout_even")]
-    assert same_pictures(got, ref)                                              # the registered copies are the frozen recipe's bytes
-    assert all(t == E.CARD_LIMIT_SECONDS for t in sc.timeouts)                  # each call is given 300 s
-    # progress stays between 0.96 and 0.98 and the text starts with the plain words
-    assert all(0.96 <= f <= 0.98 for f in sc.fractions) and sc.fractions
-    assert all(m.startswith(E.PROGRESS) for m in sc.messages)
-
-
-@pytest.mark.parametrize("klein", ["error", "blank", "flipped"])
-def test_klein_missing_blank_or_wrong_gives_pass_one_and_no_note(tmp_path, monkeypatch, klein):
-    def boom(sheet):
-        raise RuntimeError("no model")
-
-    cards = dict(error=boom, blank=lambda s: BLANK, flipped=lambda s: with_cell_flipped(FLAT))
-    card = FakeCard(klein=cards[klein])
-    sc = make_world(tmp_path, monkeypatch, card)
-    row = make(sc)
-    assert row["used"] is True and row["passes"] == 1 and row["why"] is None and row["note"] is None
-    assert card.calls == ["marigold", "klein"]
-    assert "klein" not in sc.models
-    got = [Image.open(sc.registered[k]).convert("RGBA") for k in ("concept_cutout_even", "front_cutout_even", "left_cutout_even")]
-    assert same_pictures(got, R.even_set(LIT, FLAT, None)[0])                   # equal to the run with no Klein sheet at all
-    if klein != "error":
-        assert row["match_flat"] and min(row["match_flat"].values()) < E.MATCH_MIN
-
-
-@pytest.mark.parametrize("marigold", ["blank", "flipped"])
-def test_a_bad_marigold_cell_makes_nothing_and_never_calls_klein(tmp_path, monkeypatch, marigold):
-    card = FakeCard(marigold=(lambda s: BLANK) if marigold == "blank" else (lambda s: with_cell_flipped(FLAT)))
-    sc = make_world(tmp_path, monkeypatch, card)
-    row = make(sc)
-    assert row["used"] is False and row["why"] == "match" and row["note"] == E.WHY["match"] and row["passes"] is None
-    assert card.calls == ["marigold"]
-    assert sc.registered == {} and not list(sc.dir.glob("*_even.png"))
-
-
-def test_the_match_gate_is_what_stops_a_flipped_marigold_cell(tmp_path, monkeypatch):
-    """The planted fault: the gate left out. The flipped cell (it reads 0.767) would then be used."""
-    card = FakeCard(marigold=lambda s: with_cell_flipped(FLAT))
-    sc = make_world(tmp_path, monkeypatch, card)
-    with patched(MATCH_MIN=0.0, solve=lambda gs, flats: ([g.cutouts for g in gs], dict(passes=1, match_flat=None, before={}, after={}))):
-        row = make(sc)
-    assert row["used"] is True                                                  # so the gate above is the only thing that stops it
-
-
-def test_a_failed_marigold_call_is_card_or_no_model(tmp_path, monkeypatch):
-    def boom(sheet):
-        raise RuntimeError("engine error")
-
-    card = FakeCard(marigold=boom)
-    sc = make_world(tmp_path, monkeypatch, card)
-    row = make(sc)
-    assert row["used"] is False and row["why"] == "card" and card.calls == ["marigold"]
-    # the engine's own list lacks the file: no_model
-    info = {"input": {"required": {"unet_name": [["other.safetensors"]], "lora_name": [["other.safetensors"]], "vae_name": [["other.safetensors"]],
-                                   "conditioning_name": [["other.safetensors"]]}}}
-
-    class Lacking(FakeClient):
-        async def object_info(self, node):
-            return info
-
-    sc = make_world(tmp_path, monkeypatch, FakeCard(marigold=boom), "lacking")
-    sc.client = lambda instance=None: Lacking()
-    row = make(sc)
-    assert row["why"] == "no_model" and row["note"] == E.WHY["no_model"]
-
-
-def test_no_step_one_cutout_and_other_errors(tmp_path, monkeypatch):
-    sc = make_world(tmp_path, monkeypatch, FakeCard())
-    sc.source = SimpleNamespace(paths={})
-    row = make(sc)
-    assert row["used"] is False and row["why"] == "no_cutout" and sc.card.calls == []
-    sc = make_world(tmp_path, monkeypatch, FakeCard(), "broken")
-    with patched(solve=lambda gs, flats: 1 / 0):
-        row = make(sc)
-    assert row["used"] is False and row["why"] == "error" and sc.registered == {}
-
-
-@pytest.mark.parametrize("where", ["marigold", "klein"])
-@pytest.mark.parametrize("how", ["stop", "card_off"])
-def test_a_stop_or_a_card_turned_off_ends_in_job_cancelled(tmp_path, monkeypatch, where, how):
-    holder = {}
-
-    def act(sheet):
-        if how == "stop":
-            holder["sc"].ctx.cancelled = True
-            raise JobCancelled()
-        holder["sc"].ctx.rerouted = True                                         # an ordinary exception while the card is turned off
-        raise RuntimeError("the card went away")
-
-    card = FakeCard(**{where: act})
-    sc = make_world(tmp_path, monkeypatch, card)
-    holder["sc"] = sc
-    with pytest.raises(JobCancelled):
-        make(sc)
-    assert sc.registered == {}
 
 
 # ---------------------------------------------------------------- the call time limit and the note check

@@ -1,7 +1,7 @@
 """Even light: take the light out of every picture of one asset, so the pictures are even and agree with each other.
 
 The recipe is the one frozen on 2026-12-01 (24,507 bytes), ported without change; this file adds the sheets of more than one
-group, the shared tone split, the solve over groups and the step that makes the set. Nothing here is called by a step yet.
+group, the shared tone split and the solve over groups. evenfinish.py, the clean-up's pass on the finished model, is the caller.
 
 In plain words
 1. All cut-outs of the asset (step 1 first, then every view) go on one contact sheet, plain grey (235, 235, 235).
@@ -23,11 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import io
-import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
 
 import cv2
 import numpy as np
@@ -35,7 +32,6 @@ from PIL import Image
 
 from .graphs.evenlight import albedo_graph, flat_graph
 
-log = logging.getLogger("vgac.evenlight")
 
 PROMPT = ("Redraw the subjects in flat, even light, soft studio or cloudy-day light, with no strong shadows and no bright highlights. "
           "Keep the same subjects, colours, poses, framing and the plain light grey background.")
@@ -56,22 +52,10 @@ EPS = 0.004
 SPOT, SPOT_SIGMA = 0.20, 32.0   # a small thing may be darkened at most this many stops more than what surrounds it (thin light tubes, sun through slots)
 ROOM = 0.30              # a pixel is never lifted more than this far past the tone the flat sheet gives its material
 
-METHOD = 1               # the version of this recipe, written to the record
 ONE_CELL = 1024          # the size every cell is laid over its picture at
 CARD_LIMIT_SECONDS = 300.0   # one card call (a sheet) that has not answered by then is taken for hung
 
-STEP1_KEY = "concept_cutout"     # the step 1 cut-out's name in the set (its copy is concept_cutout_even)
-ORDER = ("front", "left", "back", "right", "quarter", "quarter2", "top", "pose_ready",
-         "bald_front", "bald_quarter", "bald_quarter2", "bald_left", "bald_right")
 PROGRESS = "All views are drawn. Evening out the light in the pictures"
-# Why a set was not made, by code: the sentence goes after "The light was not evened out, because ".
-WHY = {
-    "no_model": "the model that evens it out (Marigold) is not installed (get it under Setup, Models), so the pictures are used as drawn",
-    "card": "the graphics card could not draw the even copy, so the pictures are used as drawn",
-    "match": "the even copy did not line up with the pictures, so the pictures are used as drawn",
-    "no_cutout": "this version has no cut-out of the step 1 picture, so the pictures are used as drawn",
-    "error": "something went wrong while the light was evened out, so the pictures are used as drawn",
-}
 # The files a Marigold call loads, as (node, input, file): what the engine's own lists must hold, and the loader's model id.
 MARIGOLD_FILES = (
     ("UNETLoader", "unet_name", "qwen_image_edit_2511_fp8mixed.safetensors", "qwen_edit"),
@@ -480,14 +464,6 @@ def solve(gs: list[Group], flats: list[Image.Image] | None) -> tuple[list[list[I
 
 
 # ---------------------------------------------------------------- the set of one version
-def set_keys(files: Iterable[str]) -> list[str]:
-    """The version's *_cutout keys in the fixed order (the views, then the pose and bald ones, then any other by name), without
-    the step 1 name and without the keys of a refused pose picture."""
-    from .stages.turnaround import REFUSED_KEYS
-
-    have = {k for k in files if k.endswith("_cutout") and k not in REFUSED_KEYS and k != STEP1_KEY}
-    first = [f"{n}_cutout" for n in ORDER if f"{n}_cutout" in have]
-    return first + sorted(have - set(first))
 
 
 def _instance(sc) -> str:
@@ -515,14 +491,6 @@ async def _missing_model(sc, inst: str | None = None) -> bool:
         return False
 
 
-class _Failed(Exception):
-    """A set that cannot be made, with the code of its reason (WHY)."""
-
-    def __init__(self, why: str) -> None:
-        super().__init__(why)
-        self.why = why
-
-
 async def _card(sc, make_graph, sheet: Image.Image, tag: str, base: float, clock: list[float], inst: str | None = None,
                 message: str = PROGRESS, folder: Path | None = None, span: float = 0.01) -> Image.Image:
     """One sheet through one graph on the card: saved in the version folder (or `folder`), staged, run with the call's time
@@ -544,108 +512,3 @@ async def _card(sc, make_graph, sheet: Image.Image, tag: str, base: float, clock
         clock[0] += time.monotonic() - t0
         sc.progress(None, message)           # comfy ends on its own "now working on the result" line
     return await asyncio.to_thread(lambda: Image.open(dest).convert("RGB"))
-
-
-async def make_set(sc, source) -> dict:
-    """Make the even copies of one step 2 version and register them (`<key>_even`, and `concept_cutout_even` for the step 1
-    picture). `source` is the step 1 version. Returns the record of the version (metrics.even_light): used, and on a set
-    that could not be made, why and its sentence. A stop, or a card turned off part way, ends in JobCancelled as everywhere."""
-    import time
-
-    from . import library
-    from .jobs import JobCancelled
-
-    t_all = time.monotonic()
-    clock = [0.0]
-    row: dict[str, Any] = dict(used=False, method=METHOD, passes=None, of={}, match=None, match_flat=None, before=None, after=None,
-                               seconds=None, pictures=0, why=None, note=None)
-
-    def seconds() -> dict:
-        return dict(card=round(clock[0], 1), work=round(time.monotonic() - t_all - clock[0], 1))
-
-    try:
-        step1 = library.version_file(source, "cutout", sc.settings) if source is not None else None
-        if step1 is None:
-            raise _Failed("no_cutout")
-        paths = [(STEP1_KEY, step1)] + [(k, library.version_file(sc.version, k, sc.settings)) for k in set_keys(sc.version.files)]
-        paths = [(k, p) for k, p in paths if p is not None]
-        row["of"] = {k: hashlib.sha1(p.read_bytes()).hexdigest() for k, p in paths}
-        row["pictures"] = len(paths)
-
-        def read() -> list[tuple[str, Image.Image]]:
-            out = []
-            for k, p in paths:
-                with Image.open(p) as im:
-                    out.append((k, im.convert("RGBA")))
-            return out
-
-        cutouts = await asyncio.to_thread(read)
-        gs = await asyncio.to_thread(groups, cutouts)
-        sheets = [await asyncio.to_thread(contact_sheet, g.pics) for g in gs]
-
-        # Marigold on every sheet first: the Qwen model is still loaded from drawing the views.
-        for i, (g, sheet) in enumerate(zip(gs, sheets)):
-            try:
-                albedo = await _card(sc, albedo_graph, sheet, f"marigold_{i}", 0.96, clock)
-            except (JobCancelled, asyncio.CancelledError):
-                raise
-            except Exception:  # noqa: BLE001
-                sc.ctx.check_cancelled()
-                raise _Failed("no_model" if await _missing_model(sc) else "card")
-            g.placed = await asyncio.to_thread(place, g.pics, g.masks, albedo)
-        row["match"] = {}
-        for g in gs:
-            for key, v in zip(g.keys, matches(g.placed)):
-                row["match"].setdefault(key, v)
-        if any(min(matches(g.placed)) < MATCH_MIN for g in gs):
-            raise _Failed("match")
-
-        # Klein is optional: any trouble here only means the first pass alone.
-        flats: list[Image.Image] | None = []
-        for i, (g, sheet) in enumerate(zip(gs, sheets)):
-            try:
-                w, h = sheet.size
-                flats.append(await _card(sc, lambda n, p, w=w, h=h: flat_graph(n, PROMPT, SEED, p, w, h), sheet, f"klein_{i}", 0.97, clock))
-            except (JobCancelled, asyncio.CancelledError):
-                raise
-            except Exception:  # noqa: BLE001
-                sc.ctx.check_cancelled()
-                log.warning("the flat redraw of the even-light sheet failed; the first pass alone is used", exc_info=True)
-                flats = None
-                break
-
-        sc.progress(None, PROGRESS)
-        pictures, info = await asyncio.to_thread(solve, gs, flats)
-
-        done: dict[tuple, Image.Image] = {}
-        for g, pics in zip(gs, pictures):
-            for c, im in zip(g.cutouts, pics):
-                done.setdefault(_sig(c), im)         # the first sheet's copy of the step 1 picture
-        keyed = {k: done[_sig(c)] for k, c in cutouts}
-
-        def write() -> dict[str, Path]:
-            out = {}
-            for k, im in keyed.items():
-                dest = sc.dir / f"{k}_even.png"
-                im.save(dest)
-                out[k] = dest
-            return out
-
-        files = await asyncio.to_thread(write)
-        for k, dest in files.items():
-            sc.register(f"{k}_even", dest)
-        row.update(used=True, passes=info["passes"], match_flat=info["match_flat"], before=info["before"], after=info["after"])
-        sc.use_model("qwen_edit")
-        sc.use_model("marigold_albedo")
-        if info["passes"] == 2:
-            sc.use_model("klein")
-    except (JobCancelled, asyncio.CancelledError):
-        raise
-    except _Failed as f:
-        row.update(used=False, why=f.why, note=WHY[f.why])
-    except Exception:  # noqa: BLE001
-        sc.ctx.check_cancelled()
-        log.exception("the even-light set could not be made")
-        row.update(used=False, why="error", note=WHY["error"])
-    row["seconds"] = seconds()
-    return row
