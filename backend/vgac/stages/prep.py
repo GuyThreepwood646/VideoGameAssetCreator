@@ -601,6 +601,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         # passes on the painted colour: painter, this step, the head bake, the face pass, the eyes, the even-light pass.
         # It leaves the head alone, so the head bake and the face pass find the painter's head. A model painted at full
         # detail and then shrunk (paint_first) has no colour of its own to start from.
+        # the hair finder reads only the pictures: it runs on its own two cores while the body and head redraws hold a card
+        hair_finder = hair_detail.start_finder(sc, rec, params)
         if bodybake.wanted(params, sc.asset.category) and painted_on and not paint_first:
             with steptime.part(sc, "body_from_model"):
                 current = await bodybake.run(sc, out, current, built, body_views, head_yaw)
@@ -660,7 +662,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             sc.set_metrics(cheek_fill={"skipped": "head_bake_applied"})
         else:
             hf = await hair_detail.find(sc, out, current, rec, params,
-                                        skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None))
+                                        skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None),
+                                        finder=hair_finder)
             face_detail_seed = params.get("face_detail_seed")
             with steptime.part(sc, "face_detail"):   # the second compose and the sharpening redraw are inside it
                 fd = await face_detail.run(sc, out, current, rec, params, hair_plan=hf.get("plan"), face_detail_seed=face_detail_seed,

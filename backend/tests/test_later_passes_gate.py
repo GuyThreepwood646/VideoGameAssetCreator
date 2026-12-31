@@ -138,6 +138,7 @@ def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: 
         return {"files": {}, "metrics": {"hair_detail": {"ran": False, "skipped": "bald"}}, "relayout": False}
 
     monkeypatch.setattr(hair_detail, "find", fake_hair_find)
+    monkeypatch.setattr(hair_detail, "start_finder", lambda *a, **k: None)
     monkeypatch.setattr(hair_detail, "run", fake_hair_run)
 
     async def fake_face_detail(*a, **kw):
