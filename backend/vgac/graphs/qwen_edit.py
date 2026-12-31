@@ -204,13 +204,30 @@ def edit_graph(image_name: str, instruction: str, seed: int, prefix: str, width:
 COMPOSE_MAX = 3  # TextEncodeQwenImageEditPlus takes image1 to image3
 
 
+def _full_size_reference(g: dict[str, Any], size: int, count: int) -> None:
+    """TextEncodeQwenImageEditPlus shrinks every reference latent to 1024 x 1024 itself, so scaling Picture 1 up before it
+    does nothing. Here the encoder gets no VAE (it still shows the pictures to the text model), and each picture is encoded
+    and attached with ReferenceLatent in the same order: Picture 1 at size, the others at 1 MP as before."""
+    if "neg" in g:
+        raise ValueError("full size references need the zeroed negative")
+    g["sc"]["inputs"]["megapixels"] = round((size / 1024) ** 2, 4)
+    del g["pos"]["inputs"]["vae"]
+    cond: list[Any] = ["pos", 0]
+    for i in range(1, count + 1):
+        g[f"enc{i}"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["sc" if i == 1 else f"sc{i}", 0], "vae": ["vae", 0]}}
+        g[f"ref{i}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": cond, "latent": [f"enc{i}", 0]}}
+        cond = [f"ref{i}", 0]
+    g["posr"]["inputs"]["conditioning"] = cond
+
+
 def compose_graph(image_names: list[str], prompt: str, seed: int, prefix: str, width: int = 1024,
                   height: int = 1024, loras: list[dict[str, Any]] | None = None,
-                  cfg: float = 1.0, zero_negative: bool | None = None) -> dict[str, Any]:
+                  cfg: float = 1.0, zero_negative: bool | None = None,
+                  ref_size: int | None = None) -> dict[str, Any]:
     """One new picture from up to three source pictures (feature photos, vgac/compose.py): the edit graph with each
     picture wired into image1..image3 of the text encoder, so the prompt can name them as Picture 1 to Picture 3. The
     output size is the latent's, not the first picture's. Uses ConditioningZeroOut when cfg <= 1.0 unless
-    zero_negative=False."""
+    zero_negative=False. ref_size over 1024 lets Picture 1 be read at that side (see _full_size_reference)."""
     if not 1 <= len(image_names) <= COMPOSE_MAX:
         raise ValueError(f"compose takes 1 to {COMPOSE_MAX} pictures, got {len(image_names)}")
     g = edit_graph(image_names[0], prompt, seed, prefix, width=width, height=height, loras=loras,
@@ -221,6 +238,8 @@ def compose_graph(image_names: list[str], prompt: str, seed: int, prefix: str, w
         g["pos"]["inputs"][f"image{i}"] = [f"sc{i}", 0]
         if "neg" in g:
             g["neg"]["inputs"][f"image{i}"] = [f"sc{i}", 0]
+    if ref_size and ref_size > 1024:
+        _full_size_reference(g, ref_size, len(image_names))
     return g
 
 
