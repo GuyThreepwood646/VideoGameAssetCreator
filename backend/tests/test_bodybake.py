@@ -380,3 +380,15 @@ def test_combine_and_incremental_laydown_match_reference(tmp_path, monkeypatch):
     ref_lvl = bodybake.lay(panel_atlas, saved["toned.png"], kept["body"].redraws, panel_head)[0]
     ref_b = bodybake.lay_up_down(panel_atlas, ref_lvl, kept["body"].up_redraws, kept["body"].down_redraws, panel_head)[0]
     assert np.allclose(saved["from_redraws.png"], ref_b, atol=1e-5)
+
+
+def test_spread_on_threads_gives_the_bytes_of_the_plain_loop():
+    rng = np.random.default_rng(9)
+    pos, cells = rng.random((2500, 3)), rng.random((37, 3))
+    vals, wts, prior = rng.random((37, 3)) * 20 - 10, rng.random(37) + 0.5, rng.random(3)
+    ref = np.empty((len(pos), 3))
+    for i in range(0, len(pos), 300):
+        d2 = ((pos[i:i + 300, None, :] - cells[None]) ** 2).sum(-1)
+        w = np.exp(-d2 / (2 * 0.2 ** 2)) * wts[None]
+        ref[i:i + 300] = (w @ vals + bodybake.PRIOR * prior[None]) / (w.sum(1, keepdims=True) + bodybake.PRIOR)
+    assert bodybake._spread(pos, cells, vals, wts, 0.2, prior, chunk=300).tobytes() == ref.tobytes()

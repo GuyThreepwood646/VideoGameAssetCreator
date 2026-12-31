@@ -164,12 +164,24 @@ def guard(centre: np.ndarray, move: np.ndarray, cap: float = MAX_MOVE) -> np.nda
 
 def _spread(pos: np.ndarray, cells: np.ndarray, vals: np.ndarray, wts: np.ndarray, reach: float, prior: np.ndarray,
             chunk: int = 40000) -> np.ndarray:
-    """For each point the reach-weighted mean of the cells' values, mixed with prior."""
+    """For each point the reach-weighted mean of the cells' values, mixed with prior. The chunks of points are worked on
+    srcproject's shared threads, each with the arithmetic of one chunk (the same numbers as one at a time)."""
     out = np.empty((len(pos), vals.shape[1]))
-    for i in range(0, len(pos), chunk):
-        d2 = ((pos[i:i + chunk, None, :] - cells[None]) ** 2).sum(-1)
-        w = np.exp(-d2 / (2 * reach ** 2)) * wts[None]
+    k = 2 * reach ** 2
+
+    def one(i: int) -> None:
+        p = pos[i:i + chunk]
+        w = (p[:, None, 0] - cells[None, :, 0]) ** 2   # the squared distance summed axis by axis: the bytes of .sum(-1)
+        w += (p[:, None, 1] - cells[None, :, 1]) ** 2
+        w += (p[:, None, 2] - cells[None, :, 2]) ** 2
+        np.negative(w, out=w)
+        w /= k
+        np.exp(w, out=w)
+        w *= wts[None]
         out[i:i + chunk] = (w @ vals + PRIOR * prior[None]) / (w.sum(1, keepdims=True) + PRIOR)
+
+    with sp.chunked():
+        sp.each_leaf(one, range(0, len(pos), chunk), 0)
     return out
 
 
@@ -223,8 +235,12 @@ def tone_by_region(pos: np.ndarray, built_lab: np.ndarray, paint_lab: np.ndarray
     if steel.sum() > 1000:
         _, inv, cnt = np.unique(key[steel], return_inverse=True, return_counts=True)
         light = out[steel, 0]
-        med = np.array([np.median(light[inv == j]) for j in range(len(cnt))])
-        cen = np.array([pos[steel][inv == j].mean(0) for j in range(len(cnt))])
+        # each cell's texels in their own order (a stable sort), so the medians and means are those of light[inv == j]
+        order = np.argsort(inv, kind="stable")
+        ends = np.cumsum(cnt)[:-1]
+        by_light, by_pos = np.split(light[order], ends), np.split(pos[steel][order], ends)
+        med = np.array([np.median(x) for x in by_light])
+        cen = np.array([np.ascontiguousarray(x).mean(0) for x in by_pos])
         field = _spread(pos[steel], cen, med[:, None], np.sqrt(cnt), reach * 0.8, np.array([np.median(light)]))[:, 0]
         out[steel, 0] = field + STEEL_KEEP * (light - field)
     return out, {"applied": True, "cells": moved_cells, "steel_texels": int(steel.sum())}
