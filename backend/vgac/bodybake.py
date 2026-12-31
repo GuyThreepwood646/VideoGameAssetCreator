@@ -397,32 +397,49 @@ def _gather_trust(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.
     trust_maps: list[tuple[np.ndarray, np.ndarray]] = []
     for yaw, tilt in COMBINE_VIEWS:
         cam1 = sp._camera(centre, yaw, scale, sz, tilt=tilt)
-        r1 = sp.Raster(mesh, cam1)
+        r1 = sp.Raster(mesh, cam1, with_cos=False)  # only its mask, depth and texture places are read
         a1, b1 = sp.render_colour(r1, a, bg=modelviews.GREY), sp.render_colour(r1, b, bg=modelviews.GREY)
         dis1 = distrust(a1, b1, r1.mask)
         wmat1 = wrong_material(a1, b1, r1.mask)
         trust_maps.append((np.round(np.clip(dis1, 0, 1) * 255).astype(np.uint8),
                            np.round(np.clip(wmat1, 0, 1) * 255).astype(np.uint8)))
-        p, depth = cam1.project(atlas.pos)
-        xi = np.clip(p[:, 0].astype(int), 0, sz - 1)
-        yi = np.clip(p[:, 1].astype(int), 0, sz - 1)
-        cos = cam1.cos_to_camera(atlas.nrm, atlas.pos)
-        tol = 2.5 * (cam1.scale / sz) / np.maximum(np.abs(cos), 0.15)
-        seen1 = ((p[:, 0] >= 0) & (p[:, 0] < sz) & (p[:, 1] >= 0) & (p[:, 1] < sz)
-                 & (depth <= r1.z[yi, xi] + tol) & (cos > COMBINE_COS_MIN))
         inside = face.erode(r1.mask, 2)
-        vis = seen1 & inside[yi, xi]
-        w1 = np.where(vis, np.clip(cos, 0, 1) ** 8.0, 0.0)
-        nz = w1 > 0
-        if np.any(nz):
-            w_nz = w1[nz]
-            samp = sp._sample(np.stack([dis1, wmat1], axis=-1), p[nz, 0], p[nz, 1])
-            dis_sum[nz] += samp[:, 0] * w_nz
-            wmat_sum[nz] += samp[:, 1] * w_nz
-            w_sum[nz] += w_nz
-        hit = vis & (cos > VIEW_HIT_COS)
+        dw = np.stack([dis1, wmat1], axis=-1).reshape(sz * sz, 2)
+
+        def part(s: slice, cam1: face.Camera = cam1, r1: sp.Raster = r1, a1: np.ndarray = a1, inside: np.ndarray = inside,
+                 dw: np.ndarray = dw) -> np.ndarray:
+            # texel by texel, so the texels are worked by chunks on several threads (srcproject.by_chunks): the same
+            # numbers. Returns per texel: hit, then its colour in a1 (0 where not hit).
+            pos = atlas.pos[s]
+            p, depth = cam1.project(pos)
+            xi = np.clip(p[:, 0].astype(int), 0, sz - 1)
+            yi = np.clip(p[:, 1].astype(int), 0, sz - 1)
+            cos = cam1.cos_to_camera(atlas.nrm[s], pos)
+            tol = 2.5 * (cam1.scale / sz) / np.maximum(np.abs(cos), 0.15)
+            seen1 = ((p[:, 0] >= 0) & (p[:, 0] < sz) & (p[:, 1] >= 0) & (p[:, 1] < sz)
+                     & (depth <= r1.z[yi, xi] + tol) & (cos > COMBINE_COS_MIN))
+            vis = seen1 & inside[yi, xi]
+            w1 = np.where(vis, np.clip(cos, 0, 1) ** 8.0, 0.0)
+            nz = np.flatnonzero(w1 > 0)
+            if len(nz):
+                w_nz = w1[nz]
+                samp = sp._sample_at(dw, sz, sz, p[nz, 0], p[nz, 1])
+                at = nz + (s.start or 0)  # each chunk adds to its own texels only
+                dis_sum[at] += samp[:, 0] * w_nz
+                wmat_sum[at] += samp[:, 1] * w_nz
+                w_sum[at] += w_nz
+            hit = vis & (cos > VIEW_HIT_COS)
+            out = np.zeros((len(hit), 4), dtype=np.int16)
+            out[:, 0] = hit
+            out[hit, 1:] = np.round(np.clip(a1[yi[hit], xi[hit]], 0, 1) * 255).astype(np.uint8)
+            return out
+
+        with sp.chunked():
+            got = sp.by_chunks(part, n_tex)
+        hit = got[:, 0].astype(bool)
         view_hits += hit.astype(np.int32)
-        view_samples.append((hit, np.round(np.clip(a1[yi[hit], xi[hit]], 0, 1) * 255).astype(np.uint8)))
+        view_samples.append((hit, got[hit, 1:].astype(np.uint8)))
+        del got
         view_dirs.append(cam1.basis[2])
     dis_tex = dis_sum / np.maximum(w_sum, 1e-6)
     wmat_tex = wmat_sum / np.maximum(w_sum, 1e-6)
@@ -561,7 +578,7 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
     seen = np.zeros(len(atlas.idx))
     for (yaw, tilt), (dis_u8, wmat_u8) in zip(COMBINE_VIEWS, trust_maps):
         cam = sp._camera(centre, yaw, scale, COMBINE_SIZE, tilt=tilt)
-        ras = sp.Raster(mesh, cam)
+        ras = sp.Raster(mesh, cam, with_cos=False)  # only its mask, depth and texture places are read
         dis1 = dis_u8.astype(np.float32) / 255.0
         wmat1 = wmat_u8.astype(np.float32) / 255.0
         dis_c = np.asarray(Image.fromarray(dis1, "F").resize((COMBINE_SIZE, COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
@@ -578,9 +595,11 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
         w = down.wsum - before
         nz = w > 0
         if np.any(nz):
-            p_nz, _ = cam.project(atlas.pos[nz])
-            w_nz = w[nz]
-            trusted[nz] += sp._sample(trust, p_nz[:, 0], p_nz[:, 1])[:, 0] * w_nz
+            pos_nz = atlas.pos[nz]
+            with sp.chunked():
+                p_nz = sp.by_chunks(lambda s, pos_nz=pos_nz, cam=cam: cam.project(pos_nz[s])[0], len(pos_nz))
+                w_nz = w[nz]
+                trusted[nz] += sp._sample(trust, p_nz[:, 0], p_nz[:, 1])[:, 0] * w_nz
             seen[nz] += w_nz
     out, cover = down.apply(b_held)
     flat = out.reshape(-1, 3).copy()
