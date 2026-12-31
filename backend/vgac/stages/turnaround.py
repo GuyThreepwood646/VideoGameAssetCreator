@@ -382,28 +382,65 @@ def cutout_in_graph(sc: StageContext) -> bool:
     return CUTOUT_IN_VIEW_GRAPH if chosen is None else bool(chosen)
 
 
+# PL-426: the angles LoRA draws its "front-left quarter" and "left side" tags (our quarter2 and right) short of their
+# turn, and quarter2 twisted: on the realistic knight the body at -27.5 to -37.5 with the head 10 to 25 degrees further,
+# while its "front-right quarter" tag lands square. These views are drawn from the mirrored start picture with the other
+# side's tag and mirrored back, so every view uses a direction the LoRA draws well. Card trial 2026-12-31 (4 seeds knight,
+# 3 seeds swimwear woman, same seeds): quarter2 body at -42.5 to -47.5 and the head within 8 degrees of it; the right side
+# 5 degrees nearer -90. Humanoids only (not tried on other categories). `mirror_drawn: false` in a version's settings
+# draws them as before; metrics.views[view].mirror_drawn records it.
+MIRROR_DRAWN = {"quarter2": "quarter", "right": "left"}
+MIRROR_DRAWN_ON = True
+
+
+def mirror_drawn_on(sc: StageContext) -> bool:
+    chosen = (getattr(getattr(sc, "version", None), "params", None) or {}).get("mirror_drawn")
+    return (MIRROR_DRAWN_ON if chosen is None else bool(chosen)) and _category(sc) == "humanoid"
+
+
+def _mirror_file(path: Path) -> None:
+    with Image.open(path) as im:
+        out = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    out.save(path)
+
+
 async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, lora_strength: float, extra: str, base: float, span: float,
                          name: str | None = None, instance: str | None = None, references: list[str] | None = None,
-                         loras: list[dict[str, Any]] | None = None) -> dict[str, Path]:
+                         loras: list[dict[str, Any]] | None = None, src_path: Path | None = None) -> dict[str, Any]:
     """One drawn view. `name` (default the view) names its files: the bald pictures use bald_<view>. `instance`: the
     card it is drawn and cut out on (default the job's own card); the graph is the same on every card. `loras`: the
-    person's own LoRAs for the views (view_addons); the bald pictures pass none."""
+    person's own LoRAs for the views (view_addons); the bald pictures pass none. `src_path`: the local start picture
+    behind src_name; with it, a MIRROR_DRAWN view is drawn from its mirror image (mirror_drawn_on)."""
     name = name or view
     on = {"instance": instance} if instance else {}
+    mirrored = src_path is not None and view in MIRROR_DRAWN and not references and mirror_drawn_on(sc)
+    tag = view
+    if mirrored:
+        flipped = sc.dir / f"{name}_mirror_src.png"
+        with Image.open(src_path) as im:
+            im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(flipped)
+        src_name = await sc.stage_input(flipped, f"vgac_{sc.version.id[:8]}_{name}_mirror_src{'_' + instance if instance else ''}.png", **on)
+        tag = MIRROR_DRAWN[view]
+    prompt = view_prompt(tag, extra, _category(sc))
     if cutout_in_graph(sc):
-        graph = angle_cutout_graph(src_name, view_prompt(view, extra, _category(sc)), seed, sc.prefix(f"{name}_{seed}"), sc.prefix(name),
+        graph = angle_cutout_graph(src_name, prompt, seed, sc.prefix(f"{name}_{seed}"), sc.prefix(name),
                                    lora_strength=lora_strength, zero_negative=zero_negative_on(sc), references=references, loras=loras)
         entry = await sc.comfy(graph, message=f"view {name}", base=base, span=span, **on)
         raw = await sc.download_image(entry, "save", sc.dir / f"{name}_raw.png", **on)
         await sc.download_image(entry, CUT_NODE, sc.dir / f"{name}.png", **on)
+        if mirrored:
+            _mirror_file(raw)
+            _mirror_file(sc.dir / f"{name}.png")
         res = await sc.finish_cutout(sc.dir / f"{name}.png", source=raw)
-        return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats")}
-    graph = angle_graph(src_name, view_prompt(view, extra, _category(sc)), seed, sc.prefix(f"{name}_{seed}"), lora_strength=lora_strength,
+        return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats"), "mirror_drawn": mirrored}
+    graph = angle_graph(src_name, prompt, seed, sc.prefix(f"{name}_{seed}"), lora_strength=lora_strength,
                         zero_negative=zero_negative_on(sc), references=references, loras=loras)
     entry = await sc.comfy(graph, message=f"view {name}", base=base, span=span * 0.7, **on)
     raw = await sc.download_image(entry, "save", sc.dir / f"{name}_raw.png", **on)
+    if mirrored:
+        _mirror_file(raw)
     res = await sc.cutout(raw, name, base=base + span * 0.7, span=span * 0.3, **on)
-    return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats")}
+    return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats"), "mirror_drawn": mirrored}
 
 
 def _measure(cutout: Path, stats: dict[str, Any] | None, other_cutout: Path | None,
@@ -1098,13 +1135,13 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
         else:
             with_words.discard(view)
         if card is None:
-            return await _generate_view(sc, src_name, view, seed, lora_strength, extra_v, at, width / n, loras=view_loras,
+            return await _generate_view(sc, src_name, view, seed, lora_strength, extra_v, at, width / n, loras=view_loras, src_path=src,
                                         **({"references": refs} if refs else {})), "standard"
         if card not in src_names:
             # Its own copy of the start picture, so the job's card never reads a file while it is being copied.
             src_names[card] = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_concept_{card}.png", instance=card)
         return await _generate_view(sc, src_names[card], view, seed, lora_strength, extra_v, at, width / n,
-                                    instance=card, loras=view_loras, **({"references": refs} if refs else {})), "standard"
+                                    instance=card, loras=view_loras, src_path=src, **({"references": refs} if refs else {})), "standard"
 
     finished = [0]   # views done, for the progress bar when two cards draw at once
     # The back's hair check needs the front, left and right cut-outs. When the back finishes before they do (one card
@@ -1175,6 +1212,8 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
             info["seed"] = None if view in supplied or (drew == "shadow_free" and view == "front") else seed
             info["rerolls"] = attempts
             info["method"] = drew
+            if drew == "standard" and files.get("mirror_drawn"):
+                info["mirror_drawn"] = True
             # The person's own LoRAs this view was drawn with (none for a supplied picture or the shadow-free front,
             # which is the concept's cut-out), so a kept view reports what it really had.
             info["loras"] = [] if drew in ("supplied", "edit") or (drew == "shadow_free" and view == "front") else [a["id"] for a in view_loras]
@@ -1889,7 +1928,8 @@ async def _run_bald(sc: StageContext, source: Version | None, params: dict[str, 
         vs = (view_info.get(view) or {}).get("seed")
         vs = int(vs) if vs else seed + 10 + k
         sc.progress(0.97, f"Drawing the bald {view} view")
-        files = await _generate_view(sc, bald_name, view, vs, lora_strength, extra, 0.97, 0.01, name=f"bald_{view}")
+        files = await _generate_view(sc, bald_name, view, vs, lora_strength, extra, 0.97, 0.01, name=f"bald_{view}",
+                                     src_path=Path(kept["files"]["raw"]))
         sc.register(f"bald_{view}", files["raw"])
         sc.register(f"bald_{view}_cutout", files["cutout"])
         sc.register(f"bald_{view}_white", files["white"])
