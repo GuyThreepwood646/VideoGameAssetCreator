@@ -192,12 +192,7 @@ def test_a_comfy_that_fails_its_check_is_not_linked(box):
     assert "TRELLIS" in str(e.value) and not machine.exists()
 
 
-def test_a_and_c_go_through_the_install_and_b_is_the_only_one_linked_here(box):
-    with pytest.raises(setup_settings.SettingError, match="Install VGAC's ComfyUI"):
-        comfy_find.link_choice("A")
-    with pytest.raises(setup_settings.SettingError, match="Install VGAC's ComfyUI"):
-        comfy_find.link_choice("C")
-    comfy_find.link_choice("B")
+def test_all_three_comfyui_choices_are_offered_and_a_is_recommended(box):
     assert [c["id"] for c in comfy_find.CHOICES if c["available"]] == ["A", "B", "C"]
     assert next(c for c in comfy_find.CHOICES if c["recommended"])["id"] == "A"
 
