@@ -60,7 +60,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, heavywork, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity
+from .. import buildpose, change_words, colourmatch, declared_parts, facing, guidance, hairlib, headgraft, heavywork, headtris, imaging, library, meshgeom, normalfix, quality, redo, reference, spikecheck, steptime, texcolour, texfidelity, warm
 from ..comfy import ComfyClient, ComfyError
 from ..db import Version
 from ..graphs.hy3d import HY3D_VIEWS, hy3d_graph
@@ -472,6 +472,7 @@ async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
         names = {v: await sc.stage_input(p, f"vgac_{sc.version.id[:8]}_mesh_in_{v}.png") for v, p in views.items()}
         name = names["front"]
     sc.register("input", sc.copy_in(src, "input_image.png"))
+    warm.start(sc)  # the clean-up's picture work, on the other card while this one builds
     picture = None
     if sc.asset.category != "material":
         try:

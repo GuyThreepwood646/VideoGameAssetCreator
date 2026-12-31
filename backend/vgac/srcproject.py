@@ -3795,6 +3795,8 @@ async def upscale_sources(sc: Any, files: dict[str, Path | None], work: Path) ->
 
     if not any(small(p) for p in files.values()):
         return dict(files), {**info, "seconds": round(time.time() - t0, 1)}  # nothing to sharpen: no card needed
+    if all(_kept(sc, k, Path(p)) for k, p in files.items() if p is not None and Path(p).is_file() and small(p)):
+        return await _upscale_on(sc, files, work, info, t0, None, None)  # all made already: no card needed
     inst, lease = await face_detail.hold_card(sc, "sharpen the pictures",
                                               "Sharpening the pictures to paint from: waiting for a free graphics card")
     if inst is None:
@@ -3806,21 +3808,51 @@ async def upscale_sources(sc: Any, files: dict[str, Path | None], work: Path) ->
             await lease.end()
 
 
-async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str, Any], t0: float, inst: str,
-                      lease: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The sharpening on card `inst` (held by `lease` when the queue gave one), the next card that may draw pictures
-    once if it goes away part way."""
-    from .jobs import JobCancelled
-    from .stages import concept, face_detail
+def needs_upscale(p: Any) -> bool:
+    try:
+        return Path(p).is_file() and _longer_side(Path(p)) < UPSCALE_BELOW
+    except Exception:  # noqa: BLE001
+        return False
 
-    others = [c for c in face_detail.image_instances(sc) if c != inst]
+
+def _upscale_model(sc: Any, key: str) -> str:
+    """The photo upscaler is far slower (about 40 s a picture against 5): it is kept for the original photo, where its
+    care with camera noise matters; the views drawn from it are clean pictures and take the quick one."""
+    from .stages import concept
+
     cv = sc.stage_version("concept")
     photo = getattr(sc.asset, "style_preset", None) == "realistic_pbr" or (
         cv is not None and (cv.params or {}).get("source") in ("upload", "upload_edit"))
-    # The photo upscaler is far slower (about 40 s a picture against 5): it is kept for the original photo, where its
-    # care with camera noise matters; the views drawn from it are clean pictures and take the quick one.
-    def model_for(key: str) -> str:
-        return concept.UPSCALE_PHOTO_MODEL if photo and key == "source" else concept.UPSCALE_ART_MODEL
+    return concept.UPSCALE_PHOTO_MODEL if photo and key == "source" else concept.UPSCALE_ART_MODEL
+
+
+def _upscaled_size(p: Path) -> tuple[int, int]:
+    with Image.open(p) as im:
+        w, h = im.size
+    f = PIC_N_BIG / float(max(w, h))
+    return int(round(w * f)), int(round(h * f))
+
+
+def _kept(sc: Any, key: str, p: Path) -> Path | None:
+    """The upscaler's picture of `p` when it was made before (vgac/warm.py), else None."""
+    from . import warm
+
+    try:
+        found = warm.upscaled_path(sc, p, _upscale_model(sc, key), *_upscaled_size(p))
+    except Exception:  # noqa: BLE001  (an unreadable picture or no lineage: made on the card, or reported there)
+        return None
+    return found if found is not None and warm.good(found) else None
+
+
+async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str, Any], t0: float, inst: str | None,
+                      lease: Any, fallback: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The sharpening on card `inst` (held by `lease` when the queue gave one), the next card that may draw pictures
+    once if it goes away part way."""
+    from . import warm
+    from .jobs import JobCancelled
+    from .stages import concept, face_detail
+
+    others = [c for c in face_detail.image_instances(sc) if c != inst] if fallback and inst is not None else []
 
     used: set[str] = set()
     out = dict(files)
@@ -3829,32 +3861,39 @@ async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str
         if p is None or not Path(p).is_file():
             continue
         try:
-            side = _longer_side(Path(p))
-            if side >= UPSCALE_BELOW:
+            if _longer_side(Path(p)) >= UPSCALE_BELOW:
                 continue
             if str(p) in done:
                 out[key] = done[str(p)]
                 continue
-            with Image.open(p) as im:
-                w, h = im.size
-            f = PIC_N_BIG / float(side)
-            model = model_for(key)
+            w, h = _upscaled_size(Path(p))
+            model = _upscale_model(sc, key)
+            kept = warm.upscaled_path(sc, Path(p), model, w, h)
 
             async def on_card(card: str) -> Path:
                 name = await sc.stage_input(p, f"vgac_{sc.version.id[:8]}_srcproject_{key}.png", instance=card)
-                g = concept.upscale_graph(name, model, int(round(w * f)), int(round(h * f)), sc.prefix(f"srcproject_{key}"))
+                g = concept.upscale_graph(name, model, w, h, sc.prefix(f"srcproject_{key}"))
                 entry = await sc.comfy(g, instance=card, message="Sharpening the pictures to paint from")
                 return await sc.download_image(entry, "save", work / f"up_{key}_raw.png", instance=card)
 
-            try:
-                raw = await on_card(inst)
-            except (JobCancelled, asyncio.CancelledError):
-                raise
-            except Exception:  # noqa: BLE001  (the card went away part way: the next card that may draw pictures, once)
-                if not others:
+            if kept is not None and warm.good(kept):
+                raw = kept
+                info["cached"] = info.get("cached", 0) + 1
+            else:
+                if inst is None:
+                    raise RuntimeError("no card to draw on")
+                try:
+                    raw = await on_card(inst)
+                except (JobCancelled, asyncio.CancelledError):
                     raise
-                raw = await on_card(others[0])
-                inst, others = others[0], [inst]
+                except Exception:  # noqa: BLE001  (the card went away part way: the next card that may draw pictures, once)
+                    if not others:
+                        raise
+                    raw = await on_card(others[0])
+                    inst, others = others[0], [inst]
+                warm.keep(Path(raw), kept)
+                if kept is not None:
+                    warm.prune(kept.parent)
             out[key] = done[str(p)] = await asyncio.to_thread(_with_alpha_of, Path(raw), Path(p), work / f"up_{key}.png")
             info["upscaled"].append(key)
             used.add(model)
@@ -3922,7 +3961,9 @@ async def colour_copies(sc: Any, drawn: dict[str, Path | None], up: dict[str, An
     if reference is None:
         sc.set_metrics(**{unshaded.KEY: {"used": False, "why": "error", "note": unshaded.note("error")}})
         return None
-    made, record = await unshaded.copies(sc, drawn, Path(reference), work)
+    from . import warm
+
+    made, record = await warm.copies(sc, drawn, Path(reference), work)
     if made is not None and up.get("upscaled"):
         sharp, again = await upscale_sources(sc, {k: made.get(k) for k in drawn}, work)
         if set(again.get("upscaled") or []) != set(up["upscaled"]):
@@ -3973,8 +4014,13 @@ async def run_stage(sc: Any, glb: Path, current: dict[str, Path], params: dict[s
 
     srcs: dict[str, Path | None] = {"picture": Path(picture), "source": source, "front": front_view, **turn}
     drawn = dict(srcs)
+    from . import warm
+
+    waited = await warm.wait(sc)  # the 3D step may still be making them on the other card
     try:
         srcs, up = await upscale_sources(sc, srcs, work)
+        if waited:
+            up["waited_seconds"] = waited
     except (JobCancelled, asyncio.CancelledError):
         raise
     except Exception as e:  # noqa: BLE001  (the pictures are used as they are)
