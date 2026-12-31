@@ -132,3 +132,8 @@ def cover(tri, r, offsets, total):
     assert pairs.numel() == total, (pairs.numel(), total)
     _CACHE.clear()
     return pairs
+
+
+def clear():
+    """Drop the cached counts and pairs (the caller does this after its two calls, also when it stops between them)."""
+    _CACHE.clear()

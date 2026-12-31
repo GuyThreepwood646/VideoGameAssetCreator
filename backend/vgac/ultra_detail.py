@@ -187,17 +187,12 @@ async def hold_card(sc: Any, kind: str = CARD_KIND, label: str = "Ultra Detail")
 
 
 def front_picture(sc: Any) -> Path | None:
-    """The cut-out (RGBA) of the picture the mesh was built from, else the concept's cut-out. The mesh step's `input` is
-    often the picture on black; its cut-out `input_image.png` sits beside it. An opaque picture is the last resort."""
+    """The picture the mesh was built from when it is a cut-out (RGBA), else the concept's cut-out; the mesh picture
+    without a cut-out is the last resort."""
     picture = sc.lineage_file("input", ("mesh",))
-    cutout = sc.lineage_file("cutout", ("concept",))
-    if picture is not None:
-        if has_alpha(picture):
-            return picture
-        beside = picture.with_name("input_image.png")
-        if beside.is_file() and has_alpha(beside):
-            return beside
-    return cutout or picture
+    if picture is not None and has_alpha(picture):
+        return picture
+    return sc.lineage_file("cutout", ("concept",)) or picture
 
 
 def has_alpha(path: Path) -> bool:

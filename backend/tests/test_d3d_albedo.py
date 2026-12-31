@@ -233,10 +233,61 @@ def test_not_installed_skips_before_any_card_work(tmp_path, monkeypatch):
     assert metrics["d3d_albedo"]["reason"] == "not_installed" and not sent and not models
 
 
-def test_the_clean_up_runs_it_after_the_colour_passes_and_before_the_shrink():
+def test_the_clean_up_runs_it_before_the_eyes_and_the_light_evening_only_where_offered():
     stage = (BACKEND / "vgac" / "stages" / "prep.py").read_text(encoding="utf-8")
-    i_faces = stage.index("final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)")
-    i_albedo = stage.index('if _switch(params, "d3d_albedo", sc.platform, sc.asset.category):')
-    i_shrink = stage.index("final = await ship_late(sc, out, final, {**look, \"cap\": late_cap}, tex)")
-    assert i_faces < i_albedo < i_shrink
-    assert 'sc.register("base_color_before_albedo", before)' in stage and "checks += d3d_albedo.checks(m)" in stage
+    i_cheeks = stage.index("final = await fill_cheeks(sc, out, final, cheek)")
+    i_albedo = stage.index('if _switch(params, "d3d_albedo", sc.platform, sc.asset.category) and _offered("d3d_albedo", sc.asset.category):')
+    i_eyes = stage.index('final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))')
+    i_even = stage.index('sc.set_metrics(even_finish={"used": False, "skipped": "d3d_albedo_applied"})')
+    assert i_cheeks < i_albedo < i_eyes < i_even
+    assert "checks += d3d_albedo.checks(m)" in stage
+
+
+def test_a_switch_stored_for_another_kind_of_asset_never_runs():
+    from vgac.stages import prep
+
+    assert prep._offered("d3d_albedo", "humanoid") and prep._offered("d3d_albedo", "vehicle")
+    assert not prep._offered("d3d_albedo", "quadruped") and not prep._offered("ultra_detail", "prop")
+
+
+def test_the_hair_keeps_the_clean_ups_colour_so_its_own_texture_still_agrees(tmp_path, monkeypatch):
+    import numpy as np
+
+    from vgac import face, hairmat
+
+    # two triangles: the left half of the texture is hair, the right half body
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [5, 0, 0], [6, 0, 0], [5, 1, 0]], dtype=np.float64)
+    uv = np.array([[0.0, 0.0], [0.45, 0.0], [0.0, 1.0], [0.55, 0.0], [1.0, 0.0], [1.0, 1.0]])
+    mesh = {"verts": verts, "faces": np.array([[0, 1, 2], [3, 4, 5]]), "uv": uv}
+    layout = {"tex": 64, "centres": verts[:3].mean(axis=0, keepdims=True), "corners": verts[None, :3], "uv": uv[None, :3]}
+    monkeypatch.setattr(face, "load_mesh", lambda glb: mesh)
+    monkeypatch.setattr(hairmat, "read_layout", lambda p: layout)
+    before, new = tmp_path / "before.png", tmp_path / "new.png"
+    Image.new("RGB", (64, 64), (200, 0, 0)).save(before)
+    Image.new("RGB", (64, 64), (0, 0, 200)).save(new)
+    kept = d3d_albedo.keep_hair(tmp_path / "m.glb", before, new, tmp_path / "hair_layout.json")
+    out = np.asarray(Image.open(new))
+    assert kept > 0
+    assert tuple(out[60, 2]) == (200, 0, 0)  # hair texel: the clean-up's colour
+    assert tuple(out[60, 62]) == (0, 0, 200)  # body texel: Direct3D-V3's
+
+
+def test_no_hair_found_leaves_the_new_colour_alone(tmp_path, monkeypatch):
+    import numpy as np
+
+    from vgac import face, hairmat
+
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float64)
+    mesh = {"verts": verts, "faces": np.array([[0, 1, 2]]), "uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])}
+    layout = {"tex": 64, "centres": np.array([[9.0, 9.0, 9.0]]), "corners": verts[None], "uv": mesh["uv"][None]}
+    monkeypatch.setattr(face, "load_mesh", lambda glb: mesh)
+    monkeypatch.setattr(hairmat, "read_layout", lambda p: layout)
+    new = tmp_path / "new.png"
+    Image.new("RGB", (16, 16), (0, 0, 200)).save(new)
+    assert d3d_albedo.keep_hair(tmp_path / "m.glb", new, new, tmp_path / "l.json") == 0
+
+
+def test_the_cover_cache_is_dropped_when_the_bake_stops_between_its_two_calls():
+    surface = (VENDORED / "texture" / "surface.py").read_text(encoding="utf-8")
+    body = surface[surface.index("def _surface_candidates("):surface.index("def _candidate_chunks(")]
+    assert "finally:\n        ext.clear()" in body

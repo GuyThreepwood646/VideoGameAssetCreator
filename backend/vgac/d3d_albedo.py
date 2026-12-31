@@ -131,8 +131,12 @@ async def bake_for_prep(sc: Any, glb: Path, base_color: Path | None, *, flat_loo
         return None
     from PIL import Image
 
-    with Image.open(base_color) as im:
-        size = texture_size_for(max(im.size))
+    try:
+        with Image.open(base_color) as im:
+            size = texture_size_for(max(im.size))
+    except OSError as e:
+        skip(sc, "failed", error=str(e)[:300])
+        return None
     card, lease, why = await ultra_detail.hold_card(sc, kind=CARD_KIND, label=LABEL)
     if card is None:
         skip(sc, "no_card", detail=why)
@@ -168,3 +172,38 @@ async def bake_for_prep(sc: Any, glb: Path, base_color: Path | None, *, flat_loo
                                **{k: rep[k] for k in ("seconds", "peak_vram_gb", "faces", "voxels", "overlap_texels", "steps")
                                   if k in rep}})
     return out
+
+
+HAIR_EDGE = 2  # texels past the hair's own, so the seam between the two colours does not show a sliver
+
+
+def keep_hair(glb: Path, before: Path, new: Path, layout: Path) -> int:
+    """Put the colour `before` back on the hair's texels of `new` (in place), when the hair has its own material: the
+    hand-off moves the hair to that material with hair_base_color, made from the colour before this pass, so the body's
+    copy must agree with it. -> texels put back (0 when no hair triangle is found in the model)."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+
+    from . import face, hair, hairmat
+
+    mesh = face.load_mesh(glb)
+    if mesh is None:
+        return 0
+    rows = hairmat._layout_index(mesh, np.arange(len(mesh["faces"])), hairmat.read_layout(layout))
+    hair_tris = rows >= 0
+    if not hair_tris.any():
+        return 0
+    with Image.open(new) as im:
+        out = np.asarray(im.convert("RGB")).copy()
+    T = out.shape[0]
+    with Image.open(before) as im:
+        old = np.asarray(im.convert("RGB").resize((out.shape[1], T), Image.LANCZOS))
+    mask = hair.tri_mask(mesh, hair_tris, T)
+    if HAIR_EDGE:
+        grown = Image.fromarray(mask.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(2 * HAIR_EDGE + 1))
+        mask = np.asarray(grown) > 0
+    out[mask] = old[mask]
+    tmp = new.with_name(new.stem + ".part.png")
+    Image.fromarray(out, "RGB").save(tmp)
+    os.replace(tmp, new)
+    return int(mask.sum())

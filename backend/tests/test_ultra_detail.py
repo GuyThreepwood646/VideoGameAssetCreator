@@ -481,21 +481,22 @@ def test_prep_bakes_the_sculpt_as_the_normal_source_not_as_the_game_mesh():
     assert "(normal_source if from_detail else source).select_set(True)" in rebake
 
 
-def test_the_front_picture_is_the_cut_out_beside_an_opaque_mesh_input(tmp_path):
+def test_the_front_picture_is_the_mesh_cut_out_then_the_concept_cut_out_then_the_opaque_picture(tmp_path):
     from PIL import Image
 
     mesh_dir, concept = tmp_path / "mesh", tmp_path / "concept"
     mesh_dir.mkdir(), concept.mkdir()
-    Image.new("RGB", (8, 8)).save(mesh_dir / "input.png")
     cut = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
     cut.putpixel((4, 4), (200, 10, 10, 255))
     cut.save(mesh_dir / "input_image.png")
     cut.save(concept / "cutout.png")
-    files = {"input": mesh_dir / "input.png", "cutout": concept / "cutout.png"}
+    files = {"input": mesh_dir / "input_image.png", "cutout": concept / "cutout.png"}
     sc = SimpleNamespace(lineage_file=lambda key, stages=None: files.get(key))
     assert ultra_detail.front_picture(sc) == mesh_dir / "input_image.png"
-    (mesh_dir / "input_image.png").unlink()
+    Image.new("RGB", (8, 8)).save(mesh_dir / "input_image.png")  # the mesh was built from a picture without a cut-out
     assert ultra_detail.front_picture(sc) == concept / "cutout.png"
+    files.pop("cutout")
+    assert ultra_detail.front_picture(sc) == mesh_dir / "input_image.png"
 
 
 def test_the_old_prep_knob_still_validates():

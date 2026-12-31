@@ -75,14 +75,17 @@ def _surface_candidates(g):
     resolution = g.resolution
     dev = tri.device
     empty = torch.empty(0, device=dev, dtype=torch.long)
-    counts = ext.cover(tri, resolution, empty, -1)
-    total = int(counts.sum())
-    pair_limit = 10_000_000 * (resolution // 256) ** 2
-    if total > pair_limit:
-        raise ValueError(f"{resolution} surface candidate budget exceeded ({total} > {pair_limit})")
-    if total == 0:
-        raise ValueError("Mesh produced no active texture voxels")
-    pairs = ext.cover(tri, resolution, (counts.cumsum(0) - counts).contiguous(), total).sort().values
+    try:  # VGAC: the port caches the pairs between its two calls; never leave them behind on an error
+        counts = ext.cover(tri, resolution, empty, -1)
+        total = int(counts.sum())
+        pair_limit = 10_000_000 * (resolution // 256) ** 2
+        if total > pair_limit:
+            raise ValueError(f"{resolution} surface candidate budget exceeded ({total} > {pair_limit})")
+        if total == 0:
+            raise ValueError("Mesh produced no active texture voxels")
+        pairs = ext.cover(tri, resolution, (counts.cumsum(0) - counts).contiguous(), total).sort().values
+    finally:
+        ext.clear()
     # Legacy kernels store the face ID in the low 32 bits.
     return _candidate_chunks(pairs, getattr(ext, "triangle_bits", 32))
 
