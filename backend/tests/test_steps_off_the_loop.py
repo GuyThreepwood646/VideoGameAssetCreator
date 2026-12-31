@@ -1,4 +1,4 @@
-"""Picture and model-file work of the export, rig, paint and own-hair steps runs in a worker thread, so the app answers
+"""Picture and model-file work of the export, rig, paint and hair steps runs in a worker thread, so the app answers
 meanwhile. The files are the ones the same functions write when they are called directly, and a Stop during one of them
 ends the step once that function is done."""
 

@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import bodybake, cheekfill, creaturemetal, d3d_albedo, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, headframe, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, ownhair, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
+from .. import bodybake, cheekfill, creaturemetal, d3d_albedo, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -527,13 +527,6 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         tiling = report.get("tiling_png")
         if tiling and Path(tiling).is_file():
             sc.register("tiling", Path(tiling))
-    own_hair_on = sc.asset.category == "humanoid" and params.get("own_hair_piece") is not False
-    own_hair_attached = False
-    own_hair_bald_frame: headframe.HeadFrame | None = None
-    own_hair_obs: list[ownhair.HeadViewObservation] = []
-    if params.get("own_hair_piece") is True and sc.asset.category != "humanoid":
-        sc.set_metrics(own_hair={"ran": False, "reason": "not_humanoid",
-                                 "message": "Own-hair attachment is for humanoid characters only."})
     if maps.get("base_color"):
         sc.progress(0.7, "Checking the textures")
         bake_glb = out if rebaked or moved_layout else src
@@ -650,12 +643,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         current, sm = await clear_skin_metal(sc, out, current)
         sc.set_metrics(**sm["metrics"])
         cheek_first = body_views.get("cheek")  # what the first picture paint left of the cheeks to fill (cheekfill.measure)
-        own_hair_need_snapshot = own_hair_on and _needs_own_hair_snapshot(sc, params, mesh_v)
         if head_baked:
             # head_bake already replaced the head paint from seven redrawn views; skip face_detail (with second_compose),
             # cheek_fill, and hair_detail so they neither waste GPU time nor overwrite the baked head.
             if not sc.category.get("emission_map"):
-                srcproject.trim_kept_views(body_views, keep_head=own_hair_need_snapshot, keep_front=False)
+                srcproject.trim_kept_views(body_views, keep_head=False, keep_front=False)
                 body_views.pop("body", None)
             hf = {}
             fd = {"files": {}, "metrics": {"face_detail": {"ran": False, "skipped": "head_bake_applied"}}, "relayout": False}
@@ -674,10 +666,6 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
         cheek = None if (head_frame is not None or head_baked) else cheek_on_layout(cheek_first, body_views.get("cheek"), fd["relayout"])
         steptime.add(sc, "sharpening", fdm.get("redraw_seconds") or None)
         steptime.add(sc, "face_rebake", (fdm.get("layout") or {}).get("rebake_seconds") or None)
-        if own_hair_need_snapshot and body_views.get("views"):
-            own_hair_bald_frame, own_hair_obs = await asyncio.to_thread(snapshot_own_hair_views, out, body_views["views"])
-        if head_frame is not None:
-            own_hair_bald_frame = head_frame
         if not sc.category.get("emission_map"):
             body_views.clear()  # several large pictures per view: let them go (scenery keeps them for the glow map, below)
         for key, p in fd["files"].items():
@@ -772,20 +760,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             sc.set_metrics(base_color_size=int(fd["base_color_size"]), texture_size_shipped=int(fd["base_color_size"]))
     elif not keep_normal:
         await asyncio.to_thread(imaging.glb_replace_images, out, drop_normal=True)
-    if own_hair_on:
-        if final.get("base_color") if maps.get("base_color") else None:
-            own_hair_attached = await attach_own_hair(
-                sc, out, final, params, mesh_v,
-                bald_frame=own_hair_bald_frame,
-                head_views=own_hair_obs,
-                head_yaw=head_yaw,
-                budget_triangles=tri_limit.get("limit"),
-            )
-        else:
-            sc.set_params(own_hair_piece=True)
-            sc.set_metrics(own_hair={"ran": False, "reason": "no_bald_base_color",
-                                     "message": "The bald model has no base colour texture, so own hair was skipped."})
-    if hair is not None and not own_hair_attached:
+    if hair is not None:
         await attach_hair(sc, out, hair, mesh_v.metrics if mesh_v else {})
     await steptime.run(sc, "judge", judge(sc))
     # Last, so the checks and the glow map read the colour as painted (vgac/tint.py).
@@ -1216,371 +1191,6 @@ async def colour_faces(sc: StageContext, glb: Path, maps: dict[str, Path], rec: 
 
 HAIR_FILE_PREFIXES = ("hair_", "with_hair_")
 HAIR_DIR = "hairlib"
-OWN_HAIR_DIR = "own_hair"
-
-
-def snapshot_own_hair_views(glb: Path, views: list[Any] | None) -> tuple[headframe.HeadFrame | None, list[ownhair.HeadViewObservation]]:
-    """Extract the bald HeadFrame and head-view observations from srcproject views before they are cleared."""
-    if not views:
-        return None, []
-    mesh = face.load_mesh(glb)
-    if mesh is None:
-        return None, []
-    try:
-        frame, pictures = headbake.placed_pictures(mesh, views)
-    except headbake.Skip:
-        return None, []
-    obs: list[ownhair.HeadViewObservation] = []
-    for hp in pictures.values():
-        pts = srcproject.head_points(hp.picture)
-        eyes_px = pts[:2] if pts is not None and len(pts) >= 2 else None
-        mouth_px = pts[2] if pts is not None and len(pts) >= 3 else None
-        obs.append(ownhair.HeadViewObservation(
-            camera=hp.camera,
-            image=hp.picture,
-            subject_mask=hp.subject,
-            eyes=eyes_px,
-            mouth=mouth_px,
-        ))
-    return frame, obs
-
-
-def _frame_from_metrics(metrics: dict[str, Any] | None, yaw_deg: float | None = 0.0) -> headframe.HeadFrame | None:
-    """Reconstruct a HeadFrame from metrics.srcproject_head_limit when available."""
-    hl = (metrics or {}).get("srcproject_head_limit")
-    if not isinstance(hl, dict) or not hl.get("applied"):
-        return None
-    cxz = hl.get("centre_xz")
-    spacing = hl.get("eye_spacing_m")
-    eye_y = hl.get("eye_height_m")
-    if not isinstance(cxz, (list, tuple)) or len(cxz) != 2 or spacing is None or eye_y is None:
-        return None
-    return headframe.HeadFrame(
-        centre=np.array([float(cxz[0]), float(cxz[1])], dtype=np.float64),
-        eye_y=float(eye_y),
-        spacing=float(spacing),
-        yaw_deg=float(yaw_deg or 0.0),
-    )
-
-
-def _mesh_ancestor(db: Any, version: Any) -> Any:
-    """Walk parent_version_id from `version` to find its mesh stage ancestor."""
-    cur = version
-    seen: set[str] = set()
-    while cur is not None and cur.id not in seen:
-        seen.add(cur.id)
-        if cur.stage == "mesh":
-            return cur
-        cur = db.get(type(cur), cur.parent_version_id) if getattr(cur, "parent_version_id", None) else None
-    return None
-
-
-def _is_haired_prep(v: Any, bald_mesh_id: str | None, db: Any) -> tuple[bool, Any]:
-    """True when `v` is a completed haired prep version distinct from `bald_mesh_id`, paired with its mesh ancestor."""
-    m = v.metrics or {}
-    if redo.used(v).get("hair_source") == hairlib.LIBRARY:
-        return False, None
-    if (m.get("own_hair") or {}).get("ran") or (m.get("hair_library") or {}).get("attached"):
-        return False, None
-    mv = _mesh_ancestor(db, v)
-    if mv is not None:
-        if mv.id == bald_mesh_id or redo.used(mv).get("hair_source") == hairlib.LIBRARY:
-            return False, None
-    return True, mv
-
-
-def _is_bald_mesh(sc: StageContext, bald_mesh_v: Any) -> bool:
-    """True when the current build is a bald build (`hair_source == library`)."""
-    if bald_mesh_v is not None:
-        return redo.used(bald_mesh_v).get("hair_source") == hairlib.LIBRARY
-    return hairlib.is_library(sc)
-
-
-def _needs_own_hair_snapshot(sc: StageContext, params: dict[str, Any], bald_mesh_v: Any) -> bool:
-    """True when own-hair attachment can run (bald build or explicit haired source), so head-view snapshots are needed."""
-    return bool(params.get("own_hair_source_prep") or params.get("own_hair_source_mesh") or _is_bald_mesh(sc, bald_mesh_v))
-
-
-def resolve_own_hair_sources(
-    sc: StageContext,
-    params: dict[str, Any],
-    bald_mesh_v: Any,
-) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
-    """Resolve haired mesh/prep inputs from explicit params or prior versions on the asset."""
-    from ..db import Version
-
-    db = getattr(sc, "db", None)
-    bald_mesh_id = bald_mesh_v.id if bald_mesh_v is not None else None
-    src_prep_id = params.get("own_hair_source_prep")
-    src_mesh_id = params.get("own_hair_source_mesh")
-    haired_prep_v = None
-    haired_mesh_v = None
-
-    if src_prep_id or src_mesh_id:
-        if db is None:
-            return None, {"reason": "missing_haired_source",
-                          "message": "No asset database session is available to look up the haired build."}
-        if src_prep_id:
-            v = db.get(Version, str(src_prep_id))
-            if v is None or v.asset_id != sc.asset.id or v.stage != "prep":
-                return None, {"reason": "missing_haired_source",
-                              "message": "The selected haired clean-up version was not found on this asset."}
-            haired_prep_v = v
-        if src_mesh_id:
-            v = db.get(Version, str(src_mesh_id))
-            if v is None or v.asset_id != sc.asset.id or v.stage != "mesh":
-                return None, {"reason": "missing_haired_source",
-                              "message": "The selected haired 3D model version was not found on this asset."}
-            haired_mesh_v = v
-        elif haired_prep_v is not None:
-            haired_mesh_v = _mesh_ancestor(db, haired_prep_v)
-        if haired_prep_v is None and haired_mesh_v is not None:
-            from sqlalchemy import select
-            for pv in db.scalars(
-                select(Version)
-                .where(Version.asset_id == sc.asset.id, Version.stage == "prep", Version.status == "done")
-                .order_by(Version.selected.desc(), Version.created_at.desc())
-            ).all():
-                if pv.id != sc.version.id and (_mesh_ancestor(db, pv) is haired_mesh_v or (
-                    _mesh_ancestor(db, pv) is not None and _mesh_ancestor(db, pv).id == haired_mesh_v.id
-                )):
-                    haired_prep_v = pv
-                    break
-    else:
-        if not _is_bald_mesh(sc, bald_mesh_v):
-            return None, {
-                "reason": "not_bald_build",
-                "message": "This 3D build already has hair, so own-hair attachment was skipped.",
-            }
-        if db is not None:
-            from sqlalchemy import select
-
-            preps = db.scalars(
-                select(Version)
-                .where(Version.asset_id == sc.asset.id, Version.stage == "prep", Version.status == "done")
-                .order_by(Version.selected.desc(), Version.created_at.desc())
-            ).all()
-            for pv in preps:
-                if pv.id == sc.version.id:
-                    continue
-                ok, mv = _is_haired_prep(pv, bald_mesh_id, db)
-                if ok and library.version_file(pv, "glb", sc.settings) and library.version_file(pv, "base_color", sc.settings):
-                    haired_prep_v, haired_mesh_v = pv, mv
-                    break
-            if haired_prep_v is None:
-                meshes = db.scalars(
-                    select(Version)
-                    .where(Version.asset_id == sc.asset.id, Version.stage == "mesh", Version.status == "done")
-                    .order_by(Version.selected.desc(), Version.created_at.desc())
-                ).all()
-                for mv in meshes:
-                    if mv.id == bald_mesh_id or redo.used(mv).get("hair_source") == hairlib.LIBRARY:
-                        continue
-                    if library.version_file(mv, "glb", sc.settings) and library.version_file(mv, "base_color", sc.settings):
-                        haired_mesh_v = mv
-                        break
-
-    prep_glb = library.version_file(haired_prep_v, "glb", sc.settings) if haired_prep_v is not None else None
-    prep_base = library.version_file(haired_prep_v, "base_color", sc.settings) if haired_prep_v is not None else None
-    mesh_glb = library.version_file(haired_mesh_v, "glb", sc.settings) if haired_mesh_v is not None else None
-    mesh_base = library.version_file(haired_mesh_v, "base_color", sc.settings) if haired_mesh_v is not None else None
-
-    if prep_glb and prep_base and mesh_glb and mesh_base:
-        rebaked = bool((haired_prep_v.metrics or {}).get("rebaked"))
-        if not rebaked:
-            return {
-                "haired_glb": prep_glb,
-                "built_tex": mesh_base,
-                "painted_tex": prep_base,
-                "haired_painted_glb": None,
-                "haired_frame": _frame_from_metrics(haired_prep_v.metrics, 0.0),
-                "haired_mesh_id": haired_mesh_v.id,
-                "haired_prep_id": haired_prep_v.id,
-            }, None
-        return {
-            "haired_glb": mesh_glb,
-            "built_tex": mesh_base,
-            "painted_tex": prep_base,
-            "haired_painted_glb": prep_glb,
-            "haired_frame": None,
-            "haired_mesh_id": haired_mesh_v.id,
-            "haired_prep_id": haired_prep_v.id,
-        }, None
-    if prep_glb and prep_base:
-        return {
-            "haired_glb": prep_glb,
-            "built_tex": prep_base,
-            "painted_tex": prep_base,
-            "haired_painted_glb": None,
-            "haired_frame": _frame_from_metrics(haired_prep_v.metrics, 0.0),
-            "haired_mesh_id": haired_mesh_v.id if haired_mesh_v is not None else None,
-            "haired_prep_id": haired_prep_v.id,
-        }, None
-    if mesh_glb and mesh_base:
-        return {
-            "haired_glb": mesh_glb,
-            "built_tex": mesh_base,
-            "painted_tex": mesh_base,
-            "haired_painted_glb": None,
-            "haired_frame": None,
-            "haired_mesh_id": haired_mesh_v.id,
-            "haired_prep_id": None,
-        }, None
-    return None, {
-        "reason": "missing_haired_source",
-        "message": "No haired 3D build was found on this asset to split hair from, so own hair was skipped.",
-    }
-
-
-def own_hair_reach(sc: StageContext, files: dict[str, Any], body: Path, sources: dict[str, Any]) -> dict[str, Any]:
-    """The piece's reach, the haired build's (its clean-up's hair finder), and reach_kept: the share of the haired
-    hair's length the piece keeps. Empty when either is unknown."""
-    from ..db import Version
-
-    try:
-        npz = files.get("hair_mesh")
-        body_mesh = face.load_mesh(body)
-        if npz is None or body_mesh is None:
-            return {}
-        with np.load(npz) as hm:
-            piece = ownhair.piece_reach(hm["verts"], hm["tris"], body_mesh["verts"])
-        db = getattr(sc, "db", None)
-        hp = db.get(Version, str(sources["haired_prep_id"])) if db is not None and sources.get("haired_prep_id") else None
-        haired = (((hp.metrics or {}).get("hair_detail") or {}).get("find") or {}).get("reach") if hp is not None else None
-    except Exception:  # noqa: BLE001  (a measure only)
-        return {}
-    out: dict[str, Any] = {}
-    if piece is not None:
-        out["reach"] = round(piece, 3)
-    if isinstance(haired, (int, float)) and haired > 0:
-        out["haired_reach"] = round(float(haired), 3)
-        if piece is not None:
-            out["reach_kept"] = round(piece / float(haired), 3)
-    return out
-
-
-async def attach_own_hair(
-    sc: StageContext,
-    body: Path,
-    final_maps: dict[str, Path],
-    params: dict[str, Any],
-    bald_mesh_v: Any,
-    *,
-    bald_frame: headframe.HeadFrame | None = None,
-    head_views: list[ownhair.HeadViewObservation] = (),
-    head_yaw: float | None = None,
-    budget_triangles: int | None = None,
-) -> bool:
-    """UNTESTED ON A CARD: split and attach the character's own hair onto the bald clean-up model.
-
-    Never fails clean-up on missing inputs or errors; records the outcome in metrics.own_hair.
-    """
-    from ..jobs import JobCancelled
-
-    t0 = time.time()
-    sc.set_params(own_hair_piece=True)
-    sources, skip = resolve_own_hair_sources(sc, params, bald_mesh_v)
-    if skip is not None or sources is None:
-        sc.set_metrics(own_hair={
-            "ran": False,
-            "reason": (skip or {}).get("reason", "missing_haired_source"),
-            "message": (skip or {}).get("message", "Haired source inputs were missing, so own hair was skipped."),
-            "seconds": round(time.time() - t0, 1),
-        })
-        return False
-
-    if bald_frame is None:
-        bald_frame = _frame_from_metrics(sc.version.metrics, head_yaw)
-    bald_base = final_maps.get("base_color")
-    if bald_base is None or not Path(bald_base).is_file():
-        sc.set_metrics(own_hair={
-            "ran": False,
-            "reason": "no_bald_base_color",
-            "message": "The bald model has no base colour texture, so own hair was skipped.",
-            "seconds": round(time.time() - t0, 1),
-        })
-        return False
-
-    try:
-        sc.progress(0.95, "Attaching character's own hair piece")
-        tex_cap = hairmat.hair_texture_size(sc.budget)
-        res = await steptime.run(
-            sc,
-            "own_hair",
-            heavywork.to_thread(
-                ownhair.run_own_hair,
-                sources["haired_glb"],
-                sources["built_tex"],
-                sources["painted_tex"],
-                body,
-                bald_base,
-                sc.dir / OWN_HAIR_DIR,
-                haired_frame=sources.get("haired_frame"),
-                bald_frame=bald_frame,
-                head_views=head_views,
-                haired_painted_glb=sources.get("haired_painted_glb"),
-                tex_size=tex_cap,
-            ),
-        )
-        if not res.get("ran"):
-            sc.set_metrics(own_hair={
-                "ran": False,
-                "reason": res.get("reason") or "skipped",
-                "message": res.get("message") or "Own hair was skipped.",
-                "haired_mesh_id": sources.get("haired_mesh_id"),
-                "haired_prep_id": sources.get("haired_prep_id"),
-                "seconds": round(time.time() - t0, 1),
-            })
-            return False
-
-        files = res.get("files") or {}
-        if files.get("base_color") is not None and Path(files["base_color"]).is_file():
-            lined_path = Path(files["base_color"])
-            await asyncio.to_thread(imaging.glb_replace_images, body, base_color=lined_path)
-            sc.register("base_color", lined_path)
-            final_maps["base_color"] = lined_path
-
-        for key in ("hair_mesh", "hair_base_color", "hair_normal", "hair_roughness", "hair_flow", "hair_glb", "with_hair_glb"):
-            p = files.get(key)
-            if p is not None and Path(p).is_file():
-                sc.register(key, Path(p))
-
-        m = {
-            **res["metrics"],
-            **(await asyncio.to_thread(own_hair_reach, sc, files, body, sources)),
-            "haired_mesh_id": sources.get("haired_mesh_id"),
-            "haired_prep_id": sources.get("haired_prep_id"),
-            "seconds": round(time.time() - t0, 1),
-        }
-        sc.set_metrics(
-            own_hair=m,
-            hair_library={
-                "attached": True,
-                "source": "own_hair",
-                "kind": "cards",
-                "alpha": "cutout",
-                "two_sided": True,
-                "triangles": m["hair_tris"],
-                "cap_triangles": 0,
-                "tex": m["tex"],
-                "budget": budget_triangles,
-                "credit": {"id": "own_hair", "name": "Character's own hair", "author": "VGAC", "licence": "Asset"},
-            },
-            body_glb_hash=hairlib.file_sha1(body),
-        )
-        return True
-    except JobCancelled:
-        raise
-    except Exception as e:  # noqa: BLE001  (never fails clean-up: the bald model stands)
-        sc.set_metrics(own_hair={
-            "ran": False,
-            "reason": "error",
-            "message": f"Own hair skipped after an error: {str(e)[:200]}",
-            "haired_mesh_id": sources.get("haired_mesh_id"),
-            "haired_prep_id": sources.get("haired_prep_id"),
-            "seconds": round(time.time() - t0, 1),
-        })
-        return False
 
 
 async def clear_skin_metal(sc: StageContext, glb: Path, maps: dict[str, Path]) -> tuple[dict[str, Path], dict[str, Any]]:
@@ -2459,7 +2069,7 @@ async def judge(sc: StageContext) -> None:
     hv = headtris.head_vars(m)
     if hv:
         tri_vars = {**(tri_vars or {}), **hv}
-    if hairlib.is_library(sc) and not (m.get("own_hair") or {}).get("ran"):
+    if hairlib.is_library(sc):
         # The limit is the body's share: the sentence also names the triangles kept for the hair and the whole budget.
         hl = m.get("hair_library") or {}
         tri_vars = {**(tri_vars or {}), "hair_allowance": redo.used(sc.version).get("hair_allowance"),
@@ -2516,7 +2126,7 @@ async def judge(sc: StageContext) -> None:
 
     mv = sc.stage_version("mesh")  # the finished texture against the picture the 3D model was built from (report-only)
     checks += await fidelity_checks(sc, rec, redo.used(mv).get("input_view"))
-    if hairlib.is_library(sc) and not (m.get("own_hair") or {}).get("ran"):
+    if hairlib.is_library(sc):
         hl = m.get("hair_library") or {}
         checks += hairlib.prep_checks(m, hl.get("budget") or sc.budget.get("triangles"),
                                       picked=redo.used(sc.version).get("hair_style_source") in ("picked", "chosen"))
