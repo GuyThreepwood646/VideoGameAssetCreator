@@ -3841,7 +3841,7 @@ def _kept(sc: Any, key: str, p: Path) -> Path | None:
         found = warm.upscaled_path(sc, p, _upscale_model(sc, key), *_upscaled_size(p))
     except Exception:  # noqa: BLE001  (an unreadable picture or no lineage: made on the card, or reported there)
         return None
-    return found if found is not None and found.is_file() else None
+    return found if found is not None and warm.good(found) else None
 
 
 async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str, Any], t0: float, inst: str | None,
@@ -3876,7 +3876,7 @@ async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str
                 entry = await sc.comfy(g, instance=card, message="Sharpening the pictures to paint from")
                 return await sc.download_image(entry, "save", work / f"up_{key}_raw.png", instance=card)
 
-            if kept is not None and kept.is_file():
+            if kept is not None and warm.good(kept):
                 raw = kept
                 info["cached"] = info.get("cached", 0) + 1
             else:
@@ -3892,6 +3892,8 @@ async def _upscale_on(sc: Any, files: dict[str, Any], work: Path, info: dict[str
                     raw = await on_card(others[0])
                     inst, others = others[0], [inst]
                 warm.keep(Path(raw), kept)
+                if kept is not None:
+                    warm.prune(kept.parent)
             out[key] = done[str(p)] = await asyncio.to_thread(_with_alpha_of, Path(raw), Path(p), work / f"up_{key}.png")
             info["upscaled"].append(key)
             used.add(model)

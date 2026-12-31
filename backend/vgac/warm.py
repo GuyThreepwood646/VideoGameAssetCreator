@@ -21,6 +21,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from .db import Job, Version, session_factory
 from .stages.base import StageContext
 
@@ -30,7 +32,7 @@ CACHE_LIMIT_BYTES = 3 * 1024**3
 ASK_SECONDS = 15.0       # how often a busy second card is asked for again while the build runs
 WAIT_SECONDS = 900.0     # the longest the clean-up waits for work that is under way
 # The files whose change makes an evened-light copy a different one.
-_COPY_CODE = ("unshaded.py", "evenlight.py", "evenfinish.py", "lipmarks.py")
+_COPY_CODE = ("unshaded.py", "evenlight.py", "evenfinish.py", "lipmarks.py", "graphs/evenlight.py", "graphs/birefnet.py")
 
 _running: dict[str, "Warm"] = {}   # by 3D version id
 
@@ -51,10 +53,40 @@ def digest(*parts: Any) -> str:
     return h.hexdigest()
 
 
+def own_files() -> str:
+    """The person's own model files in place of the publisher's (ComfyClient._adapt_names): part of every key."""
+    from . import models_setup
+
+    try:
+        return repr(models_setup.current_alias_table())
+    except Exception:  # noqa: BLE001  (a broken choice file: the engine takes none of them either)
+        return ""
+
+
 def upscaled_path(sc: Any, picture: Path, model: str, width: int, height: int) -> Path | None:
     """Where the upscaler's picture of `picture` at this model and size is kept."""
+    from .stages.concept import upscale_graph
+
     base = root(sc)
-    return None if base is None else base / f"up_{digest(picture, model, width, height)}.png"
+    if base is None:
+        return None
+    graph = json.dumps(upscale_graph("picture", model, width, height, "up"), sort_keys=True)
+    return base / f"up_{digest(picture, graph, own_files())}.png"
+
+
+def good(path: Path) -> bool:
+    """A kept picture that still reads, marked as used; a damaged one is dropped so it is made again."""
+    if not path.is_file():
+        return False
+    try:
+        with Image.open(path) as im:
+            im.load()
+        os.utime(path)
+        return True
+    except Exception:  # noqa: BLE001
+        log.warning("dropping the damaged %s", path.name)
+        path.unlink(missing_ok=True)
+        return False
 
 
 def keep(src: Path, dest: Path | None) -> None:
@@ -81,15 +113,18 @@ async def copies(sc: Any, files: dict[str, Path | None], reference: Path, work: 
     t0 = time.monotonic()
     present = sorted((n, Path(p)) for n, p in files.items() if p is not None and Path(p).is_file())
     here = Path(__file__).parent
-    key = await asyncio.to_thread(digest, *[here / f for f in _COPY_CODE], Path(reference),
-                                  *[x for pair in present for x in pair])
+    polish = getattr(sc, "_cutout_polish_on", None)
+    key = await asyncio.to_thread(digest, *[here / f for f in _COPY_CODE], own_files(), bool(polish and polish()),
+                                  Path(reference), *[x for pair in present for x in pair])
     folder = base / f"even_{key}"
     record_file = folder / "record.json"
     try:
         record = json.loads(record_file.read_text(encoding="utf-8"))
         out = {n: folder / f"{n}.png" for n, _ in present}
-        if all(p.is_file() for p in out.values()):
+        if all(good(p) for p in out.values()):
             os.utime(folder)
+            if record.get("cut_out"):
+                sc.use_model("birefnet")
             sc.use_model("qwen_edit")
             sc.use_model("marigold_albedo")
             record.update(cached=True, seconds=dict(card=0.0, all=round(time.monotonic() - t0, 1)))
@@ -100,11 +135,18 @@ async def copies(sc: Any, files: dict[str, Path | None], reference: Path, work: 
     if made is not None:
         for name, path in made.items():
             keep(Path(path), folder / f"{name}.png")
+        record["cut_out"] = any(_opaque(p) for _, p in present)
         try:
             record_file.write_text(json.dumps(record), encoding="utf-8")   # last: the set is whole
         except OSError:
             log.warning("could not keep the evened-light copies", exc_info=True)
+        prune(base)
     return made, record
+
+
+def _opaque(picture: Path) -> bool:
+    with Image.open(picture) as im:
+        return "A" not in im.getbands() or im.getchannel("A").getextrema()[0] > 250
 
 
 def prune(base: Path, limit: int = CACHE_LIMIT_BYTES) -> None:
@@ -213,8 +255,10 @@ async def _run(state: Warm, ask: Any, mesh_ctx: Any, version_id: str) -> None:
         state.drawing = True
         prompts: list = []
         JOB_PROMPTS.set(prompts)   # this task's own: a stop of the build withdraws none of them by mistake
+        # The lent card is the only one this context knows: no helper can fall back to the card that is building.
         ctx = JobContext(job_id=job_id, instance=lease.instance, payload={}, settings=mesh_ctx.settings,
-                         clients=mesh_ctx.clients, _progress_cb=lambda f, m: None, prompts=prompts)
+                         clients={lease.instance: mesh_ctx.clients[lease.instance]}, _progress_cb=lambda f, m: None,
+                         prompts=prompts)
         with session_factory()() as db:
             version = db.get(Version, version_id)
             if version is None:
@@ -242,8 +286,6 @@ async def _pictures(sc: Any, inst: str, work: Path) -> None:
     """Sharpen the pictures the paint will use, make their evened-light copies and sharpen those, one graph at a time."""
     from . import srcproject, unshaded
 
-    base = root(sc)
-    await asyncio.to_thread(prune, base)
     picture = sc.file("input")
     if picture is None:
         return

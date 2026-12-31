@@ -2372,6 +2372,12 @@ class JobQueue:
             return
         if w is None or w.paused or name in self.disabled or free_ram_gb() < self.settings.min_free_ram_gb:
             return
+        # Early picture work (vgac/warm.py) also gives way to a step that is waiting for any card it could use.
+        if lease.job_id.startswith("warm:") and any(name in c.cards and not c.future.done() for c in self.card_waiters):
+            lease.revoked = True
+            lease.revoked_reason = f"{gpu_name(name, self.settings)} was needed for a waiting step"
+            log.info("graphics card %s: taken back from the early picture work", name)
+            return
         busy = [n for n, other in self.workers.items() if n in self.settings.instances and n != name
                 and (other.current_job_id is not None or other.lent_to is not None)] if self.share_when_busy else []
         with session_factory()() as db:

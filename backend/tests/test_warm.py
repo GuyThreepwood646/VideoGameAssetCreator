@@ -134,3 +134,29 @@ def test_work_still_waiting_for_a_card_is_dropped_by_the_clean_up(settings, monk
 
     asyncio.run(go())
     assert not warm._running
+
+
+def test_a_damaged_kept_picture_is_made_again(settings, tmp_path):
+    files = _pictures(tmp_path, 1)
+    _sharpen(_SC(settings, tmp_path, {"a": _Client()}), files, tmp_path / "one")
+    next(warm.root(_SC(settings, tmp_path, {})).glob("up_*.png")).write_bytes(b"cut short")
+    sc = _SC(settings, tmp_path, {"a": _Client()})
+    _, info = _sharpen(sc, files, tmp_path / "two")
+    assert sc.used == ["a"] and info["upscaled"] == ["v0"] and not info.get("failed")
+
+
+def test_a_waiting_step_takes_the_card_back_from_early_work(settings):
+    q = make_queue(settings)
+
+    async def go():
+        lease, _ = await q.lend("b", "warm:job", "turnaround.run")
+        waiting = asyncio.create_task(q.wait_for_card("host", "prep", "turnaround.run", ["a"]))
+        await asyncio.sleep(0.01)
+        q.recall_lent("a")
+        assert lease.revoked
+        await lease.end()
+        q.handoff("a")
+        got, _ = await waiting
+        assert got is not None and got.instance == "a"
+
+    asyncio.run(go())
