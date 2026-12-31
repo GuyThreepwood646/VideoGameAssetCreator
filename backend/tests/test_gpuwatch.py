@@ -241,3 +241,89 @@ def test_free_keeps_the_ram_cache_only_when_asked(monkeypatch):
     asyncio.run(c.free(keep_ram=True))
     asyncio.run(c.free())
     assert [s["free_memory"] for s in sent] == [False, True]
+
+
+def test_what_was_there_at_the_first_look_or_at_an_engine_restart_asked_for_nothing():
+    w = gpuwatch.CardWatch()
+    assert see(w, game=900) == [] and see(w, game=900) == [] and not w.wanted
+    assert w.see({11: 8000 * M, GAME: 2000 * M}, {11}, NAMES.get) == []
+
+
+def test_counters_lost_during_a_release_stop_nothing(settings, quick):
+    b = Engine("b")
+    q = make_queue(settings, b=b)
+    q.supervisor = Owner()
+    q._engine_bytes["b"] = 8000 * M
+    release(q, q._engine_bytes.clear)
+    assert b.asked == [True] and q.supervisor.stopped == []
+
+
+@pytest.mark.parametrize("busy", ["job", "pending"])
+def test_an_engine_with_work_is_never_stopped(settings, quick, busy):
+    b = Engine("b")
+    q = make_queue(settings, b=b)
+    q.supervisor = Owner()
+    q._engine_bytes["b"] = 8000 * M
+    if busy == "job":
+        q.workers["b"].current_job_id = "j"
+    else:
+        b.queue["queue_pending"] = [[1, "next"]]
+
+    async def go():
+        task = asyncio.create_task(q._release_for("b", "game.exe"))
+        await asyncio.sleep(0.4)
+        task.cancel()
+
+    asyncio.run(go())
+    assert q.supervisor.stopped == []
+
+
+def test_a_card_asked_for_while_a_job_was_on_it_is_released_again_when_it_leaves(settings, quick):
+    b = Engine("b")
+    q = make_queue(settings, b=b)
+    q.watches["b"] = gpuwatch.CardWatch(wanted={GAME: 0})
+
+    async def go():
+        q.workers["b"].current_job_id = "j"
+        q._engine_bytes["b"] = 200 * M
+        q._start_release("b", "game.exe")
+        await asyncio.wait_for(q._releases["b"], 5)
+        q._release_owed("b", 8000 * M)
+        assert b.asked == [True]   # the job is still there
+        q.workers["b"].current_job_id = None
+        q._release_owed("b", 8000 * M)
+        await asyncio.wait_for(q._releases["b"], 5)
+
+    asyncio.run(go())
+    assert b.asked == [True, True]
+
+
+@pytest.mark.parametrize("name, cmdline, own", [
+    ("msedgewebview2.exe", ["x", "--webview-exe-name=VGAC.exe"], True),
+    ("msedgewebview2.exe", ["x", "--webview-exe-name=Other.exe"], False),
+    ("game.exe", ["game.exe"], False),
+    ("dwm.exe", [], True),
+])
+def test_the_apps_window_and_the_desktop_are_not_other_programs(monkeypatch, name, cmdline, own):
+    import psutil
+
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def name(self):
+            return name
+
+        def parents(self):
+            return []
+
+        def cmdline(self):
+            return cmdline
+
+        def exe(self):
+            return "C:/Program Files/" + name
+
+    monkeypatch.setattr(psutil, "Process", Process)
+    sampler = object.__new__(gpuwatch.Sampler)
+    sampler._engines = {}
+    assert sampler.outsider(4) == (None if own else name)

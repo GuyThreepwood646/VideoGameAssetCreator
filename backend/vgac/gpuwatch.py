@@ -31,11 +31,15 @@ class CardWatch:
     baseline: dict[int, int] = field(default_factory=dict)
     wanted: dict[int, int] = field(default_factory=dict)   # pid -> what it held before it asked
     held: bool = False
+    engine: set[int] = field(default_factory=set)   # empty: nothing seen yet
 
     def see(self, usage: dict[int, int], engine: set[int], outsider: Callable[[int], str | None]) -> list[tuple[int, str, int]]:
         """[(pid, program, bytes grown)] for the programs that have just grown GROWTH_BYTES while the engine holds
         its models. Each is told once; it stays in `wanted` until it is back under that."""
         holding = sum(usage.get(p, 0) for p in engine) >= HOLDING_BYTES
+        if engine != self.engine:   # the first look, or a restarted engine: what is there now asked for nothing
+            self.engine, self.held, self.baseline, self.wanted = set(engine), holding, dict(usage), {}
+            return []
         armed = holding or self.held   # Windows may page the engine out in the same sample the other program grows
         self.held = holding
         self.wanted = {p: b for p, b in self.wanted.items() if usage.get(p, 0) - b >= GROWTH_BYTES}
@@ -135,9 +139,11 @@ class Sampler:
                 return None
             if any(a.pid == os.getpid() or a.pid in self._engines.values() for a in p.parents()):
                 return None
-            if name.lower() in ("vgac.exe", "msedgewebview2.exe", "electron.exe") and \
-                    root in " ".join(p.cmdline()).lower() + p.exe().lower():
-                return None
+            if name.lower() in ("vgac.exe", "msedgewebview2.exe", "electron.exe"):
+                told = " ".join(p.cmdline()).lower()
+                # WebView2 names the program it draws for; its data folder may be anywhere
+                if "--webview-exe-name=vgac.exe" in told or root in told + p.exe().lower():
+                    return None
             return name
         except psutil.AccessDenied:
             return f"process {pid}"

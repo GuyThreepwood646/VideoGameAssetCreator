@@ -1322,6 +1322,7 @@ class JobQueue:
         self.watches: dict[str, gpuwatch.CardWatch] = {}
         self._engine_bytes: dict[str, int] = {}
         self._releases: dict[str, asyncio.Task] = {}
+        self._owed: dict[str, str] = {}   # cards asked for while a job was on them: who, released again when it leaves
         self._buses: dict[str, str] = {}
         # Per card, minutes without work before an engine the app started is shut down (prefs.json; 0 = never).
         self.stop_when_idle_minutes: dict[str, int] = {n: 0 for n in self.settings.instances}
@@ -1991,7 +1992,8 @@ class JobQueue:
                 continue
             if not q or q.get("queue_running") or q.get("queue_pending"):
                 continue
-            if await client.free():
+            # A card given up during a clean-up keeps the models in RAM for its return.
+            if await (client.free(keep_ram=True) if cleanup and self.wanted_elsewhere(name) else client.free()):
                 self._unloaded.add(name)
                 done.append(name)
                 log.info("graphics card %s: no work for %d s; its engine unloaded its models", name, now - since)
@@ -2040,6 +2042,7 @@ class JobQueue:
         for name, (bus, _) in cards.items():
             luid = sampler.luid(bus)
             if luid is None or not engines[name]:
+                self.watches.pop(name, None)   # not seen: start afresh when it is
                 continue
             usage = memory.get(luid, {})
             asked = self.watches.setdefault(name, gpuwatch.CardWatch()).see(usage, engines[name], sampler.outsider)
@@ -2049,18 +2052,37 @@ class JobQueue:
     async def watch_once(self) -> None:
         seen = await asyncio.to_thread(self._sample, await self._watched_cards())
         self._engine_bytes = {name: held for name, (held, _) in seen.items()}
+        for name in set(self.watches) - set(seen):
+            del self.watches[name]
         for name, (held, asked) in seen.items():
             if not asked:
+                self._release_owed(name, held)
                 continue
             who = ", ".join(f"{program} (pid {pid}, {grown / GB:.1f} GB more)" for pid, program, grown in asked)
             lease = self.leases.get(name)
             if lease is not None and lease.job_id.startswith("warm:") and not lease.revoked:
                 lease.revoked = True
                 lease.revoked_reason = f"another program is using {gpu_name(name, self.settings)}"
-            task = self._releases.get(name)
-            if task is None or task.done():
-                log.info("graphics card %s: %s wants the card; releasing its %.1f GB", name, who, held / GB)
-                self._releases[name] = asyncio.create_task(self._release_for(name, who), name=f"vgac-release-{name}")
+            log.info("graphics card %s: %s wants the card; releasing its %.1f GB", name, who, held / GB)
+            self._start_release(name, who)
+
+    def _start_release(self, name: str, who: str) -> None:
+        task = self._releases.get(name)
+        if task is not None:
+            task.cancel()
+        if self.card_in_use(name):
+            self._owed[name] = who   # its job may load the models again before it leaves
+        self._releases[name] = asyncio.create_task(self._release_for(name, who), name=f"vgac-release-{name}")
+
+    def _release_owed(self, name: str, held: int) -> None:
+        """A job has left a card another program still wants, with models on it again: let them go now."""
+        task = self._releases.get(name)
+        if name not in self._owed or self.card_in_use(name) or (task is not None and not task.done()):
+            return
+        who = self._owed.pop(name)
+        if self.wanted_elsewhere(name) and held >= gpuwatch.HOLDING_BYTES:
+            log.info("graphics card %s: the job left it; releasing its %.1f GB for %s", name, held / GB, who)
+            self._start_release(name, who)
 
     async def _release_for(self, name: str, who: str) -> None:
         """Get the engine's memory off the card for another program: unload its models (the RAM cache stays, so they
@@ -2083,7 +2105,10 @@ class JobQueue:
         while time.monotonic() - t0 < RELEASE_GIVE_UP_SECONDS:
             await asyncio.sleep(gpuwatch.SAMPLE_SECONDS)
             held = self._engine_bytes.get(name)
-            if held is not None and held < gpuwatch.HOLDING_BYTES:
+            if held is None:   # the counters or the engine are gone: nothing more is done blind
+                log.warning("graphics card %s: its memory can no longer be read; left as it is", name)
+                return
+            if held < gpuwatch.HOLDING_BYTES:
                 log.info("graphics card %s: released in %.1f s (step %d), %.1f GB still held, for %s", name,
                          time.monotonic() - t0, step, held / GB, who)
                 return
@@ -2100,7 +2125,7 @@ class JobQueue:
             now = time.monotonic()
             idle_since = now if idle_since is None else idle_since
             if step == 1 and now - idle_since >= RELEASE_ESCALATE_SECONDS:
-                log.info("graphics card %s: still holding %.1f GB; dropping its RAM cache too", name, (held or 0) / GB)
+                log.info("graphics card %s: still holding %.1f GB; dropping its RAM cache too", name, held / GB)
                 await client.free()
                 step, idle_since = 2, now
             elif step == 2 and now - idle_since >= RELEASE_STOP_SECONDS:
@@ -2110,7 +2135,7 @@ class JobQueue:
                     sup.stop(name)
                 else:
                     log.warning("graphics card %s: could not free the card for %s; %.1f GB still held", name, who,
-                                (held or 0) / GB)
+                                held / GB)
                 return
         log.warning("graphics card %s: gave up waiting to free the card for %s", name, who)
 
@@ -2125,6 +2150,7 @@ class JobQueue:
                 raise
             except Exception:  # noqa: BLE001
                 self._engine_bytes = {}   # blind: idle cards unload after a minute again
+                self.watches.clear()
                 if not failed:
                     log.exception("watching the graphics cards failed")
                 failed = True
@@ -2400,6 +2426,8 @@ class JobQueue:
                 else:
                     # The answer took a moment: look again, then mark it lent with no await in between.
                     why = self._lend_refusal(name, kind)
+            if why is None and job_id.startswith("warm:") and self.wanted_elsewhere(name):
+                why = f"another program is using {gpu_name(name, self.settings)}"   # asked for while we looked
             if why is not None:
                 reasons.append(why)
                 continue
