@@ -719,22 +719,33 @@ def test_fit_view_judges_by_parts_only_when_asked(monkeypatch: pytest.MonkeyPatc
     assert not no.ok and srcproject._silhouette_refused(no) and "too little is left" in no.info["refused"]
 
 
-def test_a_view_painting_by_parts_still_tries_a_whole_turn_only_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_view_painting_by_parts_still_tries_a_whole_turn_only_fit(monkeypatch: pytest.MonkeyPatch, whole: bool) -> None:
     """A side view whose searched pose matches only by parts tries the turn-only fit for a whole match, without
-    by_region, and takes it when it passes; it keeps the by-parts view when that fit fails."""
+    by_region: it takes that fit when it passes, and keeps the by-parts view when it does not."""
     calls: list[bool] = []
     real_fit = srcproject.fit_view
 
-    def spy_fit(mesh, tex, pic, alpha, name, yaws, *a, **k):  # noqa: ANN001
-        if name == "left":
-            calls.append(bool(k.get("by_region")))
-        return real_fit(mesh, tex, pic, alpha, name, yaws, *a, **k)
+    def front_fit(mesh, tex, pic, alpha, name, centre, scale, size):  # noqa: ANN001
+        return real_fit(mesh, tex, pic, alpha, name, [0.0], centre, scale, size, 0.0)   # the quad seen square
+
+    def spy_fit(mesh, tex, pic, alpha, name, yaws, centre, scale, size, *a, **k):  # noqa: ANN001
+        if name != "left":
+            return real_fit(mesh, tex, pic, alpha, name, yaws, centre, scale, size, *a, **k)
+        calls.append(bool(k.get("by_region")))
+        if not whole:
+            v = srcproject.View(name, 0.5)
+            v.info["refused"] = "silhouette match 0.700 is under 0.85"
+            return v
+        v = front_fit(mesh, tex, pic, alpha, name, centre, scale, size)
+        v.info["yaw"] = 90.0
+        return v
 
     def pose(mesh, tex, prepared, src, src_n, name, centre, scale, size, *a, **k):  # noqa: ANN001
         if name == "left":
             pic, alpha = prepared(src, src_n)
-            v = real_fit(mesh, tex, pic, alpha, name, [90.0], centre, scale, size, 0.0)
-            v.info["outline_by_region"] = {"rest": 0.9, "kept": 0.9}
+            v = front_fit(mesh, tex, pic, alpha, name, centre, scale, size)
+            v.info.update(yaw=90.0, outline_by_region={"rest": 0.9, "kept": 0.9})
             return v, {}
         v = srcproject.View(name, 0.5)
         v.info["refused"] = "the turn is ambiguous"
@@ -745,4 +756,7 @@ def test_a_view_painting_by_parts_still_tries_a_whole_turn_only_fit(monkeypatch:
     r = srcproject.paint(model(), soft_base(), picture(), {"left": picture()}, size=256, mode="full", category="humanoid")
     assert calls == [False]
     rec = r["metrics"]["srcproject_views"]["left"]
-    assert "outline_by_region" in rec or rec.get("turn_source") == "turn-only fit near the drawn turn"
+    if whole:
+        assert rec.get("turn_source") == "turn-only fit near the drawn turn" and "outline_by_region" not in rec
+    else:
+        assert "outline_by_region" in rec and rec.get("turn_source") != "turn-only fit near the drawn turn"
