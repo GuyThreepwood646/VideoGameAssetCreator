@@ -238,6 +238,7 @@ def stubbed(tmp_path, monkeypatch):
     monkeypatch.setattr(fd, "redraw", redraw)
     monkeypatch.setattr(fd, "fit_and_paint", fit_and_paint)
     monkeypatch.setattr(fd, "redraw_kept", lambda a, b: 0.9)
+    monkeypatch.setattr(fd, "line_up_drawn", lambda *a: None)  # the faked draws cannot be framed
     monkeypatch.setattr(fd, "image_instance", lambda sc: "b")
     monkeypatch.setattr(fd, "side_pictures", lambda sc: {})
     monkeypatch.setattr(fd.imaging, "glb_replace_images", lambda *a, **k: None)

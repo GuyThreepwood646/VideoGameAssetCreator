@@ -205,7 +205,9 @@ def test_a_photographic_look_asks_for_a_photograph_on_every_try():
     assert {p for _, p in plan} == {fd.CLOSEUP_PHOTO_PROMPT}
     p = fd.CLOSEUP_PHOTO_PROMPT
     assert "photograph" in p and "pores" in p and "hair strands" in p and "not a painting" in p and "painting style" not in p
-    assert "same face and features" in p and "same colours" in p and "plain flat grey background" in p
+    assert "same face and features" in p and "same colours" in p and "plain flat grey background" in p.lower()
+    # the framing is named as fixed; "head-and-shoulders" made the editor redraw the head in its own framing (PL-425)
+    assert "framing exactly as it is" in p and "head-and-shoulders" not in p
     assert fd.closeup_spare("realistic_pbr", True)[1] == p
 
 
