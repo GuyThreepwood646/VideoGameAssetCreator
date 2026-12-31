@@ -79,6 +79,7 @@ IDLE_UNLOAD_SECONDS = 60.0
 RELEASE_ESCALATE_SECONDS = 15.0
 RELEASE_STOP_SECONDS = 60.0
 RELEASE_GIVE_UP_SECONDS = 3600.0
+RELEASE_UNANSWERED_SECONDS = 600.0  # how long in a row the engine or the counters may stay silent
 STARTING_PREFIX = "Starting the graphics engine on "
 START_FAILED_PREFIX = "Could not start the graphics engine on "
 
@@ -1323,6 +1324,7 @@ class JobQueue:
         self.watches: dict[str, gpuwatch.CardWatch] = {}
         self._engine_bytes: dict[str, int] = {}
         self._releases: dict[str, asyncio.Task] = {}
+        self._engine_pids: dict[str, set[int]] = {}   # the engines as last seen
         self._owed: dict[str, str] = {}   # cards asked for while a job was on them: who, released again when it leaves
         self._buses: dict[str, str] = {}
         # Per card, minutes without work before an engine the app started is shut down (prefs.json; 0 = never).
@@ -2045,6 +2047,7 @@ class JobQueue:
             if luid is None or not engines[name]:
                 self.watches.pop(name, None)   # not seen: start afresh when it is
                 continue
+            self._engine_pids[name] = engines[name]
             usage = memory.get(luid, {})
             asked = self.watches.setdefault(name, gpuwatch.CardWatch()).see(usage, engines[name], sampler.outsider)
             out[name] = (sum(usage.get(p, 0) for p in engines[name]), asked)
@@ -2069,7 +2072,8 @@ class JobQueue:
 
     def _start_release(self, name: str, who: str) -> None:
         task = self._releases.get(name)
-        if task is not None:
+        if task is not None and not task.done():
+            log.info("graphics card %s: asked for again; the release starts over", name)
             task.cancel()
         if self.card_in_use(name):
             self._owed[name] = who   # its job may load the models again before it leaves
@@ -2085,50 +2089,69 @@ class JobQueue:
             log.info("graphics card %s: the job left it; releasing its %.1f GB for %s", name, held / GB, who)
             self._start_release(name, who)
 
+    def _engine_gone(self, name: str) -> bool:
+        """The engine seen on this card no longer exists. A slow engine is not gone."""
+        pids = self._engine_pids.get(name)
+        return bool(pids) and not any(psutil.pid_exists(pid) for pid in pids)
+
     async def _release_for(self, name: str, who: str) -> None:
         """Get the engine's memory off the card for another program: unload its models (the RAM cache stays, so they
         come back fast), then drop the cache too, then stop an engine the app started. ComfyUI acts on the request
-        after the graph it is running, before the next one, so nothing is interrupted."""
+        after the graph it is running, before the next one, so nothing is interrupted. An engine too busy to answer
+        is asked again for as long as its process exists, and nothing is stopped while it or its memory is unseen.
+        Every way out is logged."""
         client = self.clients[name]
-        async def running_now() -> tuple[set[str], bool]:
-            q = await client.queue_state()
+        async def running_now() -> tuple[set[str], bool] | None:
+            try:
+                q = await client.queue_state()
+            except Exception:  # noqa: BLE001  (slow or gone: told apart by its process)
+                return None
             return {entry[1] for entry in q.get("queue_running") or []}, bool(q.get("queue_pending"))
 
         t0 = time.monotonic()
-        try:
-            first, _ = await running_now()   # the graph that has to finish first
-        except Exception:  # noqa: BLE001  (the engine is gone, and its memory with it)
-            return
-        if not await client.free(keep_ram=True):
-            log.warning("graphics card %s: its engine did not take the request to unload", name)
-            return
-        step, idle_since = 1, None
+        before = await running_now()
+        first = before[0] if before else set()   # the graph that has to finish first
+        asked = await client.free(keep_ram=True)
+        if not asked:
+            log.warning("graphics card %s: its engine did not take the request to unload; asking again, for %s", name, who)
+        step, idle_since, silent_since = 1, None, None
         while time.monotonic() - t0 < RELEASE_GIVE_UP_SECONDS:
             await asyncio.sleep(gpuwatch.SAMPLE_SECONDS)
             held = self._engine_bytes.get(name)
-            if held is None:   # the counters or the engine are gone: nothing more is done blind
-                log.warning("graphics card %s: its memory can no longer be read; left as it is", name)
+            if self._engine_gone(name):
+                log.info("graphics card %s: its engine is gone, and its memory with it, for %s", name, who)
                 return
-            if held < gpuwatch.HOLDING_BYTES:
+            if held is not None and held < gpuwatch.HOLDING_BYTES:
                 log.info("graphics card %s: released in %.1f s (step %d), %.1f GB still held, for %s", name,
                          time.monotonic() - t0, step, held / GB, who)
                 return
-            try:
-                running, pending = await running_now()
-            except Exception:  # noqa: BLE001  (the engine went away: its memory went with it)
-                return
+            asked = asked or await client.free(keep_ram=True)
+            state = await running_now()
+            now = time.monotonic()
+            if held is None or state is None or not asked:
+                idle_since = None
+                silent_since = now if silent_since is None else silent_since
+                if now - silent_since >= RELEASE_UNANSWERED_SECONDS:
+                    log.warning("graphics card %s: gave up freeing it for %s: %s", name, who,
+                                "its memory cannot be read" if held is None else "its engine does not answer")
+                    return
+                continue
+            silent_since = None
+            running, pending = state
+            if before is None and not first:
+                first = running   # not seen at the start: the unload is taken after the first graph seen
             if first and running and not running & first:
-                log.info("graphics card %s: released between graphs after %.1f s, for %s", name, time.monotonic() - t0, who)
+                log.info("graphics card %s: released between graphs after %.1f s, for %s", name, now - t0, who)
                 return
             if running or pending:
                 idle_since = None
                 continue
-            now = time.monotonic()
             idle_since = now if idle_since is None else idle_since
             if step == 1 and now - idle_since >= RELEASE_ESCALATE_SECONDS:
                 log.info("graphics card %s: still holding %.1f GB; dropping its RAM cache too", name, held / GB)
-                await client.free()
-                step, idle_since = 2, now
+                if await client.free():
+                    step = 2
+                idle_since = now   # a refused request is repeated after the same wait
             elif step == 2 and now - idle_since >= RELEASE_STOP_SECONDS:
                 sup = self.supervisor
                 if sup is not None and sup.owned(name) and not self.card_in_use(name):
