@@ -1060,87 +1060,6 @@ def extract_opaque_hair_mesh(
 # --- H4 + H5: scalp map and hair-print lining ------------------------------------------------------------------------
 
 
-def _head_atlas(mesh: dict[str, np.ndarray], T: int, centre: np.ndarray, radius: float, gutter: int = sp.GUTTER_PX) -> sp.Atlas:
-    """Build an sp.Atlas over only triangles overlapping the head bounding box at full texture resolution T."""
-    v, f, vn = mesh["verts"], mesh["faces"], mesh["vnormals"]
-    tv = v[f]
-    head_tris = np.nonzero(
-        (tv.max(axis=1) >= centre - radius).all(axis=1)
-        & (tv.min(axis=1) <= centre + radius).all(axis=1)
-    )[0]
-    at = object.__new__(sp.Atlas)
-    at.T = T
-    at.shared = 0.0
-    at.pitch_m = 0.0
-    if len(head_tris) == 0:
-        at.cover = np.zeros((T, T), dtype=bool)
-        at.cover_ext = at.cover
-        at.idx = np.zeros(0, dtype=np.int64)
-        at.pos = np.zeros((0, 3), dtype=np.float64)
-        at.nrm = np.zeros((0, 3), dtype=np.float64)
-        at.is_gut = np.zeros(0, dtype=bool)
-        at.src = np.zeros(0, dtype=np.int64)
-        return at
-
-    uvp = face.uv_pixels(mesh["uv"], T)
-    ras = face.rasterise(uvp, np.zeros(len(uvp)), f, T, tris=head_tris)
-    cover = ras["tri"] >= 0
-    isl = np.flatnonzero(cover.ravel())
-    tri_flat = ras["tri"].ravel() if (gutter > 0 and isl.size) else None
-    tri_hit = ras["tri"][cover]
-    b_hit = ras["bary"][cover]
-    del ras
-    f_hit = f[tri_hit]
-    pos = b_hit[:, 0:1] * v[f_hit[:, 0]] + b_hit[:, 1:2] * v[f_hit[:, 1]] + b_hit[:, 2:3] * v[f_hit[:, 2]]
-    n = b_hit[:, 0:1] * vn[f_hit[:, 0]] + b_hit[:, 1:2] * vn[f_hit[:, 1]] + b_hit[:, 2:3] * vn[f_hit[:, 2]]
-    nrm = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    fh_u = f[head_tris]
-    area = 0.5 * np.linalg.norm(np.cross(v[fh_u[:, 1]] - v[fh_u[:, 0]], v[fh_u[:, 2]] - v[fh_u[:, 0]]), axis=1).sum()
-    at.cover = cover
-    at.cover_ext = cover
-    at.pitch_m = math.sqrt(area / max(isl.size, 1))
-    at.is_gut = np.zeros(isl.size, dtype=bool)
-    at.src = np.arange(isl.size)
-    at.idx, at.pos, at.nrm = isl, pos, nrm
-
-    if gutter > 0 and isl.size and tri_flat is not None:
-        src_img = np.where(cover, np.arange(T * T, dtype=np.int64).reshape(T, T), -1)
-        gsrc = imaging.dilate(src_img, cover, gutter)
-        del src_img
-        gi = np.flatnonzero(((gsrc >= 0) & ~cover).ravel())
-        if len(gi) > 0:
-            srcflat = gsrc.ravel()[gi]
-            t = tri_flat[srcflat]
-            del gsrc, tri_flat
-            p = np.stack([(gi % T) + 0.5, (gi // T) + 0.5], 1)
-            tv_px = uvp[f[t]]
-            d1, d2 = tv_px[:, 1] - tv_px[:, 0], tv_px[:, 2] - tv_px[:, 0]
-            det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
-            ok = np.abs(det) > 1e-9
-            safe = np.where(ok, det, 1.0)
-            rel = p - tv_px[:, 0]
-            b1 = (rel[:, 0] * d2[:, 1] - rel[:, 1] * d2[:, 0]) / safe
-            b2 = (d1[:, 0] * rel[:, 1] - d1[:, 1] * rel[:, 0]) / safe
-            b0 = 1.0 - b1 - b2
-            gpos = b0[:, None] * v[f[t, 0]] + b1[:, None] * v[f[t, 1]] + b2[:, None] * v[f[t, 2]]
-            gn = b0[:, None] * vn[f[t, 0]] + b1[:, None] * vn[f[t, 1]] + b2[:, None] * vn[f[t, 2]]
-            gn /= np.maximum(np.linalg.norm(gn, axis=1, keepdims=True), 1e-12)
-            lut = np.full(T * T, -1, dtype=np.int64)
-            lut[isl] = np.arange(isl.size)
-            own = lut[srcflat]
-            reach = sp.GUTTER_REACH_TEXELS * gutter * at.pitch_m
-            keep = ok & (own >= 0) & (np.linalg.norm(gpos - pos[np.maximum(own, 0)], axis=1) <= reach)
-            at.idx = np.concatenate([isl, gi[keep]])
-            at.pos = np.concatenate([pos, gpos[keep]])
-            at.nrm = np.concatenate([nrm, gn[keep]])
-            at.is_gut = np.concatenate([at.is_gut, np.ones(int(keep.sum()), dtype=bool)])
-            at.src = np.concatenate([at.src, own[keep]])
-            ext = cover.copy().reshape(-1)
-            ext[gi[keep]] = True
-            at.cover_ext = ext.reshape(T, T)
-    return at
-
-
 def build_scalp_lining(
     bald_mesh: dict[str, np.ndarray],
     bald_tex: np.ndarray,
@@ -1158,7 +1077,7 @@ def build_scalp_lining(
     tb = bald_tex.shape[0]
     cen_b = np.array([bald_frame.centre[0], bald_frame.eye_y, bald_frame.centre[1]], dtype=np.float64)
     iod_b = bald_frame.spacing
-    ab = bald_atlas if (bald_atlas is not None and bald_atlas.T == tb) else _head_atlas(bald_mesh, tb, cen_b, 3.6 * iod_b)
+    ab = bald_atlas if bald_atlas is not None else sp.Atlas(bald_mesh, tb)
     ah = hair_atlas if hair_atlas is not None else sp.Atlas(hair_mesh, hair_tex.shape[0])
 
     fd_b = face_forward(bald_frame)
@@ -1903,8 +1822,10 @@ def rebuild_closed_hair_skin(
     )
 
     cen = x_verts[f_tris].mean(axis=1)
-    _, jh = htree.query(cen, workers=_tree_workers(len(cen)))
-    sdc = ((cen - hpos[jh]) * hnrm[jh]).sum(axis=1)
+    # Unbounded query: the box-pruned tree could return a farther point, so use the whole bald surface.
+    ftree = cKDTree(ab.pos) if len(hpos) != len(ab.pos) else htree
+    _, jh = ftree.query(cen, workers=_tree_workers(len(cen)))
+    sdc = ((cen - ab.pos[jh]) * ab.nrm[jh]).sum(axis=1)
     gap_u = (close_radius_cells * cell_m + SKIN_HEAD_MAX_GAP_M) / real_b
     dq, _ = qtree.query(cen, distance_upper_bound=gap_u, workers=_tree_workers(len(cen)))
     is_head = (sdc < SKIN_HEAD_DROP_M / real_b) | (~np.isfinite(dq))
@@ -2402,10 +2323,6 @@ def _transfer_paint_with_atlas(
     t_size: int,
 ) -> tuple[np.ndarray, sp.Atlas]:
     """Sample src_tex onto dst_mesh's UV layout at t_size, returning (transferred_tex, dst_atlas)."""
-    from PIL import Image  # noqa: PLC0415
-
-    if src_tex.shape[0] > t_size:
-        src_tex = face.resize(src_tex, t_size, Image.LANCZOS)
     s, r_mat, t_vec = _align_mesh_to_target(src_mesh, dst_mesh)
     aligned = {
         "verts": s * (src_mesh["verts"] @ r_mat.T) + t_vec,
@@ -2641,12 +2558,8 @@ def run_own_hair(
 
     built_tex = face.read_rgb(built_tex_path)
     painted_raw = face.read_rgb(painted_tex_path)
-    src_t_size = int(built_tex.shape[0])
-    ship_tex = int(tex_size or min(max(src_t_size, 1024), 2048))
-    # Work at ship_tex (<= 2048) for hair maps so 4096 builds avoid 4x wasted work before final export downscaling.
-    t_size = min(src_t_size, ship_tex)
-    if built_tex.shape[0] != t_size:
-        built_tex = face.resize(built_tex, t_size, Image.LANCZOS)
+    t_size = int(built_tex.shape[0])
+    ship_tex = int(tex_size or min(max(t_size, 1024), 2048))
 
     cached_haired_atlas: sp.Atlas | None = None
     if haired_painted_glb is not None:
@@ -2734,7 +2647,7 @@ def run_own_hair(
     files: dict[str, Path] = {}
     piece_atlas, refit_piece_atlas = _build_updatable_atlas(piece, t_size)
     bald_tex = face.read_rgb(bald_tex_path)
-    bald_atlas = sp.Atlas(bald_mesh, min(bald_tex.shape[0], SKIN_BALD_ATLAS_SIZE))
+    bald_atlas = sp.Atlas(bald_mesh, bald_tex.shape[0])
     lining = build_scalp_lining(
         bald_mesh, bald_tex, fit.bald_frame, piece, col_res.texture, op_res.opacity, fit.real_b,
         bald_atlas=bald_atlas, hair_atlas=piece_atlas,

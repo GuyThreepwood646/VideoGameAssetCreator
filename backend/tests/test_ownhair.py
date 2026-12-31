@@ -1208,7 +1208,7 @@ def test_pl424_colour_hair_from_paint_skips_full_image_to_lab(monkeypatch):
     assert float(face.to_lab(col_res.texture[68:70, 44:46])[0, 0, 0]) < 32.0
 
 
-def test_pl424_run_own_hair_caps_work_tex_and_bald_atlas(monkeypatch, tmp_path):
+def test_pl424_run_own_hair_works_at_full_texture_size(monkeypatch, tmp_path):
     from PIL import Image
     import trimesh
 
@@ -1263,7 +1263,6 @@ def test_pl424_run_own_hair_caps_work_tex_and_bald_atlas(monkeypatch, tmp_path):
         return orig_init(self, mesh, T, gutter)
 
     monkeypatch.setattr(sp.Atlas, "__init__", _spy_init)
-    monkeypatch.setattr(ownhair, "SKIN_BALD_ATLAS_SIZE", 128)
 
     res = ownhair.run_own_hair(
         haired_glb,
@@ -1278,8 +1277,8 @@ def test_pl424_run_own_hair_caps_work_tex_and_bald_atlas(monkeypatch, tmp_path):
         include_tail_skin=False,
     )
     assert res["ran"] is True
-    # full_atlas runs at ship_tex (256), bald_atlas runs at SKIN_BALD_ATLAS_SIZE (128), never at 512.
-    assert atlas_sizes == [256, 128]
+    # Hair work and the bald atlas stay at the input size (512); only the shipped hair maps shrink to tex_size.
+    assert atlas_sizes == [in_size, in_size]
     # Output bald base_color keeps full input bald_tex resolution (512x512).
     with Image.open(res["files"]["base_color"]) as bim:
         assert bim.size == (in_size, in_size)
