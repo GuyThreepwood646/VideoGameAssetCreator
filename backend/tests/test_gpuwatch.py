@@ -358,11 +358,18 @@ def said(caplog):
 
 def test_a_slow_engine_is_still_asked_and_asked_again(settings, quick, caplog):
     caplog.set_level("INFO")
-    b = Slow("b", queue_fails=3, free_fails=2)
+    class Freeing(Slow):
+        async def free(self, keep_ram: bool = False) -> bool:
+            ok = await super().free(keep_ram)
+            if ok:
+                q._engine_bytes["b"] = 200 * M
+            return ok
+
+    b = Freeing("b", queue_fails=3, free_fails=2)
     q = make_queue(settings, b=b)
     q._engine_bytes["b"] = 8000 * M
-    release(q, lambda: q._engine_bytes.update(b=200 * M))
-    assert b.asked[:3] == [True, True, True] and "released in" in said(caplog)
+    release(q)
+    assert b.asked == [True, True, True] and "released in" in said(caplog)
 
 
 def test_an_engine_that_never_answers_is_given_up_on_aloud_and_not_stopped(settings, quick, caplog):
