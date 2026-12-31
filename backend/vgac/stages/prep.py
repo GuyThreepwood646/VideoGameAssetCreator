@@ -1442,7 +1442,8 @@ def own_hair_reach(sc: StageContext, files: dict[str, Any], body: Path, sources:
         body_mesh = face.load_mesh(body)
         if npz is None or body_mesh is None:
             return {}
-        piece = ownhair.piece_reach(np.load(npz)["verts"], body_mesh["verts"])
+        with np.load(npz) as hm:
+            piece = ownhair.piece_reach(hm["verts"], hm["tris"], body_mesh["verts"])
         db = getattr(sc, "db", None)
         hp = db.get(Version, str(sources["haired_prep_id"])) if db is not None and sources.get("haired_prep_id") else None
         haired = (((hp.metrics or {}).get("hair_detail") or {}).get("find") or {}).get("reach") if hp is not None else None

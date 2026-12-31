@@ -2490,17 +2490,19 @@ def _write_hair_glbs(
     _patch_hair_cutout_glb(with_hair_glb_path)
 
 
-def piece_reach(hair_verts: np.ndarray, body_verts: np.ndarray) -> float | None:
+def piece_reach(hair_verts: np.ndarray, hair_tris: np.ndarray, body_verts: np.ndarray) -> float | None:
     """How far down the hair piece reaches as a share of the figure's height from the top, measured like the hair
-    finder's reach (hair.py: the 2nd percentile low point), so the two can be compared: the piece is split off the
-    haired build and must keep its length (hair lying on the back and chest cannot be split off)."""
-    if len(hair_verts) == 0 or len(body_verts) == 0:
+    finder's reach (hair.py: the 2nd percentile of the hair triangles' centres), so the two can be compared: the piece is
+    split off the haired build and must keep its length (hair lying on the back and chest cannot be split off)."""
+    hv, bv = np.asarray(hair_verts, dtype=np.float64), np.asarray(body_verts, dtype=np.float64)
+    if len(hair_tris) == 0 or len(bv) == 0:
         return None
-    ys = np.concatenate([np.asarray(hair_verts, dtype=np.float64)[:, 1], np.asarray(body_verts, dtype=np.float64)[:, 1]])
+    ys = np.concatenate([hv[:, 1], bv[:, 1]])
     top, height = float(ys.max()), float(np.ptp(ys))
     if height <= 0:
         return None
-    return (top - float(np.percentile(np.asarray(hair_verts, dtype=np.float64)[:, 1], 2))) / height
+    centres_y = hv[np.asarray(hair_tris, dtype=np.int64)][:, :, 1].mean(axis=1)
+    return (top - float(np.percentile(centres_y, 2))) / height
 
 
 def run_own_hair(

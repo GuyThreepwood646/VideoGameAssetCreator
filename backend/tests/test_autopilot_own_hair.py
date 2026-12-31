@@ -216,6 +216,26 @@ def test_piece_reach_matches_the_finder_measure():
     from vgac import ownhair
 
     body = np.array([[0.0, 0.0, 0.0], [0.0, 1.8, 0.0]])
-    hair = np.array([[0.0, y, 0.0] for y in np.linspace(1.26, 1.8, 50)])
-    assert abs(ownhair.piece_reach(hair, body) - 0.3) < 0.01
-    assert ownhair.piece_reach(np.zeros((0, 3)), body) is None
+    hair = np.array([[0.0, y, 0.0] for y in np.linspace(1.26, 1.8, 51)])
+    tris = np.array([[i, i, i] for i in range(51)])
+    assert abs(ownhair.piece_reach(hair, tris, body) - 0.3) < 0.01
+    assert ownhair.piece_reach(hair, np.zeros((0, 3), dtype=int), body) is None
+
+
+def test_own_hair_reach_records_the_kept_share(tmp_path, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    from vgac import face
+    from vgac.stages import prep
+
+    hair = np.array([[0.0, y, 0.0] for y in np.linspace(1.35, 1.8, 46)], dtype=np.float32)
+    npz = tmp_path / "hair_mesh.npz"
+    np.savez(npz, verts=hair, tris=np.array([[i, i, i] for i in range(46)], dtype=np.int32))
+    monkeypatch.setattr(face, "load_mesh", lambda _p: {"verts": np.array([[0.0, 0.0, 0.0], [0.0, 1.8, 0.0]])})
+    haired = SimpleNamespace(metrics={"hair_detail": {"find": {"reach": 0.3}}})
+    sc = SimpleNamespace(db=SimpleNamespace(get=lambda _cls, vid: haired if vid == "hp" else None))
+    out = prep.own_hair_reach(sc, {"hair_mesh": npz}, tmp_path / "body.glb", {"haired_prep_id": "hp"})
+    assert abs(out["reach"] - 0.25) < 0.01
+    assert out["haired_reach"] == 0.3
+    assert abs(out["reach_kept"] - 0.833) < 0.02
+    assert prep.own_hair_reach(sc, {}, tmp_path / "body.glb", {"haired_prep_id": "hp"}) == {}
