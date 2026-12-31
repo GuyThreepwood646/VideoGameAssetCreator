@@ -88,7 +88,7 @@ def engines(monkeypatch):
             if err is not None:
                 raise err
             state["calls"].append({"view": view, "card": card, "seed": seed, "extra": extra, "src": src_name,
-                                   "lora": lora_strength, "start": t0, "end": time.monotonic()})
+                                   "lora": lora_strength, "start": t0, "end": time.monotonic(), "src_path": kw.get("src_path")})
         finally:
             state["active"].discard(view)
         raw = _rgba(sc.dir / f"{view}_raw.png")
@@ -297,3 +297,11 @@ def test_a_step_queued_during_the_front_view_gets_the_idle_card(tmp_path, engine
     assert lent_during_front == [None] and q.leases == {} and q.workers["b"].lent_to is None
     assert "has work waiting" in sc.metrics["cards"]["why"]
     assert {c["card"] for c in engines["calls"]} == {"a"}
+
+
+def test_both_cards_hand_the_start_picture_to_every_view_for_the_mirror_route(tmp_path, engines):
+    # PL-426: _generate_view mirrors quarter2 and right from this file; without it they would be drawn as before
+    run_views(tmp_path, (make_lease([]), ""))
+    v = by_view(engines["calls"])
+    assert v["quarter2"]["card"] == "b" and v["right"]["card"] == "b"
+    assert {k: v[k]["src_path"] for k in VIEWS} == {k: tmp_path / "concept.png" for k in VIEWS}

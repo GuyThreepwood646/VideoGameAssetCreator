@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from .. import bodymarks, buildpose, hair_sides, hairlib, handwork, library, quality, redo, reference, side_agree, steptime
 from ..db import Version
@@ -393,15 +394,31 @@ MIRROR_DRAWN = {"quarter2": "quarter", "right": "left"}
 MIRROR_DRAWN_ON = True
 
 
+_SIDE_WORDS = re.compile(r"\b(left|right)\b", re.IGNORECASE)
+
+
 def mirror_drawn_on(sc: StageContext) -> bool:
     chosen = (getattr(getattr(sc, "version", None), "params", None) or {}).get("mirror_drawn")
     return (MIRROR_DRAWN_ON if chosen is None else bool(chosen)) and _category(sc) == "humanoid"
 
 
-def _mirror_file(path: Path) -> None:
+def mirror_this_view(sc: StageContext, view: str, extra: str, references: list[str] | None,
+                     loras: list[dict[str, Any]] | None) -> bool:
+    """Whether this drawing goes the mirror route. Not when the words name a side (in the mirrored picture they would
+    mean the other one), and not with the person's own view LoRAs, which learned the character unmirrored and could pull
+    a one-sided feature back to its trained side (not tried on a card)."""
+    return (view in MIRROR_DRAWN and not references and not loras and not _SIDE_WORDS.search(extra or "")
+            and mirror_drawn_on(sc))
+
+
+def _mirror_file(path: Path, dest: Path | None = None) -> None:
+    """Mirror a picture left to right into dest (default: in place), upright first (EXIF orientation applied, as the
+    engine's loader does) and in RGB or RGBA."""
     with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
         out = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    out.save(path)
+    out.save(dest or path)
 
 
 async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, lora_strength: float, extra: str, base: float, span: float,
@@ -413,12 +430,11 @@ async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, 
     behind src_name; with it, a MIRROR_DRAWN view is drawn from its mirror image (mirror_drawn_on)."""
     name = name or view
     on = {"instance": instance} if instance else {}
-    mirrored = src_path is not None and view in MIRROR_DRAWN and not references and mirror_drawn_on(sc)
+    mirrored = src_path is not None and mirror_this_view(sc, view, extra, references, loras)
     tag = view
     if mirrored:
         flipped = sc.dir / f"{name}_mirror_src.png"
-        with Image.open(src_path) as im:
-            im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(flipped)
+        await asyncio.to_thread(_mirror_file, Path(src_path), flipped)
         src_name = await sc.stage_input(flipped, f"vgac_{sc.version.id[:8]}_{name}_mirror_src{'_' + instance if instance else ''}.png", **on)
         tag = MIRROR_DRAWN[view]
     prompt = view_prompt(tag, extra, _category(sc))
@@ -429,8 +445,8 @@ async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, 
         raw = await sc.download_image(entry, "save", sc.dir / f"{name}_raw.png", **on)
         await sc.download_image(entry, CUT_NODE, sc.dir / f"{name}.png", **on)
         if mirrored:
-            _mirror_file(raw)
-            _mirror_file(sc.dir / f"{name}.png")
+            await asyncio.to_thread(_mirror_file, raw)
+            await asyncio.to_thread(_mirror_file, sc.dir / f"{name}.png")
         res = await sc.finish_cutout(sc.dir / f"{name}.png", source=raw)
         return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats"), "mirror_drawn": mirrored}
     graph = angle_graph(src_name, prompt, seed, sc.prefix(f"{name}_{seed}"), lora_strength=lora_strength,
@@ -438,7 +454,7 @@ async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, 
     entry = await sc.comfy(graph, message=f"view {name}", base=base, span=span * 0.7, **on)
     raw = await sc.download_image(entry, "save", sc.dir / f"{name}_raw.png", **on)
     if mirrored:
-        _mirror_file(raw)
+        await asyncio.to_thread(_mirror_file, raw)
     res = await sc.cutout(raw, name, base=base + span * 0.7, span=span * 0.3, **on)
     return {"raw": raw, "cutout": res["cutout"], "white": res["white"], "stats": res.get("stats"), "mirror_drawn": mirrored}
 

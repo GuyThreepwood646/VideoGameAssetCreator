@@ -85,3 +85,20 @@ def test_the_two_job_path_mirrors_the_raw_picture_before_its_cutout(tmp_path):
     assert sc.cutouts == ["quarter2"] and prompt_of(sc.graphs[0]) == qwen_edit.view_prompt("quarter", "", "humanoid")
     raw = np.asarray(Image.open(files["raw"]))
     assert raw[:, -2:, 0].min() == 255 and raw[:, :2, 0].max() == 0
+
+
+def test_words_naming_a_side_and_the_persons_own_loras_keep_the_view_unmirrored(tmp_path):
+    for extra, loras in (("a shield on her Left arm", None), ("", [{"file": "VGAC/mine/x.safetensors", "value": 1.0}])):
+        sc = MirrorSC(tmp_path, {})
+        files = asyncio.run(turnaround._generate_view(sc, "in.png", "quarter2", 7, 0.9, extra, 0.0, 0.1, loras=loras,
+                                                      src_path=start_picture(tmp_path)))
+        assert not files["mirror_drawn"] and sc.graphs[0]["img"]["inputs"]["image"] == "in.png"
+    sc, files = run(tmp_path, "quarter2")            # other words (the recipe's style suffix) still mirror
+    assert files["mirror_drawn"]
+
+
+def test_the_mirrored_start_picture_is_staged_per_card(tmp_path):
+    sc = MirrorSC(tmp_path, {})
+    asyncio.run(turnaround._generate_view(sc, "in.png", "right", 7, 0.9, "", 0.0, 0.1, instance="b",
+                                          src_path=start_picture(tmp_path)))
+    assert list(sc.staged) == [f"vgac_{'v' * 8}_right_mirror_src_b.png"]
