@@ -13,7 +13,8 @@ The head (headframe.head_region) keeps A. Card work is the six redraws; everythi
 
 Two cards (_draw_views): the views of one group, and each round of UP_DOWN_ROUNDS, are drawn from the same texture, so
 when the queue lends a second card that is idle with nothing waiting (in the app's queue or its engine's own) they are
-drawn on both at once, the card borrowed again for each view so a person's job never waits more than one redraw. What
+drawn on both at once, the card borrowed again for each view so a person's job waits at most for one view's redraw
+(both its seeds when the first fails the check). What
 is kept of each redraw is worked out while the cards draw the next ones; the redraws are laid in the fixed view order,
 so the result is the same on one card or two (up to the cards' own noise).
 
@@ -621,6 +622,9 @@ async def _second_card(sc: Any, home: str) -> tuple[Any, str]:
         busy = bool(q.get("queue_running") or q.get("queue_pending"))
     except Exception:  # noqa: BLE001  (no answer: do not draw there)
         busy = True
+    except BaseException:   # a stop while asking: the card goes back at once
+        await lease.end()
+        raise
     if busy:
         await lease.end()
         return None, f"the {lease.gpu} has other work in its engine"
@@ -633,14 +637,16 @@ async def _draw_views(sc: Any, home: str, client: Any, todo: list[tuple[str, mod
     """Draw the renders in todo (independent of each other): on `client`, the card `home`, one after another, and with
     two or more, on a second card at the same time while one can be borrowed (_second_card, asked again before each
     view it takes). draw(client, name, render) -> (picture or None, tries); keep_one(render, picture) -> Redraw runs in
-    a thread while the cards draw on. A view the second card could not finish (taken back, its engine gone) is drawn on
-    the home card. Returns, per name: (picture, tries, the kept Redraw or None, the second card's name or None).
-    second gathers {"views": [names drawn there], "note": the last reason one was not lent}."""
+    a thread while the cards draw on. Anything but a stop going wrong on the second card (taken back, its engine gone,
+    an engine error) hands the card back and the view is drawn on the home card. Returns, per name: (picture, tries,
+    the kept Redraw or None, the second card's name or None). second["note"] keeps the last reason the second card
+    was not used or gave a view back."""
     from .jobs import JobCancelled, is_engine_lost  # noqa: PLC0415
 
     pending = list(todo)
     drawn: dict[str, tuple[np.ndarray | None, list[dict[str, Any]], str | None]] = {}
     keeps: dict[str, asyncio.Future] = {}
+    lent_drawing = False
 
     def done(name: str, render: modelviews.Render, picture: np.ndarray | None, tries: list[dict[str, Any]],
              gpu: str | None) -> None:
@@ -655,6 +661,7 @@ async def _draw_views(sc: Any, home: str, client: Any, todo: list[tuple[str, mod
             done(name, render, picture, tries, None)
 
     async def lent() -> None:
+        nonlocal lent_drawing
         while pending:
             lease, why = await _second_card(sc, home)
             if lease is None:
@@ -664,36 +671,51 @@ async def _draw_views(sc: Any, home: str, client: Any, todo: list[tuple[str, mod
                 await lease.end()
                 return
             name, render = pending.pop(0)
+            lent_drawing = True
             try:
                 picture, tries = await draw(lease.client, name, render)
             except BaseException as e:
-                if isinstance(e, (JobCancelled, asyncio.CancelledError)) or not (lease.revoked or is_engine_lost(e)):
-                    await lease.end(interrupt=True)
+                # Our prompt, if any is left on that card, is taken off it whatever happened.
+                await lease.end(interrupt=True)
+                if isinstance(e, (JobCancelled, asyncio.CancelledError)):
                     raise
-                second["note"] = (f"{lease.revoked_reason or f'the graphics engine on {lease.gpu} stopped answering'},"
-                                  f" so {name} was drawn on the job's card")
-                await lease.end()
+                gone = (lease.revoked_reason
+                        or (f"the graphics engine on {lease.gpu} stopped answering" if is_engine_lost(e)
+                            else f"the {lease.gpu} failed ({str(e)[:100]})"))
+                log.warning("body redraw %s on %s: %s; drawing it on the job's card", name, lease.gpu, gone)
+                second["note"] = f"{gone}, so {name} was drawn on the job's card"
                 pending.insert(0, (name, render))
                 return
+            finally:
+                lent_drawing = False
             await lease.end()
-            second.setdefault("views", []).append(name)
             done(name, render, picture, tries, lease.gpu)
 
-    tasks = [asyncio.ensure_future(at_home())]
+    home_task = asyncio.ensure_future(at_home())
+    tasks = [home_task]
     if len(pending) >= 2:
         tasks.append(asyncio.ensure_future(lent()))
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-        for t in tasks:
-            if t.done() and t.exception() is not None:
-                raise t.exception()
-        await asyncio.gather(*tasks)
-        if pending:     # the second card gave up a view after the home card had finished
+        running = set(tasks)
+        while running:
+            finished, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for t in finished:
+                t.result()      # raises what the task raised
+            if home_task.done() and running and not lent_drawing and not pending:
+                # Everything is drawn: a borrow still under way is not waited for (its lease is handed back).
+                for t in running:
+                    t.cancel()
+                await asyncio.gather(*running, return_exceptions=True)
+                running = set()
+        if pending:     # the second card gave a view back after the home card had finished
             await at_home()
         kept = {name: await f for name, f in keeps.items()}
     except BaseException:
-        for t in [*tasks, *keeps.values()]:
+        rest = [*tasks, *keeps.values()]
+        for t in rest:
             t.cancel()
+        # Wait for them, so each one's prompt is off its card and its lease handed back before this returns.
+        await asyncio.gather(*rest, return_exceptions=True)
         raise
     return {name: (picture, tries, kept.get(name), gpu) for name, (picture, tries, gpu) in drawn.items()}
 
@@ -801,9 +823,11 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     down_cov = np.zeros(len(atlas.idx))
     second: dict[str, Any] = {}
 
-    def record(tries: list[dict[str, Any]], picture: Any, gpu: str | None) -> dict[str, Any]:
+    def record(name: str, tries: list[dict[str, Any]], picture: Any, gpu: str | None) -> dict[str, Any]:
         nonlocal card
-        card += sum(t["seconds"] for t in tries)
+        card += sum(t["seconds"] for t in tries)   # card time over both cards: more than the wall time with two
+        if gpu:
+            second.setdefault("views", []).append(name)
         return {"tries": tries, "used": picture is not None, **({"card": gpu} if gpu else {})}
 
     async def draw_level(client_: Any, name: str, render: modelviews.Render) -> tuple[np.ndarray | None, list]:
@@ -838,7 +862,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
             added = []
             for name, _ in todo:
                 picture, tries, red, gpu = got[name]
-                views[name] = record(tries, picture, gpu)
+                views[name] = record(name, tries, picture, gpu)
                 if red is not None:
                     redraws.append(red)
                     added.append(red)
@@ -876,7 +900,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
                 added_ud: list[tuple[Redraw, bool]] = []
                 for name, _ in todo:
                     picture, tries, red, gpu = got[name]
-                    up_down_views[name] = record(tries, picture, gpu)
+                    up_down_views[name] = record(name, tries, picture, gpu)
                     if red is not None:
                         is_up = cams[name][1]
                         (up_redraws if is_up else down_redraws).append(red)

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from vgac import bodybake, face, headframe, modelviews
+from vgac.comfy import ComfyError
 from vgac.stages import face_detail
 
 from tests.test_bodybake import _setup
@@ -32,7 +33,7 @@ class _Lease:
         self.ended, self.interrupted = True, self.interrupted or interrupt
 
 
-def _run(tmp_path, monkeypatch, sub, leases, fail_on_second=None):
+def _run(tmp_path, monkeypatch, sub, leases, fail_on_second=None, fail_at_home=None):
     """One clean-up body step on the three-panel figure. leases: what each borrow returns (None: no card).
     Returns (the redraws' texture, metrics, draws as (name, on the second card), the most drawn at once)."""
     (tmp_path / sub).mkdir()
@@ -61,6 +62,9 @@ def _run(tmp_path, monkeypatch, sub, leases, fail_on_second=None):
         now["n"] += 1
         now["max"] = max(now["max"], now["n"])
         try:
+            if not lent and fail_at_home is not None and name == fail_at_home:
+                await asyncio.sleep(0.02)   # fails while the second card is still drawing
+                raise ComfyError("the redraw produced no picture")
             await asyncio.sleep(0.05)
             if lent and fail_on_second is not None:
                 fail_on_second(client)
@@ -79,7 +83,7 @@ def _run(tmp_path, monkeypatch, sub, leases, fail_on_second=None):
 
     monkeypatch.setattr(face, "save_rgb", spy)
     asyncio.run(asyncio.wait_for(bodybake.run(sc, tmp_path / sub / "m.glb", maps, maps, kept, 0.0), 120))
-    return saved["from_redraws.png"], sc.metrics["body_from_model"], draws, now["max"], kept["body"]
+    return saved.get("from_redraws.png"), sc.metrics["body_from_model"], draws, now["max"], kept.get("body")
 
 
 def test_two_cards_draw_at_once_and_give_the_one_card_result(tmp_path, monkeypatch):
@@ -109,7 +113,7 @@ def test_a_second_card_with_work_in_its_engine_is_handed_back(tmp_path, monkeypa
     assert used and all(not lease.interrupted for lease in used)
 
 
-@pytest.mark.parametrize("how", ["engine lost", "taken back"])
+@pytest.mark.parametrize("how", ["engine lost", "taken back", "engine error"])
 def test_a_view_the_second_card_cannot_finish_is_drawn_on_the_jobs_card(tmp_path, monkeypatch, how):
     leases = [_Lease() for _ in range(10)]
 
@@ -118,6 +122,8 @@ def test_a_view_the_second_card_cannot_finish_is_drawn_on_the_jobs_card(tmp_path
         if how == "taken back":
             lease.revoked, lease.revoked_reason = True, "RTX 3080 was turned off"
             raise RuntimeError("stopped")
+        if how == "engine error":
+            raise ComfyError("out of memory")
         raise ConnectionRefusedError("gone")
 
     one, *_ = _run(tmp_path, monkeypatch, "ref", [])
@@ -128,3 +134,32 @@ def test_a_view_the_second_card_cannot_finish_is_drawn_on_the_jobs_card(tmp_path
     assert home == sorted(["front", "quarter", "quarter2", "left", "right", "back",
                            "above_front", "below_back", "above_back", "below_front"])
     assert np.array_equal(one, two)
+
+
+def test_a_home_card_error_takes_the_second_cards_prompt_off_and_hands_it_back(tmp_path, monkeypatch):
+    leases = [_Lease() for _ in range(10)]
+    _, m, draws, _, _ = _run(tmp_path, monkeypatch, "homefail", leases, fail_at_home="quarter")
+    assert m["applied"] is False and "failed" in m["why"]
+    assert ("quarter2", True) in draws
+    used = [lease for lease in leases if lease.ended or lease is leases[0]]
+    assert all(lease.ended for lease in used) and any(lease.interrupted for lease in used)
+
+
+def test_a_stop_while_the_second_cards_engine_is_asked_hands_it_back(monkeypatch):
+    lease = _Lease()
+
+    async def slow():
+        await asyncio.sleep(10)
+
+    lease.client = SimpleNamespace(queue_state=slow)
+    monkeypatch.setattr(face_detail, "borrow_card", lambda sc, home, step: asyncio.sleep(0, result=(lease, "")))
+
+    async def go():
+        t = asyncio.ensure_future(bodybake._second_card(SimpleNamespace(), "home"))
+        await asyncio.sleep(0.05)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    asyncio.run(asyncio.wait_for(go(), 30))
+    assert lease.ended
