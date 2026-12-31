@@ -844,24 +844,74 @@ def _camera(centre: np.ndarray, yaw: float, scale: float, size: int, tilt: float
     return face.Camera(target=centre, yaw_deg=float(yaw), scale=scale, size=size, tilt_deg=float(tilt), lens_mm=lens)
 
 
+# A person's drawn side view often changes the arm pose (bent elbows, hands raised where the model holds its arms out), so
+# its whole outline matches under MIN_IOU though its torso, legs and head fit (the realistic knight's four side views,
+# 0.78 to 0.85, PL-427). Such a view (fit_view's by_region) is judged after its flow warp with the parts whose outlines
+# disagree left out: the model-only and picture-only areas, opened by REGION_OPEN of the figure's height (thin slivers
+# along an outline are not a part), grown by REGION_MARGIN. The rest must match at MIN_IOU and hold REGION_KEEP of the
+# model's figure; only the rest paints. A wrong turn disagrees all over and keeps too little.
+REGION_FLOOR = 0.75      # the whole outline match below which a view is refused outright
+REGION_OPEN = 0.015
+REGION_MARGIN = 0.04
+REGION_KEEP = 0.85
+REGION_N = 512           # the size the parts are found at
+REGION_VIEWS = ("quarter", "quarter2", "left", "right")  # the back keeps MIN_IOU: 20 to 30 degrees off, it still fits by parts
+
+
+def outline_by_region(model: np.ndarray, picture: np.ndarray, bar: float) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """The parts of a view that may paint when its whole outline misses the bar: (keep mask at the masks' size, or None
+    when the view is refused; record with the rest's match, the share of the model's figure kept and, refused, why)."""
+    from scipy import ndimage as ndi
+
+    n = model.shape[0]
+    k = min(REGION_N, n)
+    rm = small(model.astype(np.float64), k) > 0.5
+    pm = small(picture.astype(np.float64), k) > 0.5
+    ys = np.nonzero(rm)[0]
+    if ys.size == 0 or not pm.any():
+        return None, {"why": "the model or the picture is empty"}
+    h = float(ys.max() - ys.min())
+
+    def disc(r: float) -> np.ndarray:
+        r = max(1, int(round(r)))
+        y, x = np.mgrid[-r:r + 1, -r:r + 1]
+        return x * x + y * y <= r * r
+
+    parts = ndi.binary_opening(rm ^ pm, structure=disc(REGION_OPEN * h))
+    keep = ~ndi.binary_dilation(parts, structure=disc(REGION_MARGIN * h))
+    rest = iou(rm & keep, pm & keep)
+    kept = float((rm & keep).sum()) / max(int(rm.sum()), 1)
+    rec: dict[str, Any] = {"whole_after_flow": round(iou(rm, pm), 4), "rest": round(rest, 4), "kept": round(kept, 4)}
+    if kept < REGION_KEEP:
+        rec["why"] = f"the parts that agree hold only {kept:.0%} of the figure (under {REGION_KEEP:.0%})"
+    elif rest < bar:
+        rec["why"] = f"the parts that agree match only {rest:.3f} once warped (under {bar})"
+    if "why" in rec:
+        return None, rec
+    return (_rs(keep.astype(np.float64), n, n) > 0.5 if k != n else keep), rec
+
+
 def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alpha: np.ndarray, name: str,
              yaws: list[float], centre: np.ndarray, scale: float, size: int = SIZE, min_iou: float = MIN_IOU,
              use_flow: bool = True, log: Callable[[str], None] | None = None,
              outlines: dict[tuple[float, int], np.ndarray] | None = None, tilt: float = 0.0,
-             lens: float | None = None) -> View:
+             lens: float | None = None, by_region: bool = False) -> View:
     """Find the camera turn (among yaws), the picture's similarity fit and its flow warp; refuse what does not fit.
+    by_region: a view whose whole outline matches under min_iou (but at least REGION_FLOOR) is judged part by part after
+    its flow warp instead (outline_by_region), and paints only the parts that agree.
     `outlines` is a store of the model's outline per (turn, size) shared by the views of one paint() call: two pictures
     searching the same turns draw the model once. `tilt` and `lens` (WP-61) give the camera the picture was taken from;
     the defaults are the old orthographic camera.
     Its lookups at full size run by chunks on the shared threads (chunked): the same bytes, about four times sooner."""
     with chunked():
-        return _fit_view(mesh, tex, pic, alpha, name, yaws, centre, scale, size, min_iou, use_flow, log, outlines, tilt, lens)
+        return _fit_view(mesh, tex, pic, alpha, name, yaws, centre, scale, size, min_iou, use_flow, log, outlines, tilt, lens,
+                         by_region)
 
 
 def _fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alpha: np.ndarray, name: str,
               yaws: list[float], centre: np.ndarray, scale: float, size: int, min_iou: float, use_flow: bool,
               log: Callable[[str], None] | None, outlines: dict[tuple[float, int], np.ndarray] | None, tilt: float,
-              lens: float | None) -> View:
+              lens: float | None, by_region: bool = False) -> View:
     """fit_view, inside chunked()."""
     v = View(name, VIEW_WEIGHT.get(name, 0.5))
     n = min(FIT_N, size)
@@ -950,7 +1000,7 @@ def _fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alp
         v.info["turn_by_colour"] = {"here": round(lds[best_y], 2), "elsewhere": round(min(far), 2)}
     if spread > 90.0 and best_corr < 0.05 and not by_colour:
         v.info["refused"] = f"the turn is ambiguous (the outline fits over {spread:.0f} degrees)"
-    elif fit["iou"] < min_iou:
+    elif fit["iou"] < min_iou and not (by_region and fit["iou"] >= REGION_FLOOR):
         v.info["refused"] = f"silhouette match {fit['iou']:.3f} is under {min_iou}"
     if "refused" in v.info:
         if log:
@@ -1010,6 +1060,16 @@ def _fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alp
     del q_use
     v.pic_aligned, v.pic_affine, v.alpha_img = a_use, a_aff, al_use
     v.valid = rm & (al_use > 0.5)
+    if fit["iou"] < min_iou:  # by_region: only the parts whose outlines agree once warped may paint (outline_by_region)
+        keep, rec = outline_by_region(rm, al_use > 0.5, min_iou)
+        v.info["outline_by_region"] = rec
+        if keep is None:
+            v.info["refused"] = (f"silhouette match {fit['iou']:.3f} is under {min_iou}, and {rec['why']}")
+            if log:
+                log(f"view {name}: refused, {v.info['refused']}")
+            release_view(v)
+            return v
+        v.valid &= keep
     r = max(2, size // 340)
     v.feather = v.feather0 = np.clip(face.blur(face.erode(v.valid, r).astype(np.float64), r * 0.8) / 0.9, 0.0, 1.0)
     v.size = size
@@ -3058,7 +3118,7 @@ def _pose_fit(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared"
               lenses: list[float | None] | None = None, prior: float | None = None, window: float = PRIOR_DEG,
               keep: int = 3, turn_limit: tuple[float, float] | None = None, breadth: int = 1,
               half_turn_ref: float | None = None,
-              outline_cache: dict | None = None) -> tuple["View | None", dict[str, Any]]:
+              outline_cache: dict | None = None, by_region: bool = False) -> tuple["View | None", dict[str, Any]]:
     """WP-61: the pose search (turn, tilt, lens) for one picture, then the D2 check, then the fit at the picked pose.
     hint: the turn the view is meant to be seen from; the search covers turns within POSE_HINT_DEG of it (None: all turns).
     prior: the turn the picture is expected at, window: how far from it a pose still agrees (_settle_by_prior); the
@@ -3069,7 +3129,7 @@ def _pose_fit(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared"
     otherwise it is ok, or refused for D2 (the reason names the rival) or for its silhouette."""
     picked = _pose_pick(mesh, tex, prepared, src, src_n, name, centre, scale, min_iou, atlas_job, log, hint, turns, tilts,
                         lenses, prior, window, keep, turn_limit, breadth, half_turn_ref, outline_cache)
-    return _pose_view(mesh, tex, prepared, src, src_n, name, centre, scale, size, min_iou, log, picked)
+    return _pose_view(mesh, tex, prepared, src, src_n, name, centre, scale, size, min_iou, log, picked, by_region)
 
 
 def _pose_pick(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared", src: Any, src_n: int | None, name: str,
@@ -3153,7 +3213,7 @@ def _pose_pick(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared
 
 def _pose_view(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared", src: Any, src_n: int | None, name: str,
                centre: np.ndarray, scale: float, size: int, min_iou: float, log: Callable[[str], None] | None,
-               picked: tuple[Any, dict[str, Any], str | None]) -> tuple["View | None", dict[str, Any]]:
+               picked: tuple[Any, dict[str, Any], str | None], by_region: bool = False) -> tuple["View | None", dict[str, Any]]:
     """_pose_fit's second half: the picture fitted at the pose _pose_pick chose, or the refused view."""
     top, rec, refuse_why = picked
     if top is None:
@@ -3167,7 +3227,7 @@ def _pose_view(mesh: dict[str, np.ndarray], tex: np.ndarray, prepared: "Prepared
     pic, alpha = prepared(src, src_n)
     t_f = time.time()
     v = fit_view(mesh, tex, pic, alpha, name, [float(top.turn)], centre, scale, size, min_iou, log=log,
-                 tilt=top.tilt, lens=top.lens)
+                 tilt=top.tilt, lens=top.lens, by_region=by_region)
     if isinstance(rec.get("seconds"), dict):
         rec["seconds"]["fit"] = round(time.time() - t_f, 2)
     v.info["turn_source"] = "pose search"
@@ -3294,14 +3354,16 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines)
         if name in INTENDED_TURN:  # WP-61: a drawn view is searched near the turn it is seen from, at the picture's camera
             bar = drawn_view_bar(category, bar)
+            parts = category == "humanoid" and name in REGION_VIEWS  # a person's side view may paint by parts (outline_by_region)
             _, prec, _ = picture_pick_job.result()   # height and lens: the drawn views keep the step 1 picture's camera
             near = prec.get("tilt") is not None
             pv, _ = _pose_fit(mesh, tex, prepared, src, pic_n, name, centre, scale, size, bar, atlas_job, log, INTENDED_TURN[name],
                               tilts=[float(prec["tilt"]) + d for d in (-20.0, -10.0, 0.0, 10.0, 20.0)] if near else None,
                               lenses=[prec.get("lens")] if near else None, prior=INTENDED_TURN[name],
-                              window=DRAWN_PRIOR_DEG, keep=1, outline_cache=pose_outlines)  # expected at the turn it was drawn at; best coarse pose only
+                              window=DRAWN_PRIOR_DEG, keep=1, outline_cache=pose_outlines, by_region=parts)  # expected at the turn it was drawn at; best coarse pose only
             if pv is None:  # the search failed outright: today's turn-only fit, logged by _pose_fit
-                return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines)
+                return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines,
+                                by_region=parts)
             if pv.ok or not _silhouette_refused(pv):  # a D2 or expected-turn refusal stands
                 return pv
             # The searched pose misses the outline: today's turn-only fit, over the turns within DRAWN_PRIOR_DEG of the
@@ -3310,7 +3372,8 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             near_yaws = [y for y in yaws if _angdiff(float(y), INTENDED_TURN[name]) <= DRAWN_PRIOR_DEG]
             if not near_yaws:
                 return pv
-            tv = fit_view(mesh, tex, p_, a_, name, near_yaws, centre, scale, size, bar, log=log, outlines=outlines)
+            tv = fit_view(mesh, tex, p_, a_, name, near_yaws, centre, scale, size, bar, log=log, outlines=outlines,
+                          by_region=parts)
             # fit_view settles its turn a little past the turns it is given: the result must still be inside the window
             if not tv.ok or _angdiff(float(tv.info.get("yaw", 1e9)), INTENDED_TURN[name]) > DRAWN_PRIOR_DEG:
                 return pv

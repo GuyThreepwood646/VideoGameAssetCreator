@@ -635,3 +635,60 @@ def test_trim_kept_views_releases_dropped_views() -> None:
         assert dropped.raster is None
         assert dropped.feather is None and dropped.feather0 is None
         assert dropped.gate_ag is None and dropped.gate_fs is None
+
+
+def _figure(n: int = 512, arm: str = "out", shift: int = 0) -> np.ndarray:
+    """A standing figure's outline: head, torso, two legs and one arm, held out to the side or raised above the head."""
+    ys, xs = np.mgrid[0:n, 0:n] + 0.5
+    xs = xs - shift
+    m = (np.hypot(xs - 256, ys - 70) < 30)                                   # head
+    m |= (np.abs(xs - 256) < 55) & (ys > 100) & (ys < 280)                   # torso
+    m |= (np.abs(xs - 228) < 22) & (ys >= 280) & (ys < 480)                  # legs
+    m |= (np.abs(xs - 284) < 22) & (ys >= 280) & (ys < 480)
+    if arm == "out":
+        m |= (xs > 300) & (xs < 480) & (np.abs(ys - 130) < 14)
+    else:
+        m |= (np.abs(xs - 330) < 14) & (ys > 0) & (ys < 120)
+    return m
+
+
+def test_a_view_whose_arm_disagrees_paints_by_parts() -> None:
+    """PL-427: a side view drawn with the arm raised where the model holds it out misses the whole outline bar, but its
+    other parts match: it is kept, and the parts round both arms do not paint."""
+    model_m, pic_m = _figure(arm="out"), _figure(arm="up")
+    assert srcproject.iou(model_m, pic_m) < srcproject.MIN_IOU
+    keep, rec = srcproject.outline_by_region(model_m, pic_m, srcproject.MIN_IOU)
+    assert keep is not None, rec
+    assert rec["rest"] >= srcproject.MIN_IOU and rec["kept"] >= srcproject.REGION_KEEP
+    assert not keep[130, 400] and not keep[40, 330]       # the model's arm and the drawn arm
+    assert keep[200, 256] and keep[400, 228] and keep[70, 256]   # torso, leg, head
+
+
+def test_a_view_that_disagrees_all_over_is_still_refused() -> None:
+    """A picture off by a large shift (as a wrong turn is) disagrees everywhere: too little of the figure is left."""
+    keep, rec = srcproject.outline_by_region(_figure(), _figure(shift=40), srcproject.MIN_IOU)
+    assert keep is None and "figure" in rec["why"]
+
+
+def test_a_thin_offset_along_the_outline_is_not_a_part() -> None:
+    """A few pixels of offset all round (what the flow leaves) are not cut out as a part: the view is judged whole."""
+    keep, rec = srcproject.outline_by_region(_figure(), _figure(shift=3), srcproject.MIN_IOU)
+    assert keep is not None and rec["kept"] == 1.0
+
+
+def test_only_a_persons_side_views_may_paint_by_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """by_region goes to the four side views of a humanoid only: never the back, the pictures, or another category."""
+    asked: dict[tuple[str | None, str], bool] = {}
+    real = srcproject.fit_view
+
+    def spy(mesh, tex, pic, alpha, name, yaws, *a, **k):  # noqa: ANN001
+        asked[(cat, name)] = asked.get((cat, name), False) or bool(k.get("by_region"))
+        return real(mesh, tex, pic, alpha, name, yaws, *a, **k)
+
+    monkeypatch.setattr(srcproject, "fit_view", spy)
+    views = {n: picture() for n in ("quarter", "left", "back")}
+    for cat in ("humanoid", "quadruped"):
+        srcproject.paint(model(), soft_base(), picture(), views, size=256, mode="full", category=cat)
+    assert asked[("humanoid", "quarter")] and asked[("humanoid", "left")]
+    assert not asked[("humanoid", "back")] and not asked[("humanoid", "picture")]
+    assert not any(v for (c, _), v in asked.items() if c == "quadruped")
