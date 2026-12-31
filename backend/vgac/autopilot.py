@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from . import change_words, check_tiers, compose, guidance, headbake, meshgeom, partial, pipeline, quality, redo
+from . import change_words, check_tiers, compose, guidance, meshgeom, partial, pipeline, quality, redo
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Version, _iso, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
 from .jobs import active_queue
@@ -471,155 +471,6 @@ def _draw_again(aid: str, params: dict[str, Any], stages_done: list[str]) -> str
     return pairs[0]["version"]["id"]
 
 
-def _ancestor(db: Any, v: Version | None, stage: str) -> Version | None:
-    """Walk parent_version_id from `v` to find the nearest ancestor in `stage`, or None."""
-    seen: set[str] = set()
-    cur = v
-    while cur is not None and cur.id not in seen:
-        seen.add(cur.id)
-        if cur.stage == stage:
-            return cur
-        cur = db.get(Version, cur.parent_version_id) if cur.parent_version_id else None
-    return None
-
-
-# The own-hair piece is split off the haired build, and hair lying on the back and chest cannot be split off: on long
-# hair the piece came out cut at the chin, a smooth shell with holes (PL-434). The companion runs only when the hair
-# finder measured the hair ending by the shoulders (hair.py: the shoulder line is 0.18 of the height from the top).
-OWN_HAIR_REACH_MAX = 0.2
-# The companion is kept only when its piece keeps this share of the haired build's hair length (own_hair.reach_kept).
-OWN_HAIR_KEPT_MIN = 0.85
-
-
-def _hair_reach(v: Version) -> float | None:
-    """How far down the hair reaches as a share of the height from the top (hair_detail's finder), or None."""
-    reach = (((v.metrics or {}).get("hair_detail") or {}).get("find") or {}).get("reach")
-    return float(reach) if isinstance(reach, (int, float)) else None
-
-
-def _needs_own_hair_companion(db: Any, a: Asset, v: Version, state: dict[str, Any]) -> tuple[bool, Version | None, Version | None]:
-    """True when a finished humanoid clean-up should automatically build a bald + own-hair companion:
-    own_hair_piece is not turned off, this build is not already bald/own-hair, head_bake skipped specifically
-    because hair hangs over the face, the hair was measured ending by the shoulders, and this version has not
-    already triggered a companion in this run."""
-    if a.category != "humanoid" or v.stage != "prep" or v.status != "done":
-        return False, None, None
-    prep_settings = (state.get("stage_params") or {}).get("prep") or {}
-    if prep_settings.get("own_hair_piece") is False or (v.params or {}).get("own_hair_piece") is False:
-        return False, None, None
-    if v.id in (state.get("own_hair_attempted") or []):
-        return False, None, None
-    hb = (v.metrics or {}).get("head_bake") or {}
-    if hb.get("applied") is True or hb.get("reason") != headbake.HAIR_OVER_FACE:
-        return False, None, None
-    reach = _hair_reach(v)
-    if reach is None or reach > OWN_HAIR_REACH_MAX:
-        return False, None, None
-    m = v.metrics or {}
-    if (m.get("own_hair") or {}).get("ran") is True or (m.get("hair_library") or {}).get("attached") is True:
-        return False, None, None
-    vp = v.params or {}
-    if redo.used(v).get("hair_source") == "library" or vp.get("own_hair_source_prep") or vp.get("own_hair_source_mesh"):
-        return False, None, None
-    haired_mesh = _ancestor(db, v, "mesh") or pipeline.selected(db, a.id, "mesh")
-    if haired_mesh is not None and (
-        redo.used(haired_mesh).get("hair_source") == "library" or (haired_mesh.params or {}).get("source") == "upload"
-    ):
-        return False, None, None
-    if "turnaround" in pipeline.skipped_stages(a.category, a.make_it_move, a.build_views):
-        return False, None, None
-    concept_v = pipeline.selected(db, a.id, "concept") or _ancestor(db, v, "concept")
-    if concept_v is None or concept_v.status != "done":
-        return False, None, None
-    return True, concept_v, haired_mesh
-
-
-def _companion_args(db: Any, a: Asset, v: Version, state: dict[str, Any]) -> tuple[str, str, str | None] | None:
-    if v.stage != "prep":
-        return None
-    run_comp, c_v, hm_v = _needs_own_hair_companion(db, a, v, state)
-    if not run_comp or c_v is None:
-        return None
-    return v.id, c_v.id, hm_v.id if hm_v is not None else None
-
-
-async def _run_companion_step(aid: str, stage: str, params: dict[str, Any], parent_id: str,
-                              stages_done: list[str]) -> tuple[str, str | None]:
-    """Start one companion stage, wait for it, and return ('ok'|'failed'|'paused'|'set_aside', version_id)."""
-    with session_factory()() as db:
-        a = db.get(Asset, aid)
-        pairs = pipeline.run_stage(db, a, stage, params=params, parent_version_id=parent_id)
-    vid = pairs[0]["version"]["id"]
-    _set(aid, status="running", stage=stage, job_id=pairs[0]["job"]["id"], version_id=vid, stages_done=stages_done)
-    await _wait([vid])
-    if _set_aside_among([vid]):
-        return "set_aside", None
-    if _stopped_among([vid]):
-        _set(aid, status="paused", stage=stage, job_id=None, reason=STOPPED_REASON, stopped_by_user=True)
-        return "paused", None
-    with session_factory()() as db:
-        v = db.get(Version, vid)
-        if v is None or v.status != "done":
-            return "failed", vid
-    return "ok", vid
-
-
-async def _run_own_hair_companion(aid: str, haired_prep_id: str, concept_id: str, haired_mesh_id: str | None,
-                                  stop_on: str, stages_done: list[str]) -> tuple[str, str]:
-    """Build bald turnaround -> bald mesh -> own-hair prep from the same concept, promoting it if own_hair ran, the
-    face close-up was baked onto the head (what the companion is for) and the piece kept the hair's length, or falling
-    back cleanly to `haired_prep_id`."""
-    with session_factory()() as db:
-        a = db.get(Asset, aid)
-        hp = db.get(Version, haired_prep_id)
-        if hp is not None:
-            pipeline.select(db, hp)
-        state = get_state(a)
-        stage_params = dict(state.get("stage_params") or {})
-        attempted = _list_with(state, "own_hair_attempted", haired_prep_id)
-    _set(aid, own_hair_attempted=attempted)
-
-    try:
-        turn_params = {**dict(stage_params.get("turnaround") or {}), "hair_source": "library", "bald_views": True}
-        status, turn_vid = await _run_companion_step(aid, "turnaround", turn_params, concept_id, stages_done)
-        if status in ("paused", "set_aside"):
-            return status, haired_prep_id
-        if status == "ok" and turn_vid is not None:
-            mesh_params = {**dict(stage_params.get("mesh") or {}), "hair_source": "library"}
-            status, mesh_vid = await _run_companion_step(aid, "mesh", mesh_params, turn_vid, stages_done)
-            if status in ("paused", "set_aside"):
-                return status, haired_prep_id
-            if status == "ok" and mesh_vid is not None:
-                prep_params = dict(stage_params.get("prep") or {})
-                prep_params["own_hair_piece"] = True
-                prep_params["own_hair_source_prep"] = haired_prep_id
-                if haired_mesh_id:
-                    prep_params["own_hair_source_mesh"] = haired_mesh_id
-                status, prep_vid = await _run_companion_step(aid, "prep", prep_params, mesh_vid, stages_done)
-                if status in ("paused", "set_aside"):
-                    return status, haired_prep_id
-                if status == "ok" and prep_vid is not None:
-                    with session_factory()() as db:
-                        bp = db.get(Version, prep_vid)
-                        if (bp is not None and bp.status == "done"
-                                and ((bp.metrics or {}).get("own_hair") or {}).get("ran") is True
-                                and ((bp.metrics or {}).get("head_bake") or {}).get("applied") is True
-                                and float(((bp.metrics or {}).get("own_hair") or {}).get("reach_kept") or 0.0) >= OWN_HAIR_KEPT_MIN
-                                and _passes(bp, stop_on)[0]):
-                            pipeline.select(db, bp)
-                            return "ok", bp.id
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001  (companion failure always falls back cleanly to the haired clean-up)
-        log.exception("own-hair companion failed for %s (%s); falling back to haired prep", aid, haired_prep_id)
-
-    with session_factory()() as db:
-        hp = db.get(Version, haired_prep_id)
-        if hp is not None:
-            pipeline.select(db, hp)
-    return "ok", haired_prep_id
-
-
 def redo_from(a: Asset, stage: str) -> tuple[str, Version | None]:
     """Where "this step and every step after it" really starts, and the version of the person's own that it keeps:
     a 3D model they brought is not built again (nor the pictures made of it), and their own picture is not painted
@@ -775,7 +626,6 @@ async def _run(aid: str) -> None:
                         return
                     continue
                 # Existing finished versions in this stage (after a pause) are judged instead of re-run.
-                comp_args = None
                 finished = [v for v in a.versions if v.stage == target and v.status == "done" and not stale(db, v)]
                 if finished:
                     best = sorted(finished, key=_rank, reverse=True)[0]
@@ -791,22 +641,12 @@ async def _run(aid: str) -> None:
                             _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=ask,
                                  stages_done=stages_done, asked=_asked_with(state, best.id))
                             return
-                        comp_args = _companion_args(db, a, best, state)
-                        if comp_args is None:
-                            pipeline.select(db, best)
-                            _set(aid, stage=target, version_id=best.id, stages_done=stages_done)
-                            continue
+                        pipeline.select(db, best)
+                        _set(aid, stage=target, version_id=best.id, stages_done=stages_done)
+                        continue
                     else:
                         _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=reason, stages_done=stages_done)
                         return
-                if comp_args is not None:
-                    outcome, chosen_id = await _run_own_hair_companion(aid, *comp_args, stop_on, stages_done)
-                    if outcome == "paused":
-                        return
-                    if outcome == "set_aside":
-                        continue
-                    _set(aid, stage="prep", version_id=chosen_id, job_id=None, stages_done=stages_done)
-                    continue
                 # A step the person stopped earlier is resumed (same settings) instead of started a second time.
                 q = active_queue()
                 if q is not None and q.resume_asset(aid, target):
@@ -865,33 +705,15 @@ async def _run(aid: str) -> None:
                 if not ok:
                     _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=reason)
                     return
-                comp_args = _companion_args(db, a, best, get_state(a))
-                if comp_args is None:
-                    redraw = redraw_pause_reason(best, stop_on) or attention_reason(best, stop_on)
-                    if redraw:
-                        if target in ASK_ON_EXISTING:
-                            pipeline.select(db, best)  # the picture the question is about is the one Resume carries on with
-                        _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=redraw,
-                             asked=_asked_with(get_state(db.get(Asset, aid)), best.id))
-                        return
-                    pipeline.select(db, best)
-                    _set(aid, stage=target, version_id=best.id, job_id=None)
-            if comp_args is not None:
-                outcome, chosen_id = await _run_own_hair_companion(aid, *comp_args, stop_on, stages_done)
-                if outcome == "paused":
+                redraw = redraw_pause_reason(best, stop_on) or attention_reason(best, stop_on)
+                if redraw:
+                    if target in ASK_ON_EXISTING:
+                        pipeline.select(db, best)  # the picture the question is about is the one Resume carries on with
+                    _set(aid, status="paused", stage=target, version_id=best.id, job_id=None, reason=redraw,
+                         asked=_asked_with(get_state(db.get(Asset, aid)), best.id))
                     return
-                if outcome == "set_aside":
-                    continue
-                with session_factory()() as db:
-                    chosen = db.get(Version, chosen_id)
-                    redraw = (redraw_pause_reason(chosen, stop_on) or attention_reason(chosen, stop_on)) if chosen is not None else None
-                    if redraw:
-                        _set(aid, status="paused", stage="prep", version_id=chosen_id, job_id=None, reason=redraw,
-                             asked=_asked_with(get_state(db.get(Asset, aid)), chosen_id))
-                        return
-                    if chosen is not None:
-                        pipeline.select(db, chosen)
-                _set(aid, stage="prep", version_id=chosen_id, job_id=None)
+                pipeline.select(db, best)
+                _set(aid, stage=target, version_id=best.id, job_id=None)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001

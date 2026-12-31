@@ -158,13 +158,6 @@ def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: 
 
     monkeypatch.setattr(evenfinish, "run", fake_evenfinish)
     monkeypatch.setattr(prep, "fold_eye_tags", _async_passthrough(calls, "eye_fold"))
-    monkeypatch.setattr(prep, "attach_own_hair", _async_bool(calls, "own_hair_piece", True))
-    def fake_snapshot(glb, views):
-        calls.append(("snapshot_own_hair_views", [getattr(v, "name", None) for v in views]))
-        return (None, [])
-
-    monkeypatch.setattr(prep, "snapshot_own_hair_views", fake_snapshot)
-
     run_params = {"delight": delight, **(params or {})}
     asyncio.run(prep._prep(sc, run_params))
     return sc, calls
@@ -183,18 +176,11 @@ def _async_passthrough(calls: list[str], name: str):
     return fn
 
 
-def _async_bool(calls: list[str], name: str, result: bool):
-    async def fn(*a, **kw):
-        calls.append(name)
-        return result
-    return fn
-
-
-def test_head_bake_applied_skips_face_hair_cheeks_and_even_finish_while_keeping_eyes_and_own_hair(tmp_path, monkeypatch):
+def test_head_bake_applied_skips_face_hair_cheeks_and_even_finish_while_keeping_eyes(tmp_path, monkeypatch):
     sc, calls = _run_prep(
         tmp_path, monkeypatch,
         body_applied=True, head_applied=True,
-        params={"own_hair_piece": True}, delight="remove",
+        delight="remove",
     )
     assert "face_detail" not in calls
     assert "hair_find" not in calls
@@ -204,7 +190,6 @@ def test_head_bake_applied_skips_face_hair_cheeks_and_even_finish_while_keeping_
     assert "light_fix" not in calls
     assert "skin_metal" in calls
     assert "add_eyes" in calls
-    assert "own_hair_piece" in calls
 
     m = sc.version.metrics
     assert m["face_detail"] == {"ran": False, "skipped": "head_bake_applied"}
@@ -262,38 +247,3 @@ def test_neither_applied_preserves_face_detail_even_finish_and_lightfix(tmp_path
     assert "even_finish" in calls_env
     assert "light_fix" in calls_env
     assert sc_env.version.metrics["even_finish"] == {"used": False, "why": "card"}
-
-
-def test_own_hair_snapshot_skipped_on_haired_build_and_trimmed_to_head_on_bald_build(tmp_path, monkeypatch):
-    def make_views():
-        hv = srcproject.View("head", 1.0)
-        hv.feather = hv.feather0 = "keep"
-        bv = srcproject.View("picture", 1.0)
-        bv.feather = bv.feather0 = "drop"
-        return hv, bv
-
-    # Haired build (no hair_source='library' and no explicit source): snapshot_own_hair_views is skipped.
-    _, body_v1 = make_views()
-    _, calls_haired = _run_prep(
-        tmp_path / "haired", monkeypatch,
-        body_applied=True, head_applied=True,
-        params={"own_hair_piece": True},
-        mesh_params={"engine": "trellis"},
-        kept_views=[body_v1],
-    )
-    assert not any(isinstance(c, tuple) and c[0] == "snapshot_own_hair_views" for c in calls_haired)
-    assert body_v1.feather is None
-
-    # Bald build (hair_source='library'): non-head views are trimmed once head_bake skips face_detail,
-    # while head views stay alive until snapshot_own_hair_views runs.
-    head_v2, body_v2 = make_views()
-    _, calls_bald = _run_prep(
-        tmp_path / "bald", monkeypatch,
-        body_applied=True, head_applied=True,
-        params={"own_hair_piece": True},
-        mesh_params={"engine": "trellis", "hair_source": "library"},
-        kept_views=[head_v2, body_v2],
-    )
-    snaps = [c[1] for c in calls_bald if isinstance(c, tuple) and c[0] == "snapshot_own_hair_views"]
-    assert snaps == [["head"]]
-    assert body_v2.feather is None

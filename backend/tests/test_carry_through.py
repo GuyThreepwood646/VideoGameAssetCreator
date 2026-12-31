@@ -84,7 +84,7 @@ def test_a_lightness_match_on_library_hair_has_no_step_one_target(monkeypatch):
     assert mesh.lightness_step1(sc) is None
 
 
-def test_an_unedited_own_hair_build_keeps_the_step_one_target(monkeypatch):
+def test_an_unedited_built_hair_build_keeps_the_step_one_target(monkeypatch):
     monkeypatch.setattr(hairlib, "is_library", lambda s: False)
     sc = Ctx(files={"cutout": Path("step1.png")}, stage="mesh")
     sc.version.stage = "mesh"

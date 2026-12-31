@@ -228,9 +228,6 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         # Larger redraws for the two passes above (vgac/modelviews.py HIRES_*).
         _param("hires_redraws", "boolean", False, categories=["humanoid"], label="Sharper redraws (trial)",
                description="Redraws the body and head pictures larger, for a sharper texture. Each redraw takes about twice as long. A trial, off by default"),
-        # Own-hair piece from a haired build placed onto a bald build (vgac/ownhair.py), on by default for humanoids.
-        _param("own_hair_piece", "boolean", True, categories=["humanoid"], label="Attach own hair as a separate piece",
-               description="Splits the character's hair from a haired build, refines its shape and colour, and attaches it as an alpha-cutout piece on the bald model; skipped cleanly if no haired build is found. Turn it off to skip own-hair attachment"),
         _param("winding_fix", "boolean", False, label="Turn inward-facing triangles out (trial)",
                description="Flips triangles the build cameras see from behind before the bake. Off by default: it can flip thin "
                            "one-sided parts such as capes, signs and hair cards"),
