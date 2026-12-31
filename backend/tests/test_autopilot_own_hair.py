@@ -72,7 +72,7 @@ def test_hair_over_face_skip_triggers_bald_companion_and_forwards_to_rig_and_exp
         if stage == "prep" and not params.get("own_hair_source_prep"):
             return "done", {**OVER_FACE, **SHORT_HAIR}, None
         if stage == "prep" and params.get("own_hair_source_prep"):
-            return "done", {"head_bake": {"applied": True}, "own_hair": {"ran": True}}, None
+            return "done", {"head_bake": {"applied": True}, "own_hair": {"ran": True, "reach_kept": 0.95}}, None
         return "done", {}, None
 
     stages, state, kept_prep_id, rig_parent_id = _run_autopilot(
@@ -170,7 +170,7 @@ def test_long_hair_keeps_built_hair_without_companion(settings, monkeypatch):
 def test_unmeasured_hair_length_keeps_built_hair_without_companion(settings, monkeypatch):
     def handler(stage, _params, _parent, _idx):
         if stage == "prep":
-            return "done", dict(OVER_FACE), None
+            return "done", {**OVER_FACE, "hair_detail": {"find": {"found": False, "reason": "no_face"}}}, None
         return "done", {}, None
 
     _haired_only(*_run_autopilot(settings, monkeypatch, handler))
@@ -188,3 +188,34 @@ def test_companion_without_baked_face_keeps_haired_clean_up(settings, monkeypatc
     assert [c["stage"] for c in stages.calls][4:7] == ["turnaround", "mesh", "prep"]
     assert kept_prep_id == stages.calls[3]["id"]
     assert rig_parent_id == stages.calls[3]["id"]
+
+
+def test_companion_whose_piece_lost_the_hair_length_keeps_haired_clean_up(settings, monkeypatch):
+    def handler(stage, params, _parent, _idx):
+        if stage == "prep" and not params.get("own_hair_source_prep"):
+            return "done", {**OVER_FACE, **SHORT_HAIR}, None
+        if stage == "prep":
+            return "done", {"head_bake": {"applied": True}, "own_hair": {"ran": True, "reach_kept": 0.51}}, None
+        return "done", {}, None
+
+    stages, _state, kept_prep_id, rig_parent_id = _run_autopilot(settings, monkeypatch, handler)
+    assert len(stages.calls) == 9
+    assert kept_prep_id == stages.calls[3]["id"]
+    assert rig_parent_id == stages.calls[3]["id"]
+
+
+def test_reach_limit_is_inclusive():
+    from types import SimpleNamespace
+
+    at = SimpleNamespace(metrics={"hair_detail": {"find": {"reach": autopilot.OWN_HAIR_REACH_MAX}}})
+    assert autopilot._hair_reach(at) <= autopilot.OWN_HAIR_REACH_MAX
+
+
+def test_piece_reach_matches_the_finder_measure():
+    import numpy as np
+    from vgac import ownhair
+
+    body = np.array([[0.0, 0.0, 0.0], [0.0, 1.8, 0.0]])
+    hair = np.array([[0.0, y, 0.0] for y in np.linspace(1.26, 1.8, 50)])
+    assert abs(ownhair.piece_reach(hair, body) - 0.3) < 0.01
+    assert ownhair.piece_reach(np.zeros((0, 3)), body) is None

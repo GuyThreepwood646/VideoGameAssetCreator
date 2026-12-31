@@ -487,6 +487,8 @@ def _ancestor(db: Any, v: Version | None, stage: str) -> Version | None:
 # hair the piece came out cut at the chin, a smooth shell with holes (PL-434). The companion runs only when the hair
 # finder measured the hair ending by the shoulders (hair.py: the shoulder line is 0.18 of the height from the top).
 OWN_HAIR_REACH_MAX = 0.2
+# The companion is kept only when its piece keeps this share of the haired build's hair length (own_hair.reach_kept).
+OWN_HAIR_KEPT_MIN = 0.85
 
 
 def _hair_reach(v: Version) -> float | None:
@@ -564,8 +566,9 @@ async def _run_companion_step(aid: str, stage: str, params: dict[str, Any], pare
 
 async def _run_own_hair_companion(aid: str, haired_prep_id: str, concept_id: str, haired_mesh_id: str | None,
                                   stop_on: str, stages_done: list[str]) -> tuple[str, str]:
-    """Build bald turnaround -> bald mesh -> own-hair prep from the same concept, promoting it if own_hair ran and the
-    face close-up was baked onto the head (what the companion is for), or falling back cleanly to `haired_prep_id`."""
+    """Build bald turnaround -> bald mesh -> own-hair prep from the same concept, promoting it if own_hair ran, the
+    face close-up was baked onto the head (what the companion is for) and the piece kept the hair's length, or falling
+    back cleanly to `haired_prep_id`."""
     with session_factory()() as db:
         a = db.get(Asset, aid)
         hp = db.get(Version, haired_prep_id)
@@ -601,6 +604,7 @@ async def _run_own_hair_companion(aid: str, haired_prep_id: str, concept_id: str
                         if (bp is not None and bp.status == "done"
                                 and ((bp.metrics or {}).get("own_hair") or {}).get("ran") is True
                                 and ((bp.metrics or {}).get("head_bake") or {}).get("applied") is True
+                                and float(((bp.metrics or {}).get("own_hair") or {}).get("reach_kept") or 0.0) >= OWN_HAIR_KEPT_MIN
                                 and _passes(bp, stop_on)[0]):
                             pipeline.select(db, bp)
                             return "ok", bp.id

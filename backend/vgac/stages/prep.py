@@ -1432,6 +1432,32 @@ def resolve_own_hair_sources(
     }
 
 
+def own_hair_reach(sc: StageContext, files: dict[str, Any], body: Path, sources: dict[str, Any]) -> dict[str, Any]:
+    """The piece's reach, the haired build's (its clean-up's hair finder), and reach_kept: the share of the haired
+    hair's length the piece keeps. Empty when either is unknown."""
+    from ..db import Version
+
+    try:
+        npz = files.get("hair_mesh")
+        body_mesh = face.load_mesh(body)
+        if npz is None or body_mesh is None:
+            return {}
+        piece = ownhair.piece_reach(np.load(npz)["verts"], body_mesh["verts"])
+        db = getattr(sc, "db", None)
+        hp = db.get(Version, str(sources["haired_prep_id"])) if db is not None and sources.get("haired_prep_id") else None
+        haired = (((hp.metrics or {}).get("hair_detail") or {}).get("find") or {}).get("reach") if hp is not None else None
+    except Exception:  # noqa: BLE001  (a measure only)
+        return {}
+    out: dict[str, Any] = {}
+    if piece is not None:
+        out["reach"] = round(piece, 3)
+    if isinstance(haired, (int, float)) and haired > 0:
+        out["haired_reach"] = round(float(haired), 3)
+        if piece is not None:
+            out["reach_kept"] = round(piece / float(haired), 3)
+    return out
+
+
 async def attach_own_hair(
     sc: StageContext,
     body: Path,
@@ -1520,6 +1546,7 @@ async def attach_own_hair(
 
         m = {
             **res["metrics"],
+            **(await asyncio.to_thread(own_hair_reach, sc, files, body, sources)),
             "haired_mesh_id": sources.get("haired_mesh_id"),
             "haired_prep_id": sources.get("haired_prep_id"),
             "seconds": round(time.time() - t0, 1),
