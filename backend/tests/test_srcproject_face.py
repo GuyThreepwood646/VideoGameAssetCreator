@@ -248,11 +248,16 @@ def test_a_view_paints_inside_its_own_zone_only() -> None:
 
 def test_the_head_view_comes_first_even_when_the_whole_body_fit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     mesh, tex = model(), soft_base()
-    hv = head_from(mesh, tex)
     rec = {"name": "head", "picture": "source", "how": "eyes and mouth"}
-    hv.info = rec
+
+    def fresh_head(*a, **k):
+        # paint releases a view's buffers once used, so each paint gets its own head view, as fit_head makes in the app
+        hv = head_from(mesh, tex)
+        hv.info = rec
+        return hv, rec
+
     monkeypatch.setattr(srcproject, "face_zone", lambda *a, **k: {"found": False, "reason": "test"})
-    monkeypatch.setattr(srcproject, "fit_head", lambda *a, **k: (hv, rec))
+    monkeypatch.setattr(srcproject, "fit_head", fresh_head)
     # the body fits: the head view is first, the body's original after it, the built-from picture after that
     r = srcproject.paint(mesh, tex, picture(), source=picture(), size=SIZE, picture_yaws=[0.0])
     assert r["applied"]
