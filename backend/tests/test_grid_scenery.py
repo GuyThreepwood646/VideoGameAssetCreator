@@ -107,8 +107,6 @@ def test_piece_kind_and_judge_fit():
     assert not far["fit"] and far["off_side"] == 0 and far["errors"][0] == approx(0.45)
     # A chosen height off the half-step grid is judged against its target.
     assert gridfit.judge_fit([4.0, 0.3, 3.0], ["snapped", "thin", "snapped"], 4, [4.0, 0.3, 3.0])["fit"]
-    assert gridfit.is_multiple(3.0, 1.0) and gridfit.is_multiple(2.5, 0.5) and not gridfit.is_multiple(2.4, 1.0)
-    assert not gridfit.is_multiple(0.0, 1.0)
 
 
 def test_tile_layout():
@@ -186,10 +184,7 @@ def test_a_piece_nobody_set_on_the_grid_is_noted_not_warned():
     assert ok[0]["help"] == "The piece is 3 x 2 x 3 m and lines up with the 1 m grid." and len(ok) == 2
 
 
-def test_the_finish_line_for_a_piece_that_stands_on_its_own():
-    line = guidance.grid_finish_line({"grid_m": 1, "grid_fit": False, "grid_chosen": False})
-    assert line["state"] == "ok" and "not set on a grid" in line["text"]
-    assert guidance.grid_finish_line({"grid_m": 1, "grid_fit": False, "grid_chosen": True})["state"] == "warn"
+def test_a_piece_that_was_not_put_on_the_grid_says_so_in_its_metrics():
     assert prep_stage.grid_metrics(_grid_report([3.0, 2.487, 3.0], ["snapped", "too_far", "snapped"]))["grid_chosen"] is False
 
 
@@ -248,13 +243,9 @@ def test_grid_knobs_and_size_knob_by_category():
         reference.validate_params("prep", {"grid_m": 3}, category="environment")
 
 
-def test_environment_yaml_and_finish_line():
+def test_environment_yaml():
     env = reference.category("environment")
     assert env["grid_m"] == 1 and env["pivot"] == "corner" and env["size_label"] == "Size on the grid"
-    line = guidance.grid_finish_line({"grid_m": 1, "grid_fit": True})
-    assert line == {"id": "grid", "text": "Snaps to a 1 m grid, pivot on the corner, ready for baked lighting.", "state": "ok", "term": "grid"}
-    assert guidance.grid_finish_line({"grid_m": 0.5, "grid_fit": False})["state"] == "warn"
-    assert guidance.grid_finish_line({}) is None
 
 
 # --- Blender ----------------------------------------------------------------------------

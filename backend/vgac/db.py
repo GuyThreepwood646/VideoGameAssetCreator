@@ -25,7 +25,6 @@ from .reference import STAGE_ORDER as STAGES  # the one stage tuple (docs/CODE-A
 logger = logging.getLogger(__name__)
 VERSION_STATUSES = ("queued", "running", "done", "error", "rejected")
 JOB_STATUSES = ("queued", "running", "done", "error", "cancelled")
-INSTANCES = ("a", "b", "host")
 
 
 def utcnow() -> datetime:

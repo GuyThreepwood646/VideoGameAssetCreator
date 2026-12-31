@@ -146,9 +146,6 @@ export function setActiveEditor(h: KeyTarget | null) {
 export function clearActiveEditor(h: KeyTarget) {
   if (active === h) active = null
 }
-export function activeEditor(): KeyTarget | null {
-  return active
-}
 
 // Keys: Ctrl+Z undo; Ctrl+Y or Ctrl+Shift+Z redo (Cmd on a Mac). Never inside a text field, select or contenteditable,
 // so the browser's own undo stays there.

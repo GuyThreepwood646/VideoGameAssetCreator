@@ -41,10 +41,10 @@ SEED = 2026  # AssetFurnace's default seed: a redo of the same model gives the s
 # GLB stay manageable. The normal detail survives far below it (AssetFurnace bakes a 2K map onto a 40k mesh).
 TARGET_FACES = 2_000_000
 CARD_KIND = "mesh.ultra_detail"  # the queue lends only cards allowed to build 3D models (the mesh capability)
-# The memory a card must have to run the sculpt, in GB (the engine reports bytes; cardmem divides by 1024**3). A 12 GB card
-# reads as 11.9995 GB in that unit (the driver counts 12884377600 bytes) and a 10 GB card as 9.9995, so the line sits
-# between them: 11.0 keeps the 12 GB card and refuses the 10 GB card (card B, RTX 3080). Changing it needs both figures.
-MIN_CARD_GB = 11.0
+# The memory a card must have to run the sculpt, in GB (the engine reports bytes; cardmem divides by 1024**3). Measured peaks
+# on the 10 GB card (RTX 3080, reads as 9.9995 in this unit): 5.7 GB (knight), 5.8 GB (drone), 9.0 GB (a furry quadruped).
+# The line keeps both the 12 GB and the 10 GB card; the node frees ComfyUI's own models before it loads.
+MIN_CARD_GB = 9.5
 MODEL_IDS = ("ultra_detail_d3d", "ultra_detail_dino")  # models.yaml
 
 D3D_REPO = "dgrauet/direct3d-v3-1.1-mlx"
@@ -133,10 +133,10 @@ def available(mode: str = MODE) -> bool:
     return not missing_d3d(mode) and dino_variant() is not None
 
 
-async def node_on(client: Any) -> bool:
-    """Whether the card's ComfyUI has loaded VGACUltraDetailRefine (False when it does not answer)."""
+async def node_on(client: Any, node: str = NODE_CLASS) -> bool:
+    """Whether the card's ComfyUI has loaded `node` (VGACUltraDetailRefine by default; False when it does not answer)."""
     try:
-        return bool(await client.object_info(NODE_CLASS))
+        return bool(await client.object_info(node))
     except Exception:  # noqa: BLE001  (an engine that cannot be asked is treated as lacking the node)
         return False
 
@@ -163,9 +163,9 @@ async def _big_enough(sc: Any, card: str) -> bool:
     return bool((summary or {}).get("reachable")) and total is not None and total >= MIN_CARD_GB
 
 
-async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
+async def hold_card(sc: Any, kind: str = CARD_KIND, label: str = "Ultra Detail") -> tuple[str | None, Any, str]:
     """(the card to run on, the queue's lease on it, "") or (None, None, why not). Only a card with at least MIN_CARD_GB
-    of memory is used (a 10 GB card is never offered the sculpt). The clean-up runs on the host, so it waits for one of
+    of memory is used (an 8 GB card is never offered the pass). The clean-up runs on the host, so it waits for one of
     those cards to be free and holds it for the whole pass (jobs.JobQueue.wait_for_card): nothing else starts there
     meanwhile, so the sculpt never meets a 3D build on the card. A wait that runs out skips the pass rather than running
     beside other work. A step without a queue (tests) runs on the first card that qualifies."""
@@ -177,18 +177,32 @@ async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
         return cards[0], None, ""
 
     def tick(seconds: float) -> None:
-        sc.ctx.progress(None, f"Ultra Detail: waiting for a free graphics card, {int(seconds)} s")
+        sc.ctx.progress(None, f"{label}: waiting for a free graphics card, {int(seconds)} s")
         sc.ctx.check_cancelled()
 
-    lease, why = await wait(kind=CARD_KIND, cards=cards, step="ultra detail", on_tick=tick)
+    lease, why = await wait(kind=kind, cards=cards, step=label.lower(), on_tick=tick)
     if lease is None:
         return None, None, why or "every card it may use stayed busy"
     return lease.instance, lease, ""
 
 
 def front_picture(sc: Any) -> Path | None:
-    """The picture the mesh was built from (the mesh step's input), else the concept's cut-out."""
-    return sc.lineage_file("input", ("mesh",)) or sc.lineage_file("cutout", ("concept",))
+    """The picture the mesh was built from when it is a cut-out (RGBA), else the concept's cut-out; the mesh picture
+    without a cut-out is the last resort."""
+    picture = sc.lineage_file("input", ("mesh",))
+    if picture is not None and has_alpha(picture):
+        return picture
+    return sc.lineage_file("cutout", ("concept",)) or picture
+
+
+def has_alpha(path: Path) -> bool:
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            return "A" in im.getbands() and im.getchannel("A").getextrema()[0] < 255
+    except OSError:
+        return False
 
 
 def report_of(entry: dict[str, Any]) -> dict[str, Any]:

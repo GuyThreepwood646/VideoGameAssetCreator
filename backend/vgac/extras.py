@@ -6,6 +6,8 @@
                        downloads the zip and gives it to the app, which takes out the pinned files only
     item_finder        the item finder: its Python packages (setup/finder-lock.json) and model files (finder_setup.py)
     creature_clips     the animal clips (`creature_clip_packs`), by direct link
+    d3d_albedo         the clean-up's Direct3D-V3 base colour pass (vgac/d3d_albedo.py): the INT8 albedo weights by direct
+                       link into local/models/d3d-albedo; it reads pictures through the DINOv3 encoder Ultra Detail uses
     ultra_detail       the clean-up's Ultra Detail sculpt pass (vgac/ultra_detail.py): the Direct3D-V3 1.1 refine weights
                        by direct link into local/models/ultra-detail; its DINOv3 encoder is gated on Hugging Face, so the
                        person accepts Meta's licence there and places those files themselves
@@ -37,7 +39,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from . import comfy_install, downloader, finder_setup, item_suggest, models_setup, pixal3d, safepath, ultra_detail
+from . import comfy_install, d3d_albedo, downloader, finder_setup, item_suggest, models_setup, pixal3d, safepath, ultra_detail
 from .config import get_settings
 from .downloader import DownloadError, Spec
 
@@ -178,6 +180,37 @@ def ultra_detail_row() -> dict[str, Any]:
     note = dino_sentence if (missing and dino is None) else ""
     return _row("ultra_detail", "Add Ultra Detail (sculpt detail in the normal map)", what, ULTRA_DETAIL_LICENCE,
                 ultra_detail.D3D_PAGE, size, installed, "extra-ultra_detail", blocked=blocked, note=note)
+
+
+# --- the Direct3D-V3 base colour pass -------------------------------------------------------------------------------
+
+D3D_ALBEDO_LICENCE = ("MIT (Direct3D-V3 1.1 albedo model). The image encoder is under Meta's DINOv3 License (commercial use "
+                      "allowed, military uses not), gated on Hugging Face.")
+
+
+def d3d_albedo_specs() -> list[Spec]:
+    """The albedo weights, each with its pinned size and SHA-256."""
+    root = d3d_albedo.weights_dir()
+    return [Spec(id=f"d3d_albedo:{rel}", name=f"Direct3D-V3 base colour {rel}", urls=[d3d_albedo.url(rel)],
+                 dest=safepath.inside(root, rel), size=size, sha256=sha, page=d3d_albedo.PAGE, licence=d3d_albedo.LICENCE,
+                 kind="project_file") for rel, (size, sha) in d3d_albedo.FILES.items()]
+
+
+def d3d_albedo_row() -> dict[str, Any]:
+    specs = d3d_albedo_specs()
+    missing = [s for s in specs if s.id.partition(":")[2] in d3d_albedo.missing()]
+    dino = ultra_detail.dino_variant()
+    installed = not missing and dino is not None
+    dino_sentence = ULTRA_DETAIL_DINO_SENTENCE.format(folder=d3d_albedo.encoder_dir())
+    size = sum(s.size for s in missing) if missing else (ultra_detail.DINO_VARIANTS["official"]["model.safetensors"][0] if dino is None else 0)
+    what = ("Installed: the clean-up can repaint the finished model's base colour from the front picture (the Direct3D-V3 "
+            "base colour switch, for characters and vehicles)." if installed else
+            "Not installed. An optional clean-up pass for characters and vehicles: Direct3D-V3 1.1 repaints the finished "
+            "model's base colour from the front picture, on the same texture layout.")
+    blocked = dino_sentence if (not missing and dino is None) else ""
+    note = dino_sentence if (missing and dino is None) else ""
+    return _row("d3d_albedo", "Add the Direct3D-V3 base colour", what, D3D_ALBEDO_LICENCE, d3d_albedo.PAGE, size, installed,
+                "extra-d3d_albedo", blocked=blocked, note=note)
 
 
 # --- the animation packs ---------------------------------------------------------------------------------------------
@@ -418,7 +451,7 @@ def start_finder(opener: Any = None, run: Any = None, wait: bool = False) -> dow
 def rows() -> list[dict[str, Any]]:
     out = []
     makers = [pixal3d_row, *[lambda k=k, v=v: animation_row(k, v) for k, v in animation_packs().items()], finder_row,
-              clips_row, ultra_detail_row]
+              clips_row, ultra_detail_row, d3d_albedo_row]
     for make in makers:
         try:
             out.append(make())
@@ -443,6 +476,8 @@ def post_start(item_id: str) -> dict[str, Any]:
             downloader.start_job("extra-creature_clips", clip_specs())
         elif item_id == "ultra_detail":
             downloader.start_job("extra-ultra_detail", ultra_detail_specs())
+        elif item_id == "d3d_albedo":
+            downloader.start_job("extra-d3d_albedo", d3d_albedo_specs())
         else:
             raise HTTPException(404, "There is no such download.")
     except DownloadError as e:

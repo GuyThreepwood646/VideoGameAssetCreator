@@ -3,17 +3,7 @@
 export const STAGES = ['concept', 'turnaround', 'mesh', 'prep', 'rig', 'export'] as const
 export type StageId = (typeof STAGES)[number]
 
-export const STAGE_LABELS: Record<StageId, string> = {
-  concept: 'Concept',
-  turnaround: 'Turnaround',
-  mesh: 'Mesh',
-  prep: 'Prep',
-  rig: 'Rig',
-  export: 'Export',
-}
-
 export const TURNAROUND_VIEWS = ['front', 'left', 'back', 'right', 'quarter', 'quarter2', 'top'] as const
-export type ViewId = (typeof TURNAROUND_VIEWS)[number]
 
 // Seconds each stage usually takes, used only until GET /api/stages (estimate_seconds) has loaded or when it is
 // unreachable. The backend's guidance.STAGE_GUIDE is the source; these are its numbers (measured, STATUS.md).
@@ -470,7 +460,7 @@ export type AdjustParam = {
   // Per-category settings of a knob (prep size_m, 3.2): the axis it measures, its default, the axis word and the
   // question and hint the control shows. Without a categories list the knob applies to the categories listed here.
   by_category?: Record<string, { axis?: 'height' | 'horizontal' | 'longest' | string; default?: number; word?: 'tall' | 'long' | 'across' | string; label?: string; hint?: string }>
-  // Per-platform defaults of a switch (platforms.yaml `defaults`, Max detail turns Ultra Detail and surface_calm on).
+  // Per-platform defaults of a switch (platforms.yaml `defaults`, Max detail turns surface_calm on).
   by_platform?: Record<string, { default?: boolean }>
 }
 
@@ -1218,7 +1208,6 @@ export const api = {
   getAutopilot: (aid: string) => get<AutopilotState>(`/api/assets/${aid}/autopilot`),
   // "Steer by hand instead": the autopilot goes idle for this asset and its stopped steps are set aside.
   dismissAutopilot: (aid: string) => post<AutopilotState>(`/api/assets/${aid}/autopilot/dismiss`),
-  stopAutopilot: (aid: string) => post<AutopilotState>(`/api/assets/${aid}/autopilot/stop`),
   // Stop and Resume (the buttons on every step). Stop acts now: one step when `stage` is given and the autopilot
   // is not running, else everything for the asset. Resume runs the stopped step again with the same settings.
   stopAsset: (aid: string, stage?: StageId) => post<{ stopped: string[]; autopilot: AutopilotState }>(`/api/assets/${aid}/stop`, stage ? { stage } : {}),
@@ -1263,8 +1252,6 @@ export const api = {
     post<Record<string, unknown>>(`/api/versions/${vid}/compress-glb`, body),
   exportRoblox: (vid: string, body: { kind?: 'prop' | 'character' | 'accessory'; max_texture?: number; height_studs?: number; longest_studs?: number } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/export-roblox`, body),
-  checkProvenance: (models: string[], commercialOnly = false) =>
-    get<Record<string, unknown>>('/api/provenance/check' + q({ models: models.join(','), commercial_only: commercialOnly ? 'true' : undefined })),
   select: (vid: string) => post<Version>(`/api/versions/${vid}/select`),
   reject: (vid: string) => post<Version>(`/api/versions/${vid}/reject`),
   // Brings back a rejected version whose making finished and whose files are there: done again, not kept (409 otherwise).

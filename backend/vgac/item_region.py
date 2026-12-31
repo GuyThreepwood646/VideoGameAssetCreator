@@ -20,7 +20,6 @@ PLACE_BEHIND = 0.06  # the item is behind the spine line by at least this share 
 MAX_POINTS = 8
 COVERAGE = 0.9  # the chosen points must grow back at least this share of the region
 SPILL_SHARE = 0.05  # a point whose growth leaves the region by more than this share of its growth is not used
-EXPECTED_SHARE = {"back": (0.02, 0.25)}  # a worn back item: the share of the body's vertices it is expected to take
 LARGE_SHARE = 0.12  # a region over this share of the body's vertices is flagged "may include hair or a cape"
 
 

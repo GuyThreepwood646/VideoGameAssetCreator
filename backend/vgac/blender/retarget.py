@@ -429,10 +429,6 @@ def clearance(posf, side, rest):
     return min(vals) if vals else 0.0
 
 
-def seg_dir(pos, a, b):
-    return (pos[b] - pos[a]).normalized()
-
-
 def faithful_angles(qs_pos, t_pos):
     """Directions of a few key segments, source vs target, in degrees."""
     out = {}

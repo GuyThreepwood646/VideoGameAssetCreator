@@ -56,11 +56,6 @@ def applies(rec: dict[str, Any] | None, category_id: str | None) -> bool:
     return True
 
 
-def on(params: dict[str, Any] | None) -> bool:
-    """The clean-up option (head_triangles), on unless turned off."""
-    return (params or {}).get(PARAM) is not False
-
-
 def hands_on(params: dict[str, Any] | None) -> bool:
     """The hands' share of the clean-up option (hand_triangles), on unless turned off."""
     return (params or {}).get(HAND_PARAM) is not False

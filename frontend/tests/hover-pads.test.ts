@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Asset, Check, Version } from '../src/api'
-import { checkSentence, checkSeverity, failingTier, firstFailing, HOVER_BEFORE_LABEL, HOVER_SENT_LABEL, hoverEdit, isNote, looksGood } from '../src/help'
+import { checkSentence, failingTier, firstFailing, HOVER_BEFORE_LABEL, HOVER_SENT_LABEL, hoverEdit, isNote, looksGood } from '../src/help'
 import { attentionItems, verdictLine } from '../src/pipeline/finish'
 import { ConceptView } from '../src/pipeline/views/ConceptView'
 
@@ -56,7 +56,6 @@ test('the wheels row is a note: a plain sentence, a warning, counted against not
   assert.equal(isNote(wheels), true)
   assert.equal(checkSentence(wheels), 'The app found 4 wheels on this vehicle, which should float.')
   assert.equal(checkSentence({ ...wheels, passed: true, ok: true, value: 0 }), 'No wheels were found on this floating vehicle.')
-  assert.equal(checkSeverity(wheels), 'warn')
   assert.equal(firstFailing({ checks: [good, wheels] }), null)
   assert.equal(failingTier({ checks: [good, wheels] }), null)
   assert.equal(looksGood({ checks: [good, wheels] }), true)

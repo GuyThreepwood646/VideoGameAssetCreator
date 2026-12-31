@@ -140,14 +140,14 @@ def test_apply_packs_updates_an_old_copy_in_a_linked_comfyui_with_a_backup(tmp_p
     target = _old_copy(linked)
     (target / "own_notes.txt").write_text("kept\n", encoding="utf-8")
     c = {"folder": str(tmp_path / "linked"), "main": "ComfyUI/main.py", "python": str(py)}
-    assert comfy_find.packs_state(c)[0]["outdated"] is True
+    assert comfy_find._pack_outdated(linked, comfy_find.pack_list()[0]) is True
     out = comfy_find.apply_packs(c, pip=lambda argv: (0, ""))
     assert out["added"] and "restart ComfyUI" in out["added"][0]
     assert (target / "__init__.py").read_text(encoding="utf-8") == NEW
     assert (target / "own_notes.txt").read_text(encoding="utf-8") == "kept\n"
     backups = list((tmp_path / "local" / "pack-backups").iterdir())
     assert len(backups) == 1 and (backups[0] / "__init__.py").read_text(encoding="utf-8") == OLD
-    assert comfy_find.packs_state(c)[0]["outdated"] is False
+    assert comfy_find._pack_outdated(linked, comfy_find.pack_list()[0]) is False
 
 
 def test_needed_for_names_the_stages_whose_graphs_use_the_pack_nodes():

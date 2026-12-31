@@ -726,12 +726,6 @@ export const TERM_HELP: Record<string, HelpEntry> = {
   unity_link: H('Unity project', 'The Unity project on this computer that your finished assets are imported into, with a ready prefab.', 'You do not have to copy files into Unity by hand. The app adds its importer script to the project (Assets/Editor), and never removes anything. Export to Unity on an asset card menu sends a finished asset again.', 'unity_project_path, unity_settings, VgacImport.cs'),
 }
 
-// Adding your own LoRA: what the choose step says in the desktop app and in a browser.
-export const ADDON_CHOOSE_TEXT = {
-  desktop: 'A LoRA (style add-on) is a .safetensors file you downloaded, for example from a model sharing site. You choose it from one of your LoRA folders (set them up on the setup page). It stays where it is; nothing is copied.',
-  browser: 'A LoRA (style add-on) is a .safetensors file you downloaded, for example from a model sharing site. You choose it from one of your LoRA folders (set them up on the setup page). It stays where it is; nothing is copied.',
-}
-
 // What the confirm says before one of your LoRAs is removed, by how its file is kept (the backend's `placement.mode`).
 export function addonRemoveWords(mode: string | undefined): string {
   if (mode === 'in_place') return 'It is taken off your list. Your file is not touched: it stays in its LoRA folder.'
@@ -1169,20 +1163,11 @@ export function checkPassed(check: Check): boolean {
   return check.passed ?? check.ok ?? false
 }
 
-export function checkSeverity(check: Check): 'block' | 'warn' {
-  if (check.severity === 'warn' || check.severity === 'block') return check.severity
-  const id = check.id ?? check.name
-  if (/^(texture_.+_budget|lod\d+_ratio|height_ratio|hist_dist|coverage|mirror_iou|clips|legs_moved|wings_found|hitbox_.+|movement_shape|collider_triangles|collider_count|openings_clear|bake_matches|normal_map_upright|texture_padding|atlas_used|face_matches_picture|hair_matches_picture|hair_material|hair_material_shipped|baked_light|albedo_range|metal_mixed|look_applied|one_subject|in_frame|big_enough|arms_away|hair_off_eyes|soft_light|compose_match|face_drawn|even_lighting|straight_on|clips_face_forward|bald_picture|hair_fit|hair_skin_through|hair_triangles|hair_bound|paint_even|views_even|wheels_left)$/.test(id)) return 'warn'
-  return 'block'
-}
-
 // A Fix button's action. Without `ui` it re-runs `stage` with `params`. With `ui` it opens a tool instead (2.5):
 // the page goes to `stage`, opens "Change something" and focuses the tool or the Fine-tune `knob`, with `params`
 // filled in but nothing run until the person applies it.
 // With op "refine" it runs the refine on the version the check is on with `instruction` ("Redraw it ready for 3D").
 export type FixAction = { stage: StageId; params: Record<string, unknown>; label: string; ui?: string; knob?: string; op?: 'refine' | 'upscale'; instruction?: string }
-
-export const REDRAW_LABEL = 'Draw it again, ready for 3D'
 
 // The step and the Fine-tune setting each tool lives in.
 export const FIX_TOOLS: Record<string, { stage: StageId; knob?: string; plain: string }> = {
@@ -1747,11 +1732,6 @@ export function gridReadout(metrics: Record<string, unknown> | null | undefined)
   if (cells) parts.push(`${cells[0]} x ${cells[1]} squares`)
   if (h !== null) parts.push(`${metres(h)} m tall`)
   return `On the grid: ${parts.join(', ')}`
-}
-
-// The category's default size: by_category, then the category, then the table.
-export function sizeDefault(category: string): number | null {
-  return sizeKnob[category]?.default ?? catOf(category)?.size_m ?? SIZE_INFO[category]?.size_m ?? null
 }
 
 // "About 1.8 m tall", "About 4.2 m long", "About 0.45 m long".

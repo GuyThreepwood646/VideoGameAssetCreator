@@ -63,11 +63,6 @@ def gltf_to_blender(P):
     return np.stack([P[:, 0], -P[:, 2], P[:, 1]], axis=1)
 
 
-def blender_to_gltf(P):
-    P = np.asarray(P, float).reshape(-1, 3)
-    return np.stack([P[:, 0], P[:, 2], -P[:, 1]], axis=1)
-
-
 def box_fit(src_lo, src_hi, dst_lo, dst_hi):
     """(scale, shift) carrying a box onto another as rig_fix.restore_from_reference does: uniform scale by the largest
     side, centred in x and y, standing on the same floor. p' = p * scale + shift."""

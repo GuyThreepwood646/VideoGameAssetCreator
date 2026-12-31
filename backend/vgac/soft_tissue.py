@@ -3,7 +3,7 @@
 Provides:
 * Pure-NumPy `suggest_spots(glb_path)` auto-suggestion (belly, chest, seat, hat tip, hair, tail)
   with zero external dependencies beyond NumPy + `glb_compress.parse_glb`.
-* Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`) and L/R mirroring (`mirror_spot`).
+* Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`).
 * `apply_soft_motion`: bakes the spots with the voxel-grid FEM + Ritz modal solver in `vgac.softbody`
   (needs SciPy; everything above works without it). Validated in Blender 5.2.3 LTS -> FBX 7400 round-trip (24/24 shape keys + 24 curves + 22 bones).
 """
@@ -58,20 +58,6 @@ def load_spots_sidecar(path: Path | str) -> list[dict[str, Any]]:
         return []
     spots = doc.get("spots") if isinstance(doc, dict) else None
     return list(spots) if isinstance(spots, list) else []
-
-
-def mirror_spot(spot: dict[str, Any]) -> dict[str, Any]:
-    """Return a left/right mirrored copy of `spot` across X = 0."""
-    at = list(spot.get("at") or [0.0, 0.0, 0.0])
-    mirrored = [-float(at[0]), float(at[1]), float(at[2])]
-    name = str(spot.get("name") or spot.get("label") or "spot")
-    if name.endswith(" (L)"):
-        new_name = name[:-4] + " (R)"
-    elif name.endswith(" (R)"):
-        new_name = name[:-4] + " (L)"
-    else:
-        new_name = f"{name} (mirror)"
-    return {**spot, "name": new_name, "at": [round(v, 4) for v in mirrored]}
 
 
 def _extract_positions(document: dict[str, Any], binary: bytes) -> np.ndarray:

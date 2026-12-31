@@ -148,11 +148,6 @@ def linked_image(sock):
     return None
 
 
-def has_colour(obj):
-    me = obj.data
-    return any(m is not None for m in me.materials) or len(me.color_attributes) > 0
-
-
 def image_pixels_ok(img):
     try:
         return img.size[0] > 0 and img.size[1] > 0  # reading size loads a packed picture

@@ -65,14 +65,6 @@ def arm_chain_share(W, cols):
     return W[:, both].sum(axis=1) / np.maximum(total, 1e-12)
 
 
-def fore_share(W, cols):
-    """Per vertex, the share of its weight on the forearm group (forearm, twist, hand, fingers)."""
-    W = np.asarray(W, dtype=float)
-    if not cols["fore"]:
-        return np.zeros(W.shape[0])
-    return W[:, cols["fore"]].sum(axis=1) / np.maximum(W.sum(axis=1), 1e-12)
-
-
 def hand_over_leg_weight(W, cols, mass_min=ARM_MASS_MIN):
     """On arm skin (arm-chain share at least mass_min) move the leg columns' weight to the strongest arm-chain column of
     the vertex. Returns (new W, number of vertices changed). Row sums are unchanged."""

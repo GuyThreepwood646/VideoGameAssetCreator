@@ -1631,7 +1631,6 @@ function resumeStopped(a: Asset, stage: StageId | null): Version[] {
   return resumed
 }
 
-on('POST', '/api/assets/:id/autopilot/stop', (m) => stopAsset(findAsset(m.groups!.id), null).autopilot)
 on('POST', '/api/assets/:id/stop', (m, body) => {
   const stage = typeof body.stage === 'string' && STAGES.includes(body.stage as StageId) ? (body.stage as StageId) : null
   return stopAsset(findAsset(m.groups!.id), stage)

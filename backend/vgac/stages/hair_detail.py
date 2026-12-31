@@ -564,9 +564,6 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
     return {"files": files, "metrics": metrics, "relayout": did_relayout}
 
 
-MATERIAL_FILES = ("hair_base_color", "hair_normal", "hair_roughness", "hair_ao", "hair_flow", "hair_layout")
-
-
 async def material(sc: StageContext, glb: Path, maps: dict[str, Path], plan: dict[str, Any], record: dict[str, Any],
                    look: dict[str, Any], done: dict[str, Any]) -> dict[str, Any]:
     """Hair as its own material (vgac/hairmat.py), after the paint on the body's texture: blender/hairmat.py lays the

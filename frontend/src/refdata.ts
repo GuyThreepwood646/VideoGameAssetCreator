@@ -58,10 +58,6 @@ export function useRefData(category?: string): { ref: RefData | null; error: unk
   return { ref: ref && own && own.category === category ? { ...ref, stages: own.stages } : ref, error }
 }
 
-export function platformLabel(ref: RefData | null, id: string): string {
-  return ref?.platforms.find((p) => p.id === id)?.label ?? id
-}
-
 // Empty until the categories have loaded, so the raw key ("environment") never shows for a moment before its label.
 export function categoryLabel(ref: RefData | null, id: string): string {
   if (!ref) return ''

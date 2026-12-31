@@ -58,7 +58,6 @@ log = logging.getLogger("vgac.comfy_install")
 
 MARKER = "vgac-install.json"
 MADE_BY = "VGAC"
-JOB_ID = "comfy-install"
 SPACE_SLACK = 1.10  # 10 percent on top of what the install needs
 RETRIES = 6  # tries for a rename or delete that Windows or an antivirus holds
 TEST_TIMEOUT = 900

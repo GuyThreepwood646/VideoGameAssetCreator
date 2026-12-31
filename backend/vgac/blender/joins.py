@@ -25,7 +25,6 @@ import numpy as np
 
 LEG_JOIN_MAX = 0.25  # share of the hips' height above the ground under which a leg-to-leg join is a web
 RELEASE_RINGS = 3  # rings of points round a split that let go of the other leg's weights
-ARM_JOIN_MIN = 20  # forearm-to-body triangles on one side from which the rig check speaks
 
 
 def bone_class(name):

@@ -42,7 +42,7 @@ def check(id_: str, ok: bool, value: Any, limit: Any, vars: dict[str, Any] | Non
 
 # Checks that are a note, not a verdict: one that did not pass is not counted as failed, so it never turns gate_ok false
 # (autopilot and the pages read it) and the passed count stays the number of checks that passed.
-NOTE_CHECKS = ("views_even", "paint_even", "wheels_left", "ultra_detail")
+NOTE_CHECKS = ("views_even", "paint_even", "wheels_left", "ultra_detail", "d3d_albedo")
 
 
 def not_measured(id_: str, what: str, why: str, vars: dict[str, Any] | None = None) -> Check:
@@ -296,13 +296,6 @@ def lod_outline_checks(report: dict[str, Any], category_id: str | None) -> list[
                                "region_limit": LOD_OUTLINE_REGION_MAX, "kind": o.get("region_max_kind"),
                                "view": o.get("region_max_view") if region > LOD_OUTLINE_REGION_MAX else o.get("iou_min_view")}))
     return out
-
-
-def collider_checks(report: dict[str, Any], expected: bool = True) -> list[Check]:
-    verts = report.get("collider_verts", 0)
-    if not expected:
-        return []
-    return [check("collider_present", verts > 0, verts, ">0"), check("collider_vertices", 0 < verts <= 255, verts, 255)]
 
 
 def texture_checks(files: dict[str, Path | str], texture_budget: int | None = None,

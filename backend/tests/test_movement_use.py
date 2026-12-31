@@ -103,13 +103,6 @@ FOUR = [{"name": "wheels", "kind": "spin", "node": f"wheels_{i}", "radius": 0.4,
 SINGLE = [{**FOUR[0], "pivot": [0.0, 0.4, 0.0]}]
 
 
-def test_a_wheel_with_none_facing_it_is_named():
-    assert dp.unmatched_wheels(FOUR, 4.5) == []
-    assert dp.unmatched_wheels(FOUR[:3], 4.5) == ["back left"]
-    bike = [{**FOUR[0], "pivot": [0.0, 0.4, z]} for z in (1.0, -1.0)]
-    assert dp.unmatched_wheels(bike, 2.0) == []
-
-
 @pytest.mark.parametrize("rows, name, prompt, ok, says", [
     (FOUR, "Van", "a van", True, "4 wheels"),
     (FOUR[:3], "Van", "a van", False, "back right"),

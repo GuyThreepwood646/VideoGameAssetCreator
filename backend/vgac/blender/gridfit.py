@@ -29,7 +29,6 @@ GRID_OPTIONS = (0.5, 1, 2, 4)
 DEFAULT_GRID_M = 1.0
 # Footprint choices: squares wide by squares deep.
 FOOTPRINTS = {"1x1": (1, 1), "2x1": (2, 1), "2x2": (2, 2), "4x1": (4, 1), "4x4": (4, 4)}
-FOOTPRINT_OPTIONS = ("auto",) + tuple(FOOTPRINTS)
 # Height choices in metres.
 HEIGHT_OPTIONS = (0.5, 1, 3, 4)
 GRID_HEIGHT_OPTIONS = ("auto",) + HEIGHT_OPTIONS
@@ -149,14 +148,6 @@ def is_chosen(grid: dict, params: dict | None = None) -> bool:
         return True
     g = grid.get("grid_m", p.get("grid_m"))
     return g not in (None, "") and abs(grid_value(g) - DEFAULT_GRID_M) > 1e-9
-
-
-def is_multiple(value: float, step: float, tol: float = FIT_TOLERANCE_M) -> bool:
-    """True when value is a whole number (at least one) of steps, within tol."""
-    if step <= 0 or value <= 0:
-        return False
-    n = _round_half_up(value / step)
-    return n >= 1 and abs(value - n * step) <= tol
 
 
 def judge_fit(dims, sides_state, grid_m, targets=None, tol: float = FIT_TOLERANCE_M) -> dict:

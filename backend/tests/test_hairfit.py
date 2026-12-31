@@ -1,6 +1,6 @@
 """Hair from the library, fit engine and picture maths (docs/HAIR-LIBRARY-PLAN.md lane 1): the numpy parts of
 blender/hairfit.py, vgac/baldpic.py on the five trial pictures (256 px fixtures), the attach-format fixture, recolour,
-check_values, and rank never raising. Blender itself is not exercised here."""
+and rank never raising. Blender itself is not exercised here."""
 from __future__ import annotations
 
 import asyncio
@@ -179,18 +179,6 @@ def test_attach_fixture_follows_the_plan():
     # hair first, the cap after it
     first_cap = int(np.argmax(d["role"] == 1))
     assert np.all(d["role"][:first_cap] != 1) and np.all(d["role"][first_cap:] == 1)
-
-
-def test_check_values():
-    m = dict(score=0.55, name="Bob", family="bob", family_source="description", style_source="best",
-             skin_through=dict(all=0.03, crown=0.0, sides=0.05), triangles=3000, body_triangles=17500, budget=20000, allowance=3000)
-    cv = hairfit.check_values(m)
-    assert cv["hair_fit"][0] == 0.55 and cv["hair_fit"][1] == 0.6 and cv["hair_fit"][2]["style_name"] == "Bob"
-    assert cv["hair_skin_through"][:2] == (0.03, 0.02) and cv["hair_skin_through"][2] == dict(crown=0.0, sides=0.05)
-    assert cv["hair_triangles"][:2] == (20500, 20000) and cv["hair_triangles"][2]["hair"] == 3000
-    mesh = dict(best_score=0.77, candidates=[dict(name="bob02", style="mh_bob02")], family="bob")
-    assert hairfit.check_values(mesh)["hair_fit"][0] == 0.77 and "hair_triangles" not in hairfit.check_values(mesh)
-    assert hairfit.check_values({}) == {}
 
 
 class _BrokenSC:

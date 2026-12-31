@@ -407,7 +407,3 @@ export function makeSpriteSheet(hue: number, clips: string[], directions = 8, si
   }
   return c.toDataURL('image/png')
 }
-
-export function makeSnapshotPlaceholder(label: string, hue: number): string {
-  return makeImage({ w: 320, h: 240, label, hue, seed: 9, figure: 'biped', view: 'quarter' })
-}

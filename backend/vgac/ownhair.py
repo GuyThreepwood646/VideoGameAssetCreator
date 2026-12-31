@@ -7,7 +7,7 @@ character's own hair is split off the haired build, placed on the bald build, re
 as its own alpha-cutout piece:
 
     split_hair                H1: split hair off the haired build by builder colour, welded across UV seams
-    fit_to_bald / place_hair  H3: rigid + scale fit (body then face) onto the bald build, pushing inside hair to 5 mm
+    fit_to_bald  H3: rigid + scale fit (body then face) onto the bald build, pushing inside hair to 5 mm
     build_opacity_map         H6: two-ring edge + texel-level alpha cutout, cleared where head pictures see face
     colour_hair_from_paint    H7: hair colour from the haired build's finished paint, non-hair fills, 4-texel bleed
     extract_opaque_hair_mesh      drop clear triangles and loose specks, fix stretched UVs, close small holes
@@ -629,28 +629,6 @@ def push_outside_head(
     if inside.any():
         out[idx[inside]] += bn[j[inside]] * (min_u - depth[inside])[:, None]
     return out, int(inside.sum())
-
-
-def place_hair(
-    haired_mesh: dict[str, np.ndarray],
-    hair_faces: np.ndarray,
-    fit: BaldFit,
-    bald_mesh: dict[str, np.ndarray],
-    *,
-    min_clearance_m: float = MIN_PUSH_M,
-) -> tuple[dict[str, np.ndarray], int]:
-    """Transform the haired mesh into bald space and push hair vertices outside the bald head to 5 mm."""
-    hv = fit.apply(haired_mesh["verts"])
-    used = np.unique(hair_faces)
-    hv, pushed = push_outside_head(hv, bald_mesh, fit.real_b, min_clearance_m=min_clearance_m, vertex_indices=used)
-    hn = haired_mesh["vnormals"] @ fit.rotation.T
-    piece = {
-        "verts": hv,
-        "uv": haired_mesh["uv"].copy(),
-        "vnormals": hn,
-        "faces": np.asarray(hair_faces, dtype=np.int64).copy(),
-    }
-    return piece, pushed
 
 
 # --- H6: two-ring edge + texel-level alpha cutout --------------------------------------------------------------------
@@ -2338,17 +2316,6 @@ def _transfer_paint_with_atlas(
     _, j = cKDTree(a_src.pos).query(a_dst.pos, workers=_tree_workers(len(a_dst.pos)))
     out.reshape(-1, 3)[a_dst.idx] = np.clip(src_tex.reshape(-1, 3)[a_src.idx[j]], 0.0, 1.0)
     return out, a_dst
-
-
-def _transfer_paint_to_mesh(
-    src_mesh: dict[str, np.ndarray],
-    src_tex: np.ndarray,
-    dst_mesh: dict[str, np.ndarray],
-    t_size: int,
-) -> np.ndarray:
-    """Sample src_tex onto dst_mesh's UV layout by 3D proximity after rigid+scale alignment."""
-    out, _ = _transfer_paint_with_atlas(src_mesh, src_tex, dst_mesh, t_size)
-    return out
 
 
 def _compact_mesh(mesh: dict[str, np.ndarray], role: np.ndarray | None = None) -> tuple[dict[str, np.ndarray], np.ndarray]:

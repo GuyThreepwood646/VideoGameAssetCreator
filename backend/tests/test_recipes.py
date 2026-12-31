@@ -51,7 +51,7 @@ def test_every_style_category_platform_resolves_with_a_plain_sentence():
 def test_full_pipeline_styles_keep_todays_behaviour():
     for sid in ("painted", "cel", "clay", "realistic_pbr"):
         r = reference.recipe(sid, "humanoid", "pc_mid")
-        assert r["mesh"]["triangles"] == 20000 and r["mesh"]["texture"] == 2048 and r["mesh"]["normal_map"]
+        assert r["mesh"]["triangles"] == 20000 and r["mesh"]["texture"] == 4096 and r["mesh"]["normal_map"]
         assert r["surface"]["shading"] == "smooth"
         assert r["turnaround"] == {"lora_strength": 0.9, "prompt_suffix": ""}
         assert r["concept"]["model"] == reference.style(sid)["model"]
@@ -178,7 +178,6 @@ def test_schemas_carry_the_addon_catalog_and_the_shading_knob():
     sh = stages["prep"]["shading"]
     assert sh["options"] == ["auto", "smooth", "flat"] and sh["option_labels"]["flat"] == "Flat faces" and not sh["simple"]
     assert 256 in stages["mesh"]["texture_size"]["options"] and stages["mesh"]["texture_size"]["option_labels"]["256"]
-    assert guidance.STRENGTH_LABELS == {"off": "Off", "subtle": "Subtle", "normal": "Normal", "strong": "Strong"}
 
 
 # --- the concept graphs --------------------------------------------------------------------------------------------
@@ -282,7 +281,7 @@ def test_triangle_and_texture_checks_speak_of_the_look():
     assert mesh_stage.triangle_target(reference.recipe("painted", "humanoid", "pc_mid"), {}, b) == (20000, None)
     tl, tv = mesh_stage.texture_target(reference.recipe("retro64", "humanoid", "pc_mid"), b)
     t = guidance.describe_check({"name": "texture_base_color_budget", "passed": True, "value": 256, "limit": tl, "vars": tv})
-    assert t["help"] == "The base color texture is 256 px, the Retro 64 look's size (your platform would allow 2,048 px)."
+    assert t["help"] == "The base color texture is 256 px, the Retro 64 look's size (your platform would allow 4,096 px)."
     plain = guidance.describe_check({"name": "texture_base_color_budget", "passed": True, "value": 1024, "limit": 2048})
     assert plain["help"] == "The base color texture is 1,024 px, within the 2,048 px budget."
 

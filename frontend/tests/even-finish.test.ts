@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import type { Check, Version } from '../src/api'
-import { checkFix, checkSentence, checkSeverity, evenFinishNow, failingTier, firstFailing, isNote, looksGood, paramPlain, SIMPLE_PARAMS } from '../src/help'
+import { checkFix, checkSentence, evenFinishNow, failingTier, firstFailing, isNote, looksGood, paramPlain, SIMPLE_PARAMS } from '../src/help'
 
 // The finished-model pass (backend vgac/evenfinish.py) on the step 4 page: the setting's words, what the version did, and the
 // note that counts against nothing.
@@ -24,7 +24,6 @@ test('the version line says what the pass did, in the setting\'s words', () => {
 test('the note reads as a whole sentence with its reason, a warning, with the clean-up button', () => {
   assert.equal(checkSentence(note), 'The light was not evened out, because the graphics card could not finish the job.')
   assert.equal(checkSentence({ ...note, vars: {} }), 'The light was not evened out, because something went wrong while the light was evened out.')
-  assert.equal(checkSeverity(note), 'warn')
   const fix = checkFix(note)
   assert.deepEqual(fix && { stage: fix.stage, params: fix.params, label: fix.label }, { stage: 'prep', params: { even_finish: true }, label: 'Try again with the light evened out' })
 })

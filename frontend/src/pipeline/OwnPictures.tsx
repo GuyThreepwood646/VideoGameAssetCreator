@@ -57,10 +57,6 @@ export function FacingDiagram({ view }: { view: string }) {
   )
 }
 
-export function isOwnPicture(v: Pick<Version, 'params'>): boolean {
-  return v.params?.source === 'upload'
-}
-
 export function OwnPictures({
   asset,
   stage,

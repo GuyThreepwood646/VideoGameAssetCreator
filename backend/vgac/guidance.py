@@ -363,9 +363,6 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
                                                    "technical": "hero_face_esrgan: ESRGAN upscale of the painted head in stages/face_detail.py, only when the head source is a painting"}},
 }
 
-# Plain names of the LoRA strength steps (the LoRAs list in Advanced).
-STRENGTH_LABELS = {"off": "Off", "subtle": "Subtle", "normal": "Normal", "strong": "Strong"}
-
 # --- Check contract (docs/GREAT-ASSETS-PLAN.md 2.1) -------------------------------------------------------------
 #
 # Each entry: severity ("block" or "warn"); ok and fail, the sentence for each outcome (a format string, or a
@@ -616,7 +613,7 @@ ULTRA_DETAIL_SKIPPED = {
     "no_normal_map": "Ultra Detail was not run: this look ships no normal map, so the extra detail has nowhere to go.",
     "no_maps": "Ultra Detail was not run: the 3D model has no texture maps to bake onto.",
     "no_picture": "Ultra Detail was not run: there is no front picture to guide it.",
-    "no_card": "Ultra Detail was not run: no graphics card with 12 GB or more was free to run it. The normal map comes from "
+    "no_card": "Ultra Detail was not run: no graphics card with 10 GB or more was free to run it. The normal map comes from "
                "the 3D model as before.",
     "no_node": "Ultra Detail was not run: the graphics card's ComfyUI has not loaded its node. Update the node pack (System) "
                "and restart ComfyUI.",
@@ -628,6 +625,27 @@ ULTRA_DETAIL_SKIPPED_OTHER = "Ultra Detail was not run, so the normal map comes 
 
 def ultra_detail_skipped(reason: str) -> str:
     return ULTRA_DETAIL_SKIPPED.get(reason, ULTRA_DETAIL_SKIPPED_OTHER)
+
+
+# Why the Direct3D-V3 base colour did not run (vgac/d3d_albedo.py skip): the note the person reads, from metrics.d3d_albedo.
+D3D_ALBEDO_SKIPPED = {
+    "not_installed": "The Direct3D-V3 base colour was not made: its model files are not installed (System, extra downloads). "
+                     "The colours are the clean-up's own.",
+    "no_base_colour": "The Direct3D-V3 base colour was not made: the model has no colour map to replace.",
+    "flat_look": "The Direct3D-V3 base colour was not made: this look paints one flat colour per face.",
+    "no_picture": "The Direct3D-V3 base colour was not made: there is no cut-out front picture to guide it.",
+    "no_card": "The Direct3D-V3 base colour was not made: no graphics card with 10 GB or more was free to run it. The colours "
+               "are the clean-up's own.",
+    "no_node": "The Direct3D-V3 base colour was not made: the graphics card's ComfyUI has not loaded its node. Update the node "
+               "pack (System) and restart ComfyUI.",
+    "failed": "The Direct3D-V3 base colour failed, so the colours are the clean-up's own.",
+    "no_output": "The Direct3D-V3 base colour finished without a picture, so the colours are the clean-up's own.",
+}
+D3D_ALBEDO_SKIPPED_OTHER = "The Direct3D-V3 base colour was not made, so the colours are the clean-up's own."
+
+
+def d3d_albedo_skipped(reason: str) -> str:
+    return D3D_ALBEDO_SKIPPED.get(reason, D3D_ALBEDO_SKIPPED_OTHER)
 
 
 
@@ -1632,6 +1650,13 @@ CHECK_GUIDE.update({
         "fail": "{why}",
         "vars": lambda c: {"why": _var(c, "why") or ULTRA_DETAIL_SKIPPED_OTHER},
     },
+    # A note, never a fault (quality.NOTE_CHECKS): the Direct3D-V3 base colour was asked for and not made (vgac/d3d_albedo.py).
+    "d3d_albedo": {
+        "severity": "warn",
+        "ok": "The base colour comes from Direct3D-V3.",
+        "fail": "{why}",
+        "vars": lambda c: {"why": _var(c, "why") or D3D_ALBEDO_SKIPPED_OTHER},
+    },
     "uv_transfer_offset": {
         "severity": "warn",
         "ok": "The texture layout was copied across to the fitted model without moving any piece.",
@@ -1905,22 +1930,6 @@ def describe_check(c: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def grid_finish_line(metrics: dict[str, Any]) -> dict[str, Any] | None:
-    """The finish card's grid line for scenery (plan 2.4, 3.8 B), for finish_lines to place in the category slot:
-    {id, text, state, term}, or None when the prep metrics have no grid."""
-    m = metrics or {}
-    if m.get("grid_m") is None:
-        return None
-    grid = format_check_text("{g:m}", {"g": m["grid_m"]})
-    if m.get("grid_fit", True):
-        return {"id": "grid", "text": f"Snaps to a {grid} m grid, pivot on the corner, ready for baked lighting.", "state": "ok", "term": "grid"}
-    if m.get("grid_chosen") is False:
-        return {"id": "grid", "text": "Stands on its own, pivot on the corner, ready for baked lighting; not set on a grid.",
-                "state": "ok", "term": "grid"}
-    return {"id": "grid", "text": f"Pivot on the corner and ready for baked lighting, but it does not fit the {grid} m grid yet.",
-            "state": "warn", "term": "grid"}
-
-
 # The tileable material category makes images only: these replace the stage estimates for it.
 # A texture-only surface: the picture, then the surface maps and the tile (one run measured 1 min 46 s in all, F4/F13).
 MATERIAL_ESTIMATES = {"concept": 50, "turnaround": 0, "mesh": 40, "prep": 5, "rig": 1, "export": 5}
@@ -1989,7 +1998,6 @@ def param_help(name: str) -> dict[str, Any]:
 
 SEED_OTHER_CARD = ("The graphics card that made the version this repeats is turned off or cannot do this work now, so another card "
                    "made this one. A different card gives a different result from the same seed.")
-BUILT_ON_LABEL = "Built on"
 
 
 # --- Rigging with no card: a rig that needs a card fails at once when no card that is on can rig (pipeline.submit) ---

@@ -389,18 +389,6 @@ export function SubmitTextarea(props: React.ComponentProps<'textarea'> & { onSub
   )
 }
 
-export function Spinner({ label }: { label?: string }) {
-  return (
-    <span className="spinner-wrap">
-      <span className="spinner" /> {label}
-    </span>
-  )
-}
-
-export function Checker({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={'checker ' + className}>{children}</div>
-}
-
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | null; error: unknown; loading: boolean; reload: () => void } {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<unknown>(null)
