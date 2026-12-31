@@ -106,7 +106,7 @@ def _never_touch_live_comfy(monkeypatch: pytest.MonkeyPatch):
     async def _noop(self):
         return None
 
-    async def _free(self):
+    async def _free(self, keep_ram=False):
         return False
 
     monkeypatch.setattr(comfy.ComfyClient, "interrupt", _noop)
@@ -116,11 +116,12 @@ def _never_touch_live_comfy(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def _no_real_card_figures(monkeypatch: pytest.MonkeyPatch):
     """Tests never read this machine's cards (nvidia-smi): cardmem answers "no figures" unless a test says otherwise."""
-    from vgac import cardmem, hardware_setup
+    from vgac import cardmem, gpuwatch, hardware_setup
 
     cardmem.forget()
     hardware_setup.forget_cards()
     monkeypatch.setattr(cardmem, "runner", lambda: None)
+    monkeypatch.setattr(gpuwatch, "opener", lambda: None)
     monkeypatch.setattr(hardware_setup, "card_check", lambda: "")
     yield
     cardmem.forget()
