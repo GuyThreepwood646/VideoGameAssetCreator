@@ -182,6 +182,11 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
     return [spot for _, spot in found[:max_spots]]
 
 
+# A bake runs several times slower while another job works in the same engine, so the limit is wide: it only stops a
+# runaway bake, never an ordinary one on a busy machine.
+BAKE_TIMEOUT = 600.0
+
+
 def looping_clips(anim_glb: Path) -> set[str]:
     """The names of the moves that repeat, from the clip sidecar beside the animated model (`<anim>_clips.json`)."""
     sidecar = anim_glb.with_name(f"{anim_glb.stem}_clips.json")
@@ -193,7 +198,7 @@ def looping_clips(anim_glb: Path) -> set[str]:
 
 
 def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[str, Any]], *,
-                      preset: str = "subtle", timeout: float = 120.0) -> dict[str, Any]:
+                      preset: str = "subtle", timeout: float = BAKE_TIMEOUT) -> dict[str, Any]:
     """Bake FEM soft-tissue morph targets into `glb_out` from `glb_in` and `spots`.
 
     Writes only `glb_out` and its `.soft.json` sidecar, and only once the bake has succeeded. ValueError says in
