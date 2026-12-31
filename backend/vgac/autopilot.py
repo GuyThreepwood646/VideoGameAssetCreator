@@ -483,10 +483,23 @@ def _ancestor(db: Any, v: Version | None, stage: str) -> Version | None:
     return None
 
 
+# The own-hair piece is split off the haired build, and hair lying on the back and chest cannot be split off: on long
+# hair the piece came out cut at the chin, a smooth shell with holes (PL-434). The companion runs only when the hair
+# finder measured the hair ending by the shoulders (hair.py: the shoulder line is 0.18 of the height from the top).
+OWN_HAIR_REACH_MAX = 0.2
+
+
+def _hair_reach(v: Version) -> float | None:
+    """How far down the hair reaches as a share of the height from the top (hair_detail's finder), or None."""
+    reach = (((v.metrics or {}).get("hair_detail") or {}).get("find") or {}).get("reach")
+    return float(reach) if isinstance(reach, (int, float)) else None
+
+
 def _needs_own_hair_companion(db: Any, a: Asset, v: Version, state: dict[str, Any]) -> tuple[bool, Version | None, Version | None]:
     """True when a finished humanoid clean-up should automatically build a bald + own-hair companion:
     own_hair_piece is not turned off, this build is not already bald/own-hair, head_bake skipped specifically
-    because hair hangs over the face, and this version has not already triggered a companion in this run."""
+    because hair hangs over the face, the hair was measured ending by the shoulders, and this version has not
+    already triggered a companion in this run."""
     if a.category != "humanoid" or v.stage != "prep" or v.status != "done":
         return False, None, None
     prep_settings = (state.get("stage_params") or {}).get("prep") or {}
@@ -496,6 +509,9 @@ def _needs_own_hair_companion(db: Any, a: Asset, v: Version, state: dict[str, An
         return False, None, None
     hb = (v.metrics or {}).get("head_bake") or {}
     if hb.get("applied") is True or hb.get("reason") != headbake.HAIR_OVER_FACE:
+        return False, None, None
+    reach = _hair_reach(v)
+    if reach is None or reach > OWN_HAIR_REACH_MAX:
         return False, None, None
     m = v.metrics or {}
     if (m.get("own_hair") or {}).get("ran") is True or (m.get("hair_library") or {}).get("attached") is True:
@@ -548,8 +564,8 @@ async def _run_companion_step(aid: str, stage: str, params: dict[str, Any], pare
 
 async def _run_own_hair_companion(aid: str, haired_prep_id: str, concept_id: str, haired_mesh_id: str | None,
                                   stop_on: str, stages_done: list[str]) -> tuple[str, str]:
-    """Build bald turnaround -> bald mesh -> own-hair prep from the same concept, promoting it if own_hair ran,
-    or falling back cleanly to `haired_prep_id` on any failure."""
+    """Build bald turnaround -> bald mesh -> own-hair prep from the same concept, promoting it if own_hair ran and the
+    face close-up was baked onto the head (what the companion is for), or falling back cleanly to `haired_prep_id`."""
     with session_factory()() as db:
         a = db.get(Asset, aid)
         hp = db.get(Version, haired_prep_id)
@@ -584,6 +600,7 @@ async def _run_own_hair_companion(aid: str, haired_prep_id: str, concept_id: str
                         bp = db.get(Version, prep_vid)
                         if (bp is not None and bp.status == "done"
                                 and ((bp.metrics or {}).get("own_hair") or {}).get("ran") is True
+                                and ((bp.metrics or {}).get("head_bake") or {}).get("applied") is True
                                 and _passes(bp, stop_on)[0]):
                             pipeline.select(db, bp)
                             return "ok", bp.id

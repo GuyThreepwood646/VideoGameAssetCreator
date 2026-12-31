@@ -10,6 +10,9 @@ from vgac import autopilot, headbake, pipeline
 from vgac.db import Asset, Version, session_factory
 
 PASS_METRICS: dict[str, Any] = {"gate_ok": True, "checks_passed": 3, "checks": []}
+SHORT_HAIR = {"hair_detail": {"find": {"reach": 0.15}}}
+LONG_HAIR = {"hair_detail": {"find": {"reach": 0.305}}}  # the PL-434 swimwear woman: hair down to mid-back
+OVER_FACE = {"head_bake": {"applied": False, "reason": headbake.HAIR_OVER_FACE}}
 
 
 class ScriptedStages:
@@ -67,7 +70,7 @@ def _run_autopilot(settings, monkeypatch, handler, stage_params=None):
 def test_hair_over_face_skip_triggers_bald_companion_and_forwards_to_rig_and_export(settings, monkeypatch):
     def handler(stage, params, parent, idx):
         if stage == "prep" and not params.get("own_hair_source_prep"):
-            return "done", {"head_bake": {"applied": False, "reason": headbake.HAIR_OVER_FACE}}, None
+            return "done", {**OVER_FACE, **SHORT_HAIR}, None
         if stage == "prep" and params.get("own_hair_source_prep"):
             return "done", {"head_bake": {"applied": True}, "own_hair": {"ran": True}}, None
         return "done", {}, None
@@ -133,7 +136,7 @@ def test_own_hair_piece_false_suppresses_companion_route(settings, monkeypatch):
 def test_companion_failure_falls_back_cleanly_without_looping(settings, monkeypatch):
     def handler(stage, params, _parent, _idx):
         if stage == "prep" and not params.get("own_hair_source_prep"):
-            return "done", {"head_bake": {"applied": False, "reason": headbake.HAIR_OVER_FACE}}, None
+            return "done", {**OVER_FACE, **SHORT_HAIR}, None
         if stage == "prep" and params.get("own_hair_source_prep"):
             return "done", {"own_hair": {"ran": False, "reason": "error"}}, None
         return "done", {}, None
@@ -146,3 +149,42 @@ def test_companion_failure_falls_back_cleanly_without_looping(settings, monkeypa
     haired_prep_id = stages.calls[3]["id"]
     assert kept_prep_id == haired_prep_id
     assert rig_parent_id == haired_prep_id
+
+
+def _haired_only(stages, state, kept_prep_id, rig_parent_id):
+    assert state["status"] == "done"
+    assert [c["stage"] for c in stages.calls] == ["concept", "turnaround", "mesh", "prep", "rig", "export"]
+    assert kept_prep_id == stages.calls[3]["id"]
+    assert rig_parent_id == stages.calls[3]["id"]
+
+
+def test_long_hair_keeps_built_hair_without_companion(settings, monkeypatch):
+    def handler(stage, _params, _parent, _idx):
+        if stage == "prep":
+            return "done", {**OVER_FACE, **LONG_HAIR}, None
+        return "done", {}, None
+
+    _haired_only(*_run_autopilot(settings, monkeypatch, handler))
+
+
+def test_unmeasured_hair_length_keeps_built_hair_without_companion(settings, monkeypatch):
+    def handler(stage, _params, _parent, _idx):
+        if stage == "prep":
+            return "done", dict(OVER_FACE), None
+        return "done", {}, None
+
+    _haired_only(*_run_autopilot(settings, monkeypatch, handler))
+
+
+def test_companion_without_baked_face_keeps_haired_clean_up(settings, monkeypatch):
+    def handler(stage, params, _parent, _idx):
+        if stage == "prep" and not params.get("own_hair_source_prep"):
+            return "done", {**OVER_FACE, **SHORT_HAIR}, None
+        if stage == "prep":
+            return "done", {"head_bake": {"applied": False, "reason": headbake.HAIR_OVER_FACE}, "own_hair": {"ran": True}}, None
+        return "done", {}, None
+
+    stages, state, kept_prep_id, rig_parent_id = _run_autopilot(settings, monkeypatch, handler)
+    assert [c["stage"] for c in stages.calls][4:7] == ["turnaround", "mesh", "prep"]
+    assert kept_prep_id == stages.calls[3]["id"]
+    assert rig_parent_id == stages.calls[3]["id"]
