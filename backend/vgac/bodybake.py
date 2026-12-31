@@ -46,6 +46,10 @@ UP_DOWN_PARAM = "body_up_down_views"
 
 # --- tone ------------------------------------------------------------------------------------------------------------
 GROUPS = 12                     # colour groups of the builder's colour
+# A texel's share in each colour group falls off with how much farther that group's centre is than the nearest one
+# (Lab): texels between two groups take a blend of both moves, not all of one, which speckled trims and seams (PL-435)
+GROUP_SOFT = 6.0
+GROUP_SHARE_MIN = 0.01          # smaller shares are dropped
 CELL_M, REACH_M = 0.08, 0.12    # cell size and reach of a cell's move, on a figure of modelviews.FIGURE_HEIGHT_M
 MIN_SEEN = 120                  # texels a group or a cell needs from the front picture
 MAX_MOVE = 30.0                 # Lab
@@ -202,7 +206,12 @@ def tone_by_region(pos: np.ndarray, built_lab: np.ndarray, paint_lab: np.ndarray
     cv2.setRNGSeed(TONE_SEED)
     _, _, centres = cv2.kmeans(built_lab[seen].astype(np.float32), GROUPS, None,
                                (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 60, 0.2), 4, cv2.KMEANS_PP_CENTERS)
-    group = np.argmin(np.stack([((built_lab - c) ** 2).sum(-1) for c in centres], 1), 1)
+    dist = np.sqrt(np.stack([((built_lab - c) ** 2).sum(-1) for c in centres], 1))
+    group = np.argmin(dist, 1)
+    share = np.exp(-(((dist - dist.min(1, keepdims=True)) / GROUP_SOFT) ** 2))
+    share[share < GROUP_SHARE_MIN] = 0.0
+    share[:, np.bincount(group, minlength=GROUPS) == 0] = 0.0   # a repeated centre that no texel is nearest to
+    share /= share.sum(1, keepdims=True)
     at = np.floor((pos - pos.min(0)) / cell).astype(np.int64)
     key = at[:, 0] * 1_000_000 + at[:, 1] * 1_000 + at[:, 2]
     move = np.zeros((n, 3))
@@ -224,12 +233,14 @@ def tone_by_region(pos: np.ndarray, built_lab: np.ndarray, paint_lab: np.ndarray
             vals.append(med)
             cents.append(p[s].mean(0))
             wts.append(math.sqrt(cnt[j]))
+        # the move is read from the group's own texels and given to every texel with a share in the group
+        on = share[:, k] > 0
         if vals:
             moved_cells += len(vals)
             vals_ = guard(centres[k], np.array(vals), MAX_MOVE_SURE)
-            move[gk] = _spread(pos[gk], np.array(cents), vals_, np.array(wts), reach, overall)
+            move[on] += share[on, k, None] * _spread(pos[on], np.array(cents), vals_, np.array(wts), reach, overall)
         else:
-            move[gk] = overall
+            move[on] += share[on, k, None] * overall
     move *= (1.0 - head)[:, None]
     out = built_lab + move
     steel = (metal > 0.5) & (np.hypot(built_lab[:, 1], built_lab[:, 2]) < 7.0) & (built_lab[:, 0] > 18.0) & (head < 0.01)

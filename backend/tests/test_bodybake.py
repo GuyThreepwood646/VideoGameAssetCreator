@@ -75,6 +75,24 @@ def test_too_little_seen_leaves_the_colour():
     assert not info["applied"] and out is built
 
 
+
+def test_texels_between_colour_groups_blend_their_moves(monkeypatch):
+    """A smooth run of greys whose picture asks for a smoothly growing lift: each colour group moves by its own amount,
+    and texels near a border between groups take a blend, so the toned run has no steps (hard groups speckled trims)."""
+    n = 6000
+    t = np.linspace(0.0, 1.0, n)
+    pos = np.zeros((n, 3))
+    built = np.stack([30 + 40 * t, np.zeros(n), np.zeros(n)], 1)
+    paint = built + np.stack([20 * t, np.zeros(n), np.zeros(n)], 1)
+    args = (pos, built, paint, np.ones(n, bool), np.zeros(n), np.zeros(n), 1.7)
+
+    def worst_step() -> float:
+        return float(np.abs(np.diff(bodybake.tone_by_region(*args)[0][:, 0])).max())
+
+    soft = worst_step()
+    monkeypatch.setattr(bodybake, "GROUP_SOFT", 1e-6)      # every texel all in its nearest group
+    assert soft < 0.5 * worst_step()
+
 # --- laying on the texture -------------------------------------------------------------------------------------------
 
 
