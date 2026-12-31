@@ -41,10 +41,10 @@ SEED = 2026  # AssetFurnace's default seed: a redo of the same model gives the s
 # GLB stay manageable. The normal detail survives far below it (AssetFurnace bakes a 2K map onto a 40k mesh).
 TARGET_FACES = 2_000_000
 CARD_KIND = "mesh.ultra_detail"  # the queue lends only cards allowed to build 3D models (the mesh capability)
-# The memory a card must have to run the sculpt, in GB (the engine reports bytes; cardmem divides by 1024**3). A 12 GB card
-# reads as 11.9995 GB in that unit (the driver counts 12884377600 bytes) and a 10 GB card as 9.9995, so the line sits
-# between them: 11.0 keeps the 12 GB card and refuses the 10 GB card (card B, RTX 3080). Changing it needs both figures.
-MIN_CARD_GB = 11.0
+# The memory a card must have to run the sculpt, in GB (the engine reports bytes; cardmem divides by 1024**3). Measured peaks
+# on the 10 GB card (RTX 3080, reads as 9.9995 in this unit): 5.7 GB (knight), 5.8 GB (drone), 9.0 GB (a furry quadruped).
+# The line keeps both the 12 GB and the 10 GB card; the node frees ComfyUI's own models before it loads.
+MIN_CARD_GB = 9.5
 MODEL_IDS = ("ultra_detail_d3d", "ultra_detail_dino")  # models.yaml
 
 D3D_REPO = "dgrauet/direct3d-v3-1.1-mlx"
@@ -187,8 +187,27 @@ async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
 
 
 def front_picture(sc: Any) -> Path | None:
-    """The picture the mesh was built from (the mesh step's input), else the concept's cut-out."""
-    return sc.lineage_file("input", ("mesh",)) or sc.lineage_file("cutout", ("concept",))
+    """The cut-out (RGBA) of the picture the mesh was built from, else the concept's cut-out. The mesh step's `input` is
+    often the picture on black; its cut-out `input_image.png` sits beside it. An opaque picture is the last resort."""
+    picture = sc.lineage_file("input", ("mesh",))
+    cutout = sc.lineage_file("cutout", ("concept",))
+    if picture is not None:
+        if _has_alpha(picture):
+            return picture
+        beside = picture.with_name("input_image.png")
+        if beside.is_file() and _has_alpha(beside):
+            return beside
+    return cutout or picture
+
+
+def _has_alpha(path: Path) -> bool:
+    from PIL import Image
+
+    try:
+        with Image.open(path) as im:
+            return "A" in im.getbands() and im.getchannel("A").getextrema()[0] < 255
+    except OSError:
+        return False
 
 
 def report_of(entry: dict[str, Any]) -> dict[str, Any]:

@@ -616,7 +616,7 @@ ULTRA_DETAIL_SKIPPED = {
     "no_normal_map": "Ultra Detail was not run: this look ships no normal map, so the extra detail has nowhere to go.",
     "no_maps": "Ultra Detail was not run: the 3D model has no texture maps to bake onto.",
     "no_picture": "Ultra Detail was not run: there is no front picture to guide it.",
-    "no_card": "Ultra Detail was not run: no graphics card with 12 GB or more was free to run it. The normal map comes from "
+    "no_card": "Ultra Detail was not run: no graphics card with 10 GB or more was free to run it. The normal map comes from "
                "the 3D model as before.",
     "no_node": "Ultra Detail was not run: the graphics card's ComfyUI has not loaded its node. Update the node pack (System) "
                "and restart ComfyUI.",

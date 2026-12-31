@@ -339,7 +339,7 @@ def test_prep_runs_on_the_held_card_and_records_the_models(tmp_path, monkeypatch
     assert m["ran"] is True and m["card"] == "b" and m["faces"] == 1234 and m["seconds"] == 9.0 and m["encoder"] == "bf16"
 
 
-def test_a_card_with_under_twelve_gb_is_never_offered_the_sculpt(tmp_path, monkeypatch):
+def test_a_card_under_the_memory_line_is_never_offered_the_sculpt(tmp_path, monkeypatch):
     monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
     install(tmp_path / "w")
     asked = []
@@ -348,13 +348,13 @@ def test_a_card_with_under_twelve_gb_is_never_offered_the_sculpt(tmp_path, monke
         asked.append(list(cards))
         return FakeLease("a"), ""
 
-    clients = {"a": FakeClient("a", total_gb=24.0), "b": FakeClient("b", total_gb=10.0)}
+    clients = {"a": FakeClient("a", total_gb=24.0), "b": FakeClient("b", total_gb=8.0)}
     sc, metrics, _models, sent = fake_sc(tmp_path, clients, wait=wait)
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is not None
     assert asked == [["a"]] and sent[0][0] == "a"
 
 
-def test_real_byte_counts_keep_the_twelve_gb_card_and_refuse_the_ten_gb_card(tmp_path, monkeypatch):
+def test_real_byte_counts_keep_the_twelve_and_ten_gb_cards_and_refuse_an_eight_gb_card(tmp_path, monkeypatch):
     # The counts the live app reports: card A 12884377600 bytes (11.9995 in cardmem's GB), card B 10736893952 (9.9995).
     monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
     install(tmp_path / "w")
@@ -362,13 +362,14 @@ def test_real_byte_counts_keep_the_twelve_gb_card_and_refuse_the_ten_gb_card(tmp
 
     async def wait(kind, cards, step="", timeout=0, on_tick=None):
         asked.append(list(cards))
-        return FakeLease("a"), ""
+        return FakeLease(cards[0]), ""
 
-    clients = {"a": FakeClient("a", total_bytes=12884377600), "b": FakeClient("b", total_bytes=10736893952)}
+    clients = {"a": FakeClient("a", total_bytes=12884377600), "b": FakeClient("b", total_bytes=10736893952),
+               "c": FakeClient("c", total_bytes=8589934592)}
     sc, metrics, _models, sent = fake_sc(tmp_path, clients, wait=wait)
-    assert ultra_detail.MIN_CARD_GB == 11.0
+    assert ultra_detail.MIN_CARD_GB == 9.5
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is not None
-    assert asked == [["a"]] and sent[0][0] == "a"
+    assert sorted(asked[0]) == ["a", "b"]
 
 
 def test_a_skip_becomes_a_note_check_the_person_reads(tmp_path, monkeypatch):
@@ -376,12 +377,12 @@ def test_a_skip_becomes_a_note_check_the_person_reads(tmp_path, monkeypatch):
 
     monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
     install(tmp_path / "w")
-    sc, metrics, _models, _sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=10.0)})
+    sc, metrics, _models, _sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=8.0)})
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
     checks = ultra_detail.checks({"ultra_detail": metrics["ultra_detail"]})
     assert [c["name"] for c in checks] == ["ultra_detail"] and checks[0]["passed"] is False
     assert "ultra_detail" in quality.NOTE_CHECKS  # a note: it does not fail the step's gate
-    assert "12 GB" in checks[0]["help"] and "12 GB" in checks[0]["vars"]["why"]
+    assert "10 GB" in checks[0]["help"] and "10 GB" in checks[0]["vars"]["why"]
     assert ultra_detail.checks({"ultra_detail": {"ran": True}}) == [] and ultra_detail.checks({}) == []
 
 
@@ -390,14 +391,14 @@ def test_the_clean_up_judge_adds_the_ultra_detail_note():
     assert "checks += ultra_detail.checks(m)" in src
 
 
-def test_only_a_ten_gb_card_skips_with_a_plain_warning(tmp_path, monkeypatch):
+def test_only_an_eight_gb_card_skips_with_a_plain_warning(tmp_path, monkeypatch):
     monkeypatch.setenv(ultra_detail.WEIGHTS_ENV, str(tmp_path / "w"))
     install(tmp_path / "w")
-    sc, metrics, _models, sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=10.0)})
+    sc, metrics, _models, sent = fake_sc(tmp_path, {"b": FakeClient("b", total_gb=8.0)})
     assert run(ultra_detail.refine_for_prep(sc, tmp_path / "m.glb", ships_normal=True, has_maps=True)) is None
     m = metrics["ultra_detail"]
     assert m["ran"] is False and m["reason"] == "no_card" and not sent
-    assert "12 GB" in m["message"] and m["message"] == guidance.ultra_detail_skipped("no_card")
+    assert "10 GB" in m["message"] and m["message"] == guidance.ultra_detail_skipped("no_card")
 
 
 def test_no_free_card_skips_rather_than_running_beside_a_build(tmp_path, monkeypatch):
@@ -478,6 +479,23 @@ def test_prep_bakes_the_sculpt_as_the_normal_source_not_as_the_game_mesh():
     assert "drop_object(detail_obj)" in script
     rebake = (BACKEND / "vgac" / "blender" / "rebake.py").read_text(encoding="utf-8")
     assert "(normal_source if from_detail else source).select_set(True)" in rebake
+
+
+def test_the_front_picture_is_the_cut_out_beside_an_opaque_mesh_input(tmp_path):
+    from PIL import Image
+
+    mesh_dir, concept = tmp_path / "mesh", tmp_path / "concept"
+    mesh_dir.mkdir(), concept.mkdir()
+    Image.new("RGB", (8, 8)).save(mesh_dir / "input.png")
+    cut = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+    cut.putpixel((4, 4), (200, 10, 10, 255))
+    cut.save(mesh_dir / "input_image.png")
+    cut.save(concept / "cutout.png")
+    files = {"input": mesh_dir / "input.png", "cutout": concept / "cutout.png"}
+    sc = SimpleNamespace(lineage_file=lambda key, stages=None: files.get(key))
+    assert ultra_detail.front_picture(sc) == mesh_dir / "input_image.png"
+    (mesh_dir / "input_image.png").unlink()
+    assert ultra_detail.front_picture(sc) == concept / "cutout.png"
 
 
 def test_the_old_prep_knob_still_validates():

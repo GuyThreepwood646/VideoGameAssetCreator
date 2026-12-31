@@ -239,8 +239,11 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
         _param("surface_calm", "boolean", False, categories=["humanoid"], label="Calm front surface ridges (high detail)",
                description="Front-weighted Taubin smoothing before painting; applies only at 40,000+ triangles so low-poly details stay sharp"),
         # Ultra Detail (vgac/ultra_detail.py): hidden by _schema until its weights are installed.
-        _param("ultra_detail", "boolean", False, categories=["humanoid", "prop_rigid", "quadruped"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",
-               description="Makes a dense sculpt of the model and bakes its fine detail into the normal map; the shape and colours stay as built. Trial, slow (several minutes on a graphics card)"),
+        _param("ultra_detail", "boolean", False, categories=["humanoid", "vehicle"], label="Ultra Detail sculpt refinement (Direct3D-V3 1.1)",
+               description="Makes a dense sculpt of the model and bakes its fine detail into the normal map; the shape and colours stay as built. "
+                           "Sharper armour and panels; softens fur and faces on creatures, so it is offered for characters and vehicles only. "
+                           "Off by default, about 1 to 3 minutes on a graphics card with 10 GB or more. Uses Meta's DINOv3 picture encoder under "
+                           "its licence: commercial use is allowed, military uses are not"),
         _param("hero_face_esrgan", "boolean", False, categories=["humanoid"], label="Hero Face: upscale the painted head (no redraw)",
                description="Enlarges the painted head up to 4 times with VGAC's upscale model instead of redrawing a close-up, so the face cannot drift"),
         _param("hero_face_upscaler", "select", "photo", categories=["humanoid"], options=["photo", "art"],
