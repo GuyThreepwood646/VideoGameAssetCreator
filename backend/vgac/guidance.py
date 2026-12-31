@@ -1172,10 +1172,13 @@ CHECK_GUIDE: dict[str, dict[str, Any]] = {
     },
     "texture_speckle": {
         "severity": "warn",
-        "ok": ("The colour texture is calm: small areas hold at most two colours, apart from {value:x} in every 10,000 coloured "
-               "texture pixels (stray hues)."),
-        "fail": ("In small areas of the colour texture the colours jump between many different hues ({value:x} stray-hue pixels in "
-                 "every 10,000 coloured ones, it should stay at most {limit:x}), so the model may look speckled in rainbow colours."),
+        "ok": lambda c: ("The colour texture is calm: where small areas change colour, two colours meet at an edge, with only "
+                         "{stray:x} stray-hue pixels in every 10,000 coloured ones (hue scatter {value:pct})."
+                         if _var(c, "edges_only") else
+                         "The colour texture is calm: the colours inside small areas stay close together (hue scatter {value:pct})."),
+        "fail": ("In small areas of the colour texture the colours jump between many different hues (hue scatter {value:pct}, it should "
+                 "stay at most {limit:pct}, with {stray:x} stray-hue pixels in every 10,000 coloured ones), so the model may look "
+                 "speckled in rainbow colours."),
     },
     "texture_padding": {
         "severity": "warn",

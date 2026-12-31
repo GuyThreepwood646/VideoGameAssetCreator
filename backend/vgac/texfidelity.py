@@ -67,21 +67,26 @@ WIDE_EDGE_TRIES = 3   # the best wider fits whose edges are checked, best outlin
 # Report-only limits for the two checks (set from the bake-off baseline, docs/TEXTURE-FIDELITY-PLAN.md).
 SHARP_RATIO_MIN = 0.5
 DELTA_E_MAX = 12.0
-# texture_speckle (PL-129, PL-435): the atlas cut into blocks one hundredth of its side wide; in each block that is
-# nearly all covered by UV islands and has enough saturated texels, the block's two main hues are found (two-means on
-# the hue circle) and the share of its saturated texels more than SPECKLE_STRAY_DEG from both is its stray share. The
-# check's number is the mean over those blocks, per 10,000. Two colours meeting at a crisp edge (blue cloth against
-# gold trim) have no stray hues; a rainbow speckle has a third and fourth hue in many blocks. The rainbow store scores
-# 13, planted speckle 270 and up; clean builds 0 to 7 (the knight's painted trims 0, an ornate red, gold and cyan
-# cabinet 7). Limit 10, the geometric mean of the rainbow and the highest clean build (bakeoff/pl435). The hue's plain
-# circular variance, used before, scored crisp two-colour edges as high as speckle.
+# texture_speckle (PL-129, PL-435): the atlas cut into blocks one hundredth of its side wide; only blocks that are nearly
+# all covered by UV islands and have enough saturated texels count. Two numbers over those blocks:
+# - hue scatter: the mean of each block's hue circular variance (0 one hue, 1 hues all round). Rainbow store 0.043,
+#   planted speckle 0.07 and up, clean builds 0.0 to 0.015 (PL-129).
+# - stray hues: per block, its two main hues (two-means on the hue circle) and the share of its saturated texels more
+#   than SPECKLE_STRAY_DEG from both; the mean per 10,000.
+# Hue scatter alone scores two colours meeting at a crisp edge (blue cloth against gold trim) as high as speckle: the
+# painted knights reached 0.026 to 0.084 with clean trims, and stray hues 0.0 to 0.6. So the check fails only when both
+# are over: scatter over SPECKLE_MAX and stray hues at least SPECKLE_STRAY_MIN. Of the 17 recent clean-ups over the
+# scatter limit, the 12 that pass this way were all clean by eye (stray 2.1 at most); the rainbow store (13.3), an
+# iridescent fossil (8.2), a patchy fur throw (3.0), confetti moss (82), a rubble mosaic (10.4) and a patchy oak (3.6)
+# still fail (bakeoff/pl435).
 SPECKLE_BLOCK = 0.01
 SPECKLE_CHROMA = 20.0   # Lab chroma a texel needs to count towards a block's hue
 SPECKLE_SHARE = 0.3     # share of a block's texels that must be that saturated for the block to count
 SPECKLE_COVER = 0.9     # share of a block that UV islands must cover
 SPECKLE_STRAY_DEG = 45.0
 SPECKLE_ROUNDS = 8      # two-means rounds per block
-SPECKLE_MAX = 10.0      # stray texels per 10,000 saturated texels
+SPECKLE_MAX = 0.025     # hue scatter
+SPECKLE_STRAY_MIN = 2.5     # stray texels per 10,000 saturated texels
 
 
 # --- shared atlas and view measures ---------------------------------------------------------------------------
@@ -115,6 +120,32 @@ def view_sharpness(mesh: dict[str, np.ndarray], tex: np.ndarray, size: int = VIE
         r = face.render_view(mesh, tex, face.Camera(target=centre, yaw_deg=yaw, scale=scale, size=size), background=0.5)
         out.append({"yaw": yaw, "image": r["image"], "mask": r["mask"], "sharpness": face.sharpness(r["image"], r["mask"])})
     return out
+
+
+def hue_speckle(tex: np.ndarray, cover: np.ndarray) -> float:
+    """Mean hue circular variance over the atlas's small blocks (see SPECKLE_BLOCK); 0.0 when no block counts (a grey or
+    unsaturated atlas has no hue to scatter)."""
+    size = tex.shape[0]
+    b = max(4, int(round(size * SPECKLE_BLOCK)))
+    n = size // b
+    if n < 1:
+        return 0.0
+    lab = face.to_lab(tex[:n * b, :n * b])
+    chroma = np.hypot(lab[..., 1], lab[..., 2])
+    hue = np.arctan2(lab[..., 2], lab[..., 1])
+    sat = (chroma > SPECKLE_CHROMA).astype(np.float64)
+
+    def tiles(a: np.ndarray) -> np.ndarray:
+        return a.reshape(n, b, n, b).sum(axis=(1, 3))
+
+    count = tiles(sat)
+    covered = tiles(cover[:n * b, :n * b].astype(np.float64)) / (b * b)
+    ok = (covered >= SPECKLE_COVER) & (count >= SPECKLE_SHARE * b * b)
+    if not ok.any():
+        return 0.0
+    resultant = np.hypot(tiles(sat * np.cos(hue)), tiles(sat * np.sin(hue))) / np.maximum(count, 1.0)
+    return float((1.0 - resultant[ok]).mean())
+
 
 
 def stray_hues(tex: np.ndarray, cover: np.ndarray) -> float:
@@ -166,7 +197,7 @@ def stray_hues(tex: np.ndarray, cover: np.ndarray) -> float:
 
 
 def speckle_measure(glb: Path | str, base_color: Path | str | None = None) -> dict[str, Any]:
-    """{"stray_hues": float} for a textured GLB's base colour map, or {"error": ...}. CPU only; no picture is needed.
+    """{"hue_scatter": float, "stray_hues": float} for a textured GLB's base colour map, or {"error": ...}. CPU only; no picture is needed.
     Never raises: a measure must never break a stage."""
     try:
         mesh = face.load_mesh(glb)
@@ -176,7 +207,7 @@ def speckle_measure(glb: Path | str, base_color: Path | str | None = None) -> di
         if tex is None:
             return {"error": "the model has no base colour"}
         cover = face.erode(uv_cover(mesh, tex.shape[0]), 3)
-        return {"stray_hues": round(stray_hues(tex, cover), 2)}
+        return {"hue_scatter": round(hue_speckle(tex, cover), 4), "stray_hues": round(stray_hues(tex, cover), 2)}
     except Exception as e:  # noqa: BLE001
         return {"error": str(e)[:200]}
 
@@ -186,10 +217,11 @@ def speckle_check(measure: dict[str, Any] | None) -> dict[str, Any]:
     from . import quality
 
     what = "whether the colour texture is speckled"
-    if not measure or measure.get("stray_hues") is None:
+    if not measure or measure.get("hue_scatter") is None or measure.get("stray_hues") is None:
         return quality.not_measured("texture_speckle", what, "the colour texture could not be read")
-    v = float(measure["stray_hues"])
-    return quality.check("texture_speckle", v <= SPECKLE_MAX, v, SPECKLE_MAX)
+    v, stray = float(measure["hue_scatter"]), float(measure["stray_hues"])
+    return quality.check("texture_speckle", v <= SPECKLE_MAX or stray < SPECKLE_STRAY_MIN, v, SPECKLE_MAX,
+                         vars={"stray": stray, "stray_min": SPECKLE_STRAY_MIN, "edges_only": v > SPECKLE_MAX})
 
 
 # --- inputs -------------------------------------------------------------------------------------------------

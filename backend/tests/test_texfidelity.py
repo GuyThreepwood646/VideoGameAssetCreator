@@ -184,28 +184,39 @@ def test_sharp_check_reads_the_density_ratio_not_the_raw_one():
 
 
 def test_speckle_check_flags_scattered_hues_and_passes_calm_colour():
-    """texture_speckle: a calm texture passes, also when two colours meet in crisp edges in every block (painted trim);
-    random-hue patches over it fail (a measure that can fail); an atlas with no saturated texels has no hue to scatter."""
+    """texture_speckle: a calm texture passes, and so does one where two colours meet in crisp edges in every block
+    (painted trim: high hue scatter, no stray hues); random-hue patches fail on both numbers (a measure that can fail);
+    an atlas with no saturated texels has no hue to scatter."""
     rng = np.random.default_rng(5)
     size = 256
     cover = np.ones((size, size), bool)
     calm = np.zeros((size, size, 3))
     calm[..., 0], calm[..., 1], calm[..., 2] = 0.7, 0.45, 0.3           # one saturated orange
     calm[:, size // 2:, :] = (0.3, 0.5, 0.7)                             # and one saturated blue, in big areas
-    assert texfidelity.stray_hues(calm, cover) < texfidelity.SPECKLE_MAX
+
+    def judged(tex: np.ndarray) -> dict:
+        return texfidelity.speckle_check({"hue_scatter": texfidelity.hue_speckle(tex, cover),
+                                          "stray_hues": texfidelity.stray_hues(tex, cover)})
+
+    assert judged(calm)["ok"]
     stripes = calm.copy()
     stripes[(np.arange(size) // 3) % 2 == 0] = (0.75, 0.6, 0.15)         # gold trim stripes across both: edges everywhere
-    assert texfidelity.stray_hues(stripes, cover) < texfidelity.SPECKLE_MAX
+    assert texfidelity.hue_speckle(stripes, cover) > texfidelity.SPECKLE_MAX   # the scatter alone would fail it
+    assert judged(stripes)["ok"]
     red_blue = np.zeros((size, size, 3))
     red_blue[:], red_blue[(np.arange(size) // 5) % 2 == 0] = (0.9, 0.1, 0.1), (0.1, 0.3, 0.9)
     red_blue = (red_blue + np.roll(red_blue, 1, 0) + np.roll(red_blue, -1, 0)) / 3   # soft edges: purple between
-    assert texfidelity.stray_hues(red_blue, cover) < texfidelity.SPECKLE_MAX
+    assert texfidelity.stray_hues(red_blue, cover) < texfidelity.SPECKLE_STRAY_MIN
     speckled = calm.copy()
     patches = np.kron(rng.random((size // 4, size // 4)) < 0.5, np.ones((4, 4), bool))
     speckled[patches] = rng.random((int(patches.sum()), 3))
-    assert texfidelity.stray_hues(speckled, cover) > 2 * texfidelity.SPECKLE_MAX
+    assert texfidelity.hue_speckle(speckled, cover) > 2 * texfidelity.SPECKLE_MAX
+    assert texfidelity.stray_hues(speckled, cover) > 2 * texfidelity.SPECKLE_STRAY_MIN
+    assert not judged(speckled)["ok"]
+    assert texfidelity.hue_speckle(np.full((size, size, 3), 0.5), cover) == 0.0
     assert texfidelity.stray_hues(np.full((size, size, 3), 0.5), cover) == 0.0
-    c = texfidelity.speckle_check({"stray_hues": 43.0})
+    c = texfidelity.speckle_check({"hue_scatter": 0.043, "stray_hues": 13.0})
     assert c["id"] == "texture_speckle" and not c["ok"] and c["severity"] == "warn" and c.get("help")
-    assert texfidelity.speckle_check({"hue_scatter": 0.01})["value"] == "not measured"   # the older measure's record
+    assert texfidelity.speckle_check({"hue_scatter": 0.043, "stray_hues": 0.5})["ok"]       # edges only
+    assert texfidelity.speckle_check({"hue_scatter": 0.01})["value"] == "not measured"   # the older record
     assert texfidelity.speckle_check({"error": "x"})["value"] == "not measured"
