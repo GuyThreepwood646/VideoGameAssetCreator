@@ -55,7 +55,7 @@ from typing import Any, Awaitable, Callable
 import psutil
 from sqlalchemy import func, select
 
-from . import assetlock, cardlog, cardmem, comfy_inputs, estimates, model_choices, prefs, redo
+from . import assetlock, cardlog, cardmem, comfy_inputs, estimates, gpuwatch, model_choices, prefs, redo
 from .comfy import JOB_PROMPTS, ComfyClient, withdraw_job_prompts
 from .config import Settings, get_settings
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Job, Version, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
@@ -71,8 +71,14 @@ WAIT_PREFIX = "Waiting for "  # the start of the message note_waits writes on a 
 IDLE_CHECK_SECONDS = 15.0  # how often the queue checks for idle engines to stop and engines that went away
 # A card with no running, lent or queued work for this long has its engine unload its models (unload_idle), so the
 # card's memory is free for other programs. Long enough that the next step of a build, queued as the last one ends,
-# still finds the models loaded.
+# still finds the models loaded. While a clean-up is running or waiting the models stay, since it comes back to the
+# card after minutes of processor work, as long as the app can see another program asking for the card (gpuwatch).
 IDLE_UNLOAD_SECONDS = 60.0
+# Releasing a card for another program (JobQueue._release_for): how long an idle engine has to give the memory back
+# after it is asked to unload, and after it is asked to drop its RAM cache too, before the next step.
+RELEASE_ESCALATE_SECONDS = 15.0
+RELEASE_STOP_SECONDS = 60.0
+RELEASE_GIVE_UP_SECONDS = 3600.0
 STARTING_PREFIX = "Starting the graphics engine on "
 START_FAILED_PREFIX = "Could not start the graphics engine on "
 
@@ -1309,6 +1315,15 @@ class JobQueue:
         # their last work.
         self._idle_since: dict[str, float] = {}
         self._unloaded: set[str] = set()
+        # Other programs taking card memory (_watch_loop): the rule's state per card, what each engine held at the
+        # last sample (no entry: that card cannot be watched now), and the releases under way.
+        self._sampler: Any = None
+        self._watch_task: asyncio.Task | None = None
+        self.watches: dict[str, gpuwatch.CardWatch] = {}
+        self._engine_bytes: dict[str, int] = {}
+        self._releases: dict[str, asyncio.Task] = {}
+        self._owed: dict[str, str] = {}   # cards asked for while a job was on them: who, released again when it leaves
+        self._buses: dict[str, str] = {}
         # Per card, minutes without work before an engine the app started is shut down (prefs.json; 0 = never).
         self.stop_when_idle_minutes: dict[str, int] = {n: 0 for n in self.settings.instances}
         # The card work goes to first (prefs.json default_instance; None: each step's usual card), and whether an idle
@@ -1391,6 +1406,9 @@ class JobQueue:
         if any(i.discover is not None for i in self.settings.instances.values()):
             self._locate_task = asyncio.create_task(self._locate_all(), name="vgac-engine-locate")
         self._load_task = asyncio.create_task(self._load_loop(), name="vgac-card-load")
+        self._sampler = await asyncio.to_thread(gpuwatch.opener)
+        if self._sampler is not None:
+            self._watch_task = asyncio.create_task(self._watch_loop(), name="vgac-card-watch")
         _active = self
 
     async def poll_foreign_once(self) -> None:
@@ -1463,6 +1481,15 @@ class JobQueue:
                 pass
             self._load_task = None
         self.foreign.clear()
+        for task in [t for t in (self._watch_task, *self._releases.values()) if t is not None]:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        self._watch_task = None
+        self._releases.clear()
+        self._engine_bytes.clear()
         if self._idle_task is not None:
             self._idle_task.cancel()
             try:
@@ -1945,10 +1972,12 @@ class JobQueue:
         now = time.monotonic() if now is None else now
         st = self.status()
         done = []
+        cleanup = self._cleanup_waiting()
         for name, client in list(self.clients.items()):
             s = st.get(name, {})
             busy = (self.card_in_use(name) or s.get("current_job_id") or s.get("lent_to")
                     or int(s.get("queued", 0)) > 0
+                    or (cleanup and self._keeps_for_cleanup(name))
                     or (self.supervisor is not None and self.supervisor.starting(name)))
             if busy or name in self.disabled:
                 self._idle_since.pop(name, None)
@@ -1963,11 +1992,168 @@ class JobQueue:
                 continue
             if not q or q.get("queue_running") or q.get("queue_pending"):
                 continue
-            if await client.free():
+            # A card given up during a clean-up keeps the models in RAM for its return.
+            if await (client.free(keep_ram=True) if cleanup and self.wanted_elsewhere(name) else client.free()):
                 self._unloaded.add(name)
                 done.append(name)
                 log.info("graphics card %s: no work for %d s; its engine unloaded its models", name, now - since)
         return done
+
+    def _cleanup_waiting(self) -> bool:
+        """A host job that draws on the cards from time to time is running or queued."""
+        with session_factory()() as db:
+            return bool(db.scalar(select(func.count()).select_from(Job).where(
+                Job.instance == HOST, Job.status.in_(("queued", "running")), Job.kind.startswith("prep."))))
+
+    def _keeps_for_cleanup(self, name: str) -> bool:
+        """Keep this card's models through a clean-up: the person wants them kept, the clean-up may draw there, and the
+        card is watched, with no other program waiting for it. Never kept when it cannot be watched."""
+        return (self.keep_loaded.get(name, True) and self._can_take(name, "turnaround.run")
+                and name in self._engine_bytes and not self.wanted_elsewhere(name))
+
+    # --- giving a card to another program ----------------------------------------------------------------------------
+
+    def wanted_elsewhere(self, name: str) -> bool:
+        watch = self.watches.get(name)
+        return watch is not None and bool(watch.wanted)
+
+    async def _watched_cards(self) -> dict[str, tuple[str, int]]:
+        """{card: (PCI slot, engine port)} for the cards that are on and can be told apart."""
+        out = {}
+        for name, client in list(self.clients.items()):
+            port = instances_mod.port_of(getattr(client, "base_url", None) or self.settings.instances[name].url)
+            if name in self.disabled or port is None:
+                continue
+            if name not in self._buses:
+                summary = await client.cached_vram_summary(30.0)
+                card = cardmem.card_of(self.settings, name, summary, await asyncio.to_thread(cardmem.read))
+                if card is None:
+                    continue
+                self._buses[name] = card.bus_id
+            out[name] = (self._buses[name], port)
+        return out
+
+    def _sample(self, cards: dict[str, tuple[str, int]]) -> dict[str, tuple[int, list[tuple[int, str, int]]]]:
+        """{card: (bytes its engine holds, who has just asked for it)}. Blocking: run in a thread."""
+        sampler = self._sampler
+        engines = {name: sampler.engine_pids(port) for name, (_, port) in cards.items()}
+        memory = sampler.memory()
+        out = {}
+        for name, (bus, _) in cards.items():
+            luid = sampler.luid(bus)
+            if luid is None or not engines[name]:
+                self.watches.pop(name, None)   # not seen: start afresh when it is
+                continue
+            usage = memory.get(luid, {})
+            asked = self.watches.setdefault(name, gpuwatch.CardWatch()).see(usage, engines[name], sampler.outsider)
+            out[name] = (sum(usage.get(p, 0) for p in engines[name]), asked)
+        return out
+
+    async def watch_once(self) -> None:
+        seen = await asyncio.to_thread(self._sample, await self._watched_cards())
+        self._engine_bytes = {name: held for name, (held, _) in seen.items()}
+        for name in set(self.watches) - set(seen):
+            del self.watches[name]
+        for name, (held, asked) in seen.items():
+            if not asked:
+                self._release_owed(name, held)
+                continue
+            who = ", ".join(f"{program} (pid {pid}, {grown / GB:.1f} GB more)" for pid, program, grown in asked)
+            lease = self.leases.get(name)
+            if lease is not None and lease.job_id.startswith("warm:") and not lease.revoked:
+                lease.revoked = True
+                lease.revoked_reason = f"another program is using {gpu_name(name, self.settings)}"
+            log.info("graphics card %s: %s wants the card; releasing its %.1f GB", name, who, held / GB)
+            self._start_release(name, who)
+
+    def _start_release(self, name: str, who: str) -> None:
+        task = self._releases.get(name)
+        if task is not None:
+            task.cancel()
+        if self.card_in_use(name):
+            self._owed[name] = who   # its job may load the models again before it leaves
+        self._releases[name] = asyncio.create_task(self._release_for(name, who), name=f"vgac-release-{name}")
+
+    def _release_owed(self, name: str, held: int) -> None:
+        """A job has left a card another program still wants, with models on it again: let them go now."""
+        task = self._releases.get(name)
+        if name not in self._owed or self.card_in_use(name) or (task is not None and not task.done()):
+            return
+        who = self._owed.pop(name)
+        if self.wanted_elsewhere(name) and held >= gpuwatch.HOLDING_BYTES:
+            log.info("graphics card %s: the job left it; releasing its %.1f GB for %s", name, held / GB, who)
+            self._start_release(name, who)
+
+    async def _release_for(self, name: str, who: str) -> None:
+        """Get the engine's memory off the card for another program: unload its models (the RAM cache stays, so they
+        come back fast), then drop the cache too, then stop an engine the app started. ComfyUI acts on the request
+        after the graph it is running, before the next one, so nothing is interrupted."""
+        client = self.clients[name]
+        async def running_now() -> tuple[set[str], bool]:
+            q = await client.queue_state()
+            return {entry[1] for entry in q.get("queue_running") or []}, bool(q.get("queue_pending"))
+
+        t0 = time.monotonic()
+        try:
+            first, _ = await running_now()   # the graph that has to finish first
+        except Exception:  # noqa: BLE001  (the engine is gone, and its memory with it)
+            return
+        if not await client.free(keep_ram=True):
+            log.warning("graphics card %s: its engine did not take the request to unload", name)
+            return
+        step, idle_since = 1, None
+        while time.monotonic() - t0 < RELEASE_GIVE_UP_SECONDS:
+            await asyncio.sleep(gpuwatch.SAMPLE_SECONDS)
+            held = self._engine_bytes.get(name)
+            if held is None:   # the counters or the engine are gone: nothing more is done blind
+                log.warning("graphics card %s: its memory can no longer be read; left as it is", name)
+                return
+            if held < gpuwatch.HOLDING_BYTES:
+                log.info("graphics card %s: released in %.1f s (step %d), %.1f GB still held, for %s", name,
+                         time.monotonic() - t0, step, held / GB, who)
+                return
+            try:
+                running, pending = await running_now()
+            except Exception:  # noqa: BLE001  (the engine went away: its memory went with it)
+                return
+            if first and running and not running & first:
+                log.info("graphics card %s: released between graphs after %.1f s, for %s", name, time.monotonic() - t0, who)
+                return
+            if running or pending:
+                idle_since = None
+                continue
+            now = time.monotonic()
+            idle_since = now if idle_since is None else idle_since
+            if step == 1 and now - idle_since >= RELEASE_ESCALATE_SECONDS:
+                log.info("graphics card %s: still holding %.1f GB; dropping its RAM cache too", name, held / GB)
+                await client.free()
+                step, idle_since = 2, now
+            elif step == 2 and now - idle_since >= RELEASE_STOP_SECONDS:
+                sup = self.supervisor
+                if sup is not None and sup.owned(name) and not self.card_in_use(name):
+                    log.warning("graphics card %s: stopping the engine the app started to free the card for %s", name, who)
+                    sup.stop(name)
+                else:
+                    log.warning("graphics card %s: could not free the card for %s; %.1f GB still held", name, who,
+                                held / GB)
+                return
+        log.warning("graphics card %s: gave up waiting to free the card for %s", name, who)
+
+    async def _watch_loop(self) -> None:
+        failed = False
+        while True:
+            await asyncio.sleep(gpuwatch.SAMPLE_SECONDS)
+            try:
+                await self.watch_once()
+                failed = False
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                self._engine_bytes = {}   # blind: idle cards unload after a minute again
+                self.watches.clear()
+                if not failed:
+                    log.exception("watching the graphics cards failed")
+                failed = True
 
     def keep_loaded_info(self, name: str) -> dict[str, Any]:
         """For the card's row: how the "keep the picture models loaded" setting reaches this engine.
@@ -2209,6 +2395,8 @@ class JobQueue:
         for name in others:
             note = ""
             why = self._lend_refusal(name, kind)
+            if why is None and job_id.startswith("warm:") and self.wanted_elsewhere(name):
+                why = f"another program is using {gpu_name(name, self.settings)}"   # optional work never competes
             if why is None:
                 client = self.clients.get(name)
                 summary = await client.cached_vram_summary(5.0) if client is not None else None
@@ -2238,6 +2426,8 @@ class JobQueue:
                 else:
                     # The answer took a moment: look again, then mark it lent with no await in between.
                     why = self._lend_refusal(name, kind)
+            if why is None and job_id.startswith("warm:") and self.wanted_elsewhere(name):
+                why = f"another program is using {gpu_name(name, self.settings)}"   # asked for while we looked
             if why is not None:
                 reasons.append(why)
                 continue

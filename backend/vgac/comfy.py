@@ -586,12 +586,13 @@ class ComfyClient:
             log.warning("instance %s: could not withdraw prompt %s: %s", self.name, prompt_id, e)
             return "failed"
 
-    async def free(self) -> bool:
+    async def free(self, keep_ram: bool = False) -> bool:
         """POST /free {"unload_models": true, "free_memory": true}: ComfyUI drops its loaded models and releases the
-        card's memory (after the prompt it is running, if any). Used when a card is turned off in the app. Never
-        raises (the instance may be down); returns whether ComfyUI accepted it."""
+        card's memory (after the prompt it is running, if any). `keep_ram`: free_memory false, so only the card is
+        freed and the models stay in the PC's memory for a fast return. Never raises (the instance may be down);
+        returns whether ComfyUI accepted it."""
         try:
-            r = await self._client().post("/free", json={"unload_models": True, "free_memory": True}, timeout=10.0)
+            r = await self._client().post("/free", json={"unload_models": True, "free_memory": not keep_ram}, timeout=10.0)
             r.raise_for_status()
             self._vram_cache = None  # the next health read shows the freed memory
             return True
