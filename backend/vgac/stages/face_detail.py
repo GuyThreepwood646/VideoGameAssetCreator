@@ -144,13 +144,18 @@ CLOSEUP_LOOK_PROMPT = ("A head-and-shoulders close-up of this same character, dr
                        "grey background.")
 # The same request for a photographic look (the Photoreal look, delight_default "remove", or realistic_pbr: `photo` in run):
 # the plain prompt asks for "the same painting style", and with the realistic look the editor answered with an airbrushed
-# digital painting, no pores, drawn hair strands. Used for every try there, not only the retry.
-CLOSEUP_PHOTO_PROMPT = ("A head-and-shoulders close-up photograph of this same person, taken at high resolution: real skin "
-                        "with visible pores and fine lines, individual hair strands, natural unretouched detail. The same "
-                        "face and features, the same eye colour, the same hair and hairstyle, the same expression, the same "
-                        "clothing at the shoulders, the same colours, lit from the same direction with natural light. "
-                        "Facing straight toward the viewer, the head centred and the same size and position in the picture, "
-                        "plain flat grey background. A real photograph, not a painting or an illustration.")
+# digital painting, no pores, drawn hair strands. Used for every try there, not only the retry. It asks for this exact
+# picture made sharper and names the framing as fixed: asked for "a head-and-shoulders close-up photograph", the editor
+# redrew the realistic knight's head about a quarter larger in its own framing (likeness about 0, 27 of 28 draws refused);
+# with these words the head kept the painting's size and place: 12 of 12 draws on two crops passed as drawn, likeness 0.98
+# (PL-425; the old words 0 of 12, 8 of 12 once lined up). Starting from the crop's own latent (denoise 0.6 or 0.8) also
+# passed but stayed as soft as the painting, and feeding the crop through ReferenceLatent changed nothing at 1024.
+CLOSEUP_PHOTO_PROMPT = ("Make this exact picture sharper and higher resolution, as a real photograph: real skin with visible "
+                        "pores and fine lines, individual hair strands, natural unretouched detail. Keep the same person, the "
+                        "same face and features, the same eye colour, the same hair and hairstyle, the same expression and the "
+                        "same colours, lit from the same direction with natural light. Keep the framing exactly as it is: the "
+                        "head the same size and in the same place in the picture, nothing zoomed, cropped or moved. Plain flat "
+                        "grey background. A real photograph, not a painting or an illustration.")
 RETRY_REASONS = ("likeness", "features", "style")
 CLOSEUP_TRIES_MAX = 3  # one close-up and up to two more with new seeds, each about a minute and a half of card time
 CLOSEUP_DEFAULT = True  # the face_closeup option when it is not set
@@ -687,6 +692,47 @@ def likeness_bar(photo: bool, guided: bool, painted: bool = False) -> float:
     return LIKENESS_MIN_PAINTED if painted else LIKENESS_MIN
 
 
+# Each feature's match a plain close-up in a photographic look must reach. FEATURE_MIN (0.85) was set on painted knights
+# (0.93 to 0.97); sharp photographic eyes correlate lower with the blurry painting: the S1 woman's draws scored 0.76 to
+# 0.94 and were by eye one face, and the realistic knight's lined-up draws 0.83 to 0.90. Likeness still gates identity.
+FEATURE_MIN_PHOTO = 0.80
+
+
+def feature_bar(photo: bool, guided: bool = False) -> float:
+    """The weakest feature's match a close-up must reach: FEATURE_MIN_PHOTO for a plain photographic close-up, else
+    facecloseup.FEATURE_MIN (guided close-ups keep it: they carry the guide's own features)."""
+    return FEATURE_MIN_PHOTO if photo and not guided else facecloseup.FEATURE_MIN
+
+
+# A drawn close-up refused for one of these is lined up with the painted crop (frame_own: one scale and shift) and checked
+# again. The image editor often ignores the grey margin and redraws a head-and-shoulders picture in its own framing; cut
+# back, the head came out about a quarter bigger and higher than the painting, and likeness read about 0 (the realistic
+# knight, 27 of 28 draws refused). Lined up, 10 of those 24 draws passed the unchanged guard; with today's photo
+# prompt (CLOSEUP_PHOTO_PROMPT) the head keeps its place and this is the second chance it was meant to be.
+LINE_UP_REASONS = ("likeness", "features", "moved", "no_features")
+
+
+def line_up_drawn(glb: Path, base_color: Path, crop: Path, drawn: Path, dest: Path, painted_head_px: float,
+                  photo: bool, guided: bool, painted: bool) -> dict[str, Any] | None:
+    """The drawn close-up framed like the crop (written to dest) and checked by closeup_guard, with {"lined_up": the
+    framing's score and scale}; None when it could not be framed."""
+    fr = frame_own(glb, base_color, crop, drawn, dest)
+    if not fr.get("ok"):
+        return None
+    g = closeup_guard(glb, base_color, crop, dest, painted_head_px, photo, guided, painted)
+    g["lined_up"] = {"score": fr.get("score"), "scale": (fr.get("alignment") or {}).get("sx")}
+    return g
+
+
+def lined_up_better(first: dict[str, Any], lined: dict[str, Any] | None) -> bool:
+    """Whether the lined-up check replaces the first: it passed, or neither did and it is nearer the painted face."""
+    if lined is None:
+        return False
+    if lined.get("ok"):
+        return True
+    return not first.get("ok") and closeup_score(lined) > closeup_score(first)
+
+
 def closeup_verdict(m: dict[str, Any], photo: bool = False, guided: bool = False, painted: bool = False) -> str | None:
     """Why a close-up is not used (a CLOSEUP_REASONS key), from closeup_guard's measures, or None when it is the same
     face. Not measurable colours do not count against it; an unmeasurable fit to the model is left to the paint step's
@@ -697,7 +743,7 @@ def closeup_verdict(m: dict[str, Any], photo: bool = False, guided: bool = False
         return "no_features"
     if float(m.get("likeness") or 0.0) < likeness_bar(photo, guided, painted):
         return "likeness"
-    if m.get("feature_score_min") is not None and float(m["feature_score_min"]) < facecloseup.FEATURE_MIN:
+    if m.get("feature_score_min") is not None and float(m["feature_score_min"]) < feature_bar(photo, guided):
         return "features"
     if not photo and m.get("skin_texture") is not None and float(m["skin_texture"]) > facecloseup.SKIN_TEXTURE_MAX:
         return "style"
@@ -978,7 +1024,7 @@ def own_verdict(guard: dict[str, Any], photo: bool = False, painted: bool = Fals
     # every soft reason that applies, not only the first one closeup_verdict meets
     if float(m.get("likeness") or 1.0) < likeness_bar(photo, False, painted):
         notes.append("likeness")
-    if m.get("feature_score_min") is not None and float(m["feature_score_min"]) < facecloseup.FEATURE_MIN:
+    if m.get("feature_score_min") is not None and float(m["feature_score_min"]) < feature_bar(photo):
         notes.append("features")
     if not photo and m.get("skin_texture") is not None and float(m["skin_texture"]) > facecloseup.SKIN_TEXTURE_MAX:
         notes.append("style")
@@ -1752,6 +1798,21 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
             show_closeup(sc, out_dir / name, *live_caption(n + 1, len(plan), None, False))
             guard = await asyncio.to_thread(closeup_guard, glb, Path(base), crop, cu, found["painted_head_px"], photo,
                                             reference is not None, look == "painted")
+            if not guard["ok"] and guard.get("reason") in LINE_UP_REASONS and not guard.get("model_face_missing"):
+                # drawn in the editor's own framing: line the whole drawn picture (before the margin was cut) up with the crop
+                drawn = out_dir / (Path(name).stem + "_drawn.png")
+                framed = Path(name).stem + "_framed.png"
+                try:
+                    lined = await asyncio.to_thread(line_up_drawn, glb, Path(base), crop, drawn if drawn.is_file() else cu,
+                                                    out_dir / framed, found["painted_head_px"], photo, reference is not None,
+                                                    look == "painted")
+                except (JobCancelled, asyncio.CancelledError):
+                    raise
+                except Exception:  # noqa: BLE001  (lining up is a second chance: the first verdict stands)
+                    log.warning("the drawn close-up could not be lined up", exc_info=True)
+                    lined = None
+                if lined_up_better(guard, lined):
+                    guard, name = lined, framed
             again = not parallel and not guard["ok"] and n + 1 < len(plan) and (reference is not None or retry_wanted(guard))
             show_closeup(sc, out_dir / name, *live_caption(n + 1, len(plan), guard, again))
             kind = "guided" if reference is not None else "photo" if prompt == CLOSEUP_PHOTO_PROMPT else "plain" if prompt == CLOSEUP_PROMPT else "look"
@@ -1813,7 +1874,7 @@ async def _run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     def record_tries(tries: list[dict[str, Any]]) -> None:
         if tries:
             keys = ("prompt", "seed", "ok", "reason", "likeness", "feature_scores", "feature_score_min", "feature_move",
-                    "hair_shift", "hair_tone_shift", "skin_texture", "likeness_bar")
+                    "hair_shift", "hair_tone_shift", "skin_texture", "likeness_bar", "lined_up")
             closeup["tries"] = [{k: t.get(k) for k in keys} for t in tries]
             closeup["draws"] = len(tries)
 
