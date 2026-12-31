@@ -196,6 +196,10 @@ def test_speckle_check_flags_scattered_hues_and_passes_calm_colour():
     stripes = calm.copy()
     stripes[(np.arange(size) // 3) % 2 == 0] = (0.75, 0.6, 0.15)         # gold trim stripes across both: edges everywhere
     assert texfidelity.stray_hues(stripes, cover) < texfidelity.SPECKLE_MAX
+    red_blue = np.zeros((size, size, 3))
+    red_blue[:], red_blue[(np.arange(size) // 5) % 2 == 0] = (0.9, 0.1, 0.1), (0.1, 0.3, 0.9)
+    red_blue = (red_blue + np.roll(red_blue, 1, 0) + np.roll(red_blue, -1, 0)) / 3   # soft edges: purple between
+    assert texfidelity.stray_hues(red_blue, cover) < texfidelity.SPECKLE_MAX
     speckled = calm.copy()
     patches = np.kron(rng.random((size // 4, size // 4)) < 0.5, np.ones((4, 4), bool))
     speckled[patches] = rng.random((int(patches.sum()), 3))

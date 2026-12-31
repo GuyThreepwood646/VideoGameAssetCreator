@@ -206,11 +206,21 @@ def tone_by_region(pos: np.ndarray, built_lab: np.ndarray, paint_lab: np.ndarray
     cv2.setRNGSeed(TONE_SEED)
     _, _, centres = cv2.kmeans(built_lab[seen].astype(np.float32), GROUPS, None,
                                (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 60, 0.2), 4, cv2.KMEANS_PP_CENTERS)
-    dist = np.sqrt(np.stack([((built_lab - c) ** 2).sum(-1) for c in centres], 1))
-    group = np.argmin(dist, 1)
-    share = np.exp(-(((dist - dist.min(1, keepdims=True)) / GROUP_SOFT) ** 2))
+    # float32 and in place: a 4096 atlas has about 10 million texels
+    share = np.empty((n, GROUPS), np.float32)
+    lab32 = built_lab.astype(np.float32)
+    for k, c in enumerate(centres):
+        share[:, k] = np.sqrt(((lab32 - c) ** 2).sum(-1))
+    del lab32
+    group = np.argmin(share, 1)
+    share -= share.min(1, keepdims=True)
+    share /= GROUP_SOFT
+    np.square(share, out=share)
+    np.negative(share, out=share)
+    np.exp(share, out=share)
     share[share < GROUP_SHARE_MIN] = 0.0
     share[:, np.bincount(group, minlength=GROUPS) == 0] = 0.0   # a repeated centre that no texel is nearest to
+    # a group skipped below (too little of it seen) keeps its share with no move, so its texels stay nearly unmoved
     share /= share.sum(1, keepdims=True)
     at = np.floor((pos - pos.min(0)) / cell).astype(np.int64)
     key = at[:, 0] * 1_000_000 + at[:, 1] * 1_000 + at[:, 2]
