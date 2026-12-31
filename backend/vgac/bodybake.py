@@ -11,6 +11,12 @@ On for humanoids unless the clean-up option body_from_model is turned off. It ru
 
 The head (headframe.head_region) keeps A. Card work is the six redraws; everything else is processor work, run in a thread.
 
+Two cards (_draw_views): the views of one group, and each round of UP_DOWN_ROUNDS, are drawn from the same texture, so
+when the queue lends a second card that is idle with nothing waiting (in the app's queue or its engine's own) they are
+drawn on both at once, the card borrowed again for each view so a person's job never waits more than one redraw. What
+is kept of each redraw is worked out while the cards draw the next ones; the redraws are laid in the fixed view order,
+so the result is the same on one card or two (up to the cards' own noise).
+
 UNTESTED ON A CARD: the whole step.
 """
 
@@ -64,6 +70,10 @@ UP_DOWN_VIEWS = (
     ("below_front", 0.0, -UP_DOWN_TILT_DEG, False),
     ("below_back", 180.0, -UP_DOWN_TILT_DEG, False),
 )
+# Drawn in two rounds of two, each from the texture with the rounds before it laid on: the two views of a round look at
+# opposite sides of the figure (front from above with back from below), so neither would have shown the other's paint.
+UP_DOWN_ROUNDS = (("above_front", "below_back"), ("above_back", "below_front"))
+LENT_STEP = "redraw the body"   # the second card's step name, shown in the card's queue
 UP_DOWN_POWER = 4.0
 UP_DOWN_COS_MIN = 0.35
 UP_DOWN_EDGE_PX = 2
@@ -597,6 +607,97 @@ class Body:
     down_redraws: list[Redraw] = dataclasses.field(default_factory=list)
 
 
+async def _second_card(sc: Any, home: str) -> tuple[Any, str]:
+    """(a lease on another card for one redraw, "") or (None, why not). The queue lends only a card that is idle with
+    nothing waiting for it (jobs.JobQueue.lend); a card whose engine has anyone's prompt running or waiting is handed
+    straight back, so work the person started in the engine itself is never held up either."""
+    from .stages import face_detail  # noqa: PLC0415
+
+    lease, why = await face_detail.borrow_card(sc, home, step=LENT_STEP)
+    if lease is None:
+        return None, why
+    try:
+        q = await lease.client.queue_state()
+        busy = bool(q.get("queue_running") or q.get("queue_pending"))
+    except Exception:  # noqa: BLE001  (no answer: do not draw there)
+        busy = True
+    if busy:
+        await lease.end()
+        return None, f"the {lease.gpu} has other work in its engine"
+    return lease, ""
+
+
+async def _draw_views(sc: Any, home: str, client: Any, todo: list[tuple[str, modelviews.Render]], draw: Any,
+                      keep_one: Any, second: dict[str, Any]) -> dict[str, tuple[np.ndarray | None, list[dict[str, Any]],
+                                                                               Redraw | None, str | None]]:
+    """Draw the renders in todo (independent of each other): on `client`, the card `home`, one after another, and with
+    two or more, on a second card at the same time while one can be borrowed (_second_card, asked again before each
+    view it takes). draw(client, name, render) -> (picture or None, tries); keep_one(render, picture) -> Redraw runs in
+    a thread while the cards draw on. A view the second card could not finish (taken back, its engine gone) is drawn on
+    the home card. Returns, per name: (picture, tries, the kept Redraw or None, the second card's name or None).
+    second gathers {"views": [names drawn there], "note": the last reason one was not lent}."""
+    from .jobs import JobCancelled, is_engine_lost  # noqa: PLC0415
+
+    pending = list(todo)
+    drawn: dict[str, tuple[np.ndarray | None, list[dict[str, Any]], str | None]] = {}
+    keeps: dict[str, asyncio.Future] = {}
+
+    def done(name: str, render: modelviews.Render, picture: np.ndarray | None, tries: list[dict[str, Any]],
+             gpu: str | None) -> None:
+        drawn[name] = (picture, tries, gpu)
+        if picture is not None:
+            keeps[name] = asyncio.ensure_future(heavywork.to_thread(keep_one, render, picture))
+
+    async def at_home() -> None:
+        while pending:
+            name, render = pending.pop(0)
+            picture, tries = await draw(client, name, render)
+            done(name, render, picture, tries, None)
+
+    async def lent() -> None:
+        while pending:
+            lease, why = await _second_card(sc, home)
+            if lease is None:
+                second["note"] = why
+                return
+            if not pending:
+                await lease.end()
+                return
+            name, render = pending.pop(0)
+            try:
+                picture, tries = await draw(lease.client, name, render)
+            except BaseException as e:
+                if isinstance(e, (JobCancelled, asyncio.CancelledError)) or not (lease.revoked or is_engine_lost(e)):
+                    await lease.end(interrupt=True)
+                    raise
+                second["note"] = (f"{lease.revoked_reason or f'the graphics engine on {lease.gpu} stopped answering'},"
+                                  f" so {name} was drawn on the job's card")
+                await lease.end()
+                pending.insert(0, (name, render))
+                return
+            await lease.end()
+            second.setdefault("views", []).append(name)
+            done(name, render, picture, tries, lease.gpu)
+
+    tasks = [asyncio.ensure_future(at_home())]
+    if len(pending) >= 2:
+        tasks.append(asyncio.ensure_future(lent()))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for t in tasks:
+            if t.done() and t.exception() is not None:
+                raise t.exception()
+        await asyncio.gather(*tasks)
+        if pending:     # the second card gave up a view after the home card had finished
+            await at_home()
+        kept = {name: await f for name, f in keeps.items()}
+    except BaseException:
+        for t in [*tasks, *keeps.values()]:
+            t.cancel()
+        raise
+    return {name: (picture, tries, kept.get(name), gpu) for name, (picture, tries, gpu) in drawn.items()}
+
+
 def _skip(sc: Any, why: str, **more: Any) -> None:
     sc.set_metrics(**{PARAM: {"applied": False, "why": why, **more}})
 
@@ -698,6 +799,30 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     cover = np.zeros(len(atlas.idx))
     up_cov = np.zeros(len(atlas.idx))
     down_cov = np.zeros(len(atlas.idx))
+    second: dict[str, Any] = {}
+
+    def record(tries: list[dict[str, Any]], picture: Any, gpu: str | None) -> dict[str, Any]:
+        nonlocal card
+        card += sum(t["seconds"] for t in tries)
+        return {"tries": tries, "used": picture is not None, **({"card": gpu} if gpu else {})}
+
+    async def draw_level(client_: Any, name: str, render: modelviews.Render) -> tuple[np.ndarray | None, list]:
+        sc.ctx.check_cancelled()
+        sc.progress(None, f"Redrawing the model, {name}")
+        two = name not in ONE_PICTURE_VIEWS
+        return await modelviews.redraw_checked(
+            client_, render, out_dir, name, prompt=modelviews.BODY_PROMPT if two else modelviews.BODY_ONE_PROMPT,
+            prefix=sc.prefix("body"), staged=f"vgac_{sc.version.id[:8]}_body",
+            head_png=s["head_png"] if two else None, on_poll=lambda _s: sc.ctx.check_cancelled())
+
+    async def draw_up_down(client_: Any, name: str, render: modelviews.Render) -> tuple[np.ndarray | None, list]:
+        sc.ctx.check_cancelled()
+        sc.progress(None, f"Redrawing the model, {name}")
+        return await modelviews.redraw_checked(
+            client_, render, out_dir, name, prompt=modelviews.BODY_ONE_PROMPT,
+            prefix=sc.prefix("body"), staged=f"vgac_{sc.version.id[:8]}_body",
+            head_png=None, on_poll=lambda _s: sc.ctx.check_cancelled())
+
     try:
         for group in s["cameras"]:
             def renders(group_: list[tuple[str, face.Camera]] = group) -> list[tuple[str, modelviews.Render]]:
@@ -707,21 +832,23 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
                     level_dirty = False
                 return [(name, modelviews.render_view(mesh, b_level, cam)) for name, cam in group_]
 
-            for name, render in await heavywork.to_thread(renders):
-                sc.ctx.check_cancelled()
-                sc.progress(None, f"Redrawing the model, {name}")
-                two = name not in ONE_PICTURE_VIEWS
-                picture, tries = await modelviews.redraw_checked(
-                    client, render, out_dir, name, prompt=modelviews.BODY_PROMPT if two else modelviews.BODY_ONE_PROMPT,
-                    prefix=sc.prefix("body"), staged=f"vgac_{sc.version.id[:8]}_body",
-                    head_png=s["head_png"] if two else None, on_poll=lambda _s: sc.ctx.check_cancelled())
-                card += sum(t["seconds"] for t in tries)
-                views[name] = {"tries": tries, "used": picture is not None}
-                if picture is not None:
-                    red = await heavywork.to_thread(keep, render, picture, s["metal"])
+            todo = await heavywork.to_thread(renders)
+            got = await _draw_views(sc, inst, client, todo, draw_level,
+                                    lambda r, p: keep(r, p, s["metal"]), second)
+            added = []
+            for name, _ in todo:
+                picture, tries, red, gpu = got[name]
+                views[name] = record(tries, picture, gpu)
+                if red is not None:
                     redraws.append(red)
-                    await heavywork.to_thread(level_down.add, red.render, red.picture, red.mask)
-                    level_dirty = True
+                    added.append(red)
+            if added:
+                def add_level(reds: list[Redraw] = added) -> None:
+                    for red in reds:
+                        level_down.add(red.render, red.picture, red.mask)
+
+                await heavywork.to_thread(add_level)
+                level_dirty = True
 
         if redraws:
             if level_dirty:
@@ -732,43 +859,44 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
 
         if redraws and up_down_ran:
             up_down_started = time.monotonic()
-            up_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
-                                             edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
-            down_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
-                                               edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
+            up_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                        edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
+            down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                          edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
             up_mask = modelviews.facing(atlas.nrm, up=True) * off_head
             down_mask = modelviews.facing(atlas.nrm, up=False) * off_head
-            b_after_up = b_level
-            for name, cam, is_up in up_down_cameras(mesh, head_yaw, size):
-                sc.ctx.check_cancelled()
-                sc.progress(None, f"Redrawing the model, {name}")
-                render = await heavywork.to_thread(modelviews.render_view, mesh, b, cam)
-                picture, tries = await modelviews.redraw_checked(
-                    client, render, out_dir, name, prompt=modelviews.BODY_ONE_PROMPT,
-                    prefix=sc.prefix("body"), staged=f"vgac_{sc.version.id[:8]}_body",
-                    head_png=None, on_poll=lambda _s: sc.ctx.check_cancelled())
-                card += sum(t["seconds"] for t in tries)
-                up_down_views[name] = {"tries": tries, "used": picture is not None}
-                if picture is None:
+            cams = {name: (cam, is_up) for name, cam, is_up in up_down_cameras(mesh, head_yaw, size)}
+            for round_ in UP_DOWN_ROUNDS:
+                def renders_ud(names: tuple[str, ...] = round_, base: np.ndarray = b) -> list[tuple[str, modelviews.Render]]:
+                    return [(name, modelviews.render_view(mesh, base, cams[name][0])) for name in names]
+
+                todo = await heavywork.to_thread(renders_ud)
+                got = await _draw_views(sc, inst, client, todo, draw_up_down,
+                                        lambda r, p: keep(r, p, s["metal"], modelviews.DETAIL_FINE_CM), second)
+                added_ud: list[tuple[Redraw, bool]] = []
+                for name, _ in todo:
+                    picture, tries, red, gpu = got[name]
+                    up_down_views[name] = record(tries, picture, gpu)
+                    if red is not None:
+                        is_up = cams[name][1]
+                        (up_redraws if is_up else down_redraws).append(red)
+                        added_ud.append((red, is_up))
+                if not added_ud:
                     continue
-                red = await heavywork.to_thread(keep, render, picture, s["metal"], modelviews.DETAIL_FINE_CM)
-                (up_redraws if is_up else down_redraws).append(red)
 
-                def add_up_down(red_: Redraw = red, is_up_: bool = is_up) -> None:
-                    nonlocal b_after_up, b, up_cov, down_cov
-                    if is_up_:
-                        up_down_acc.add(red_.render, red_.picture, red_.mask)
-                        b_after_up, up_cov = up_down_acc.apply(b_level, region=up_mask, full_at=UP_DOWN_FULL_AT)
-                        if down_redraws:
-                            b, down_cov = down_down_acc.apply(b_after_up, region=down_mask, full_at=UP_DOWN_FULL_AT)
-                        else:
-                            b = b_after_up
+                def lay_round(reds: list[tuple[Redraw, bool]] = added_ud) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                    for red, is_up in reds:
+                        (up_acc if is_up else down_acc).add(red.render, red.picture, red.mask)
+                    work, ucov = (up_acc.apply(b_level, region=up_mask, full_at=UP_DOWN_FULL_AT) if up_redraws
+                                  else (b_level, np.zeros(len(atlas.idx))))
+                    if down_redraws:
+                        work, dcov = down_acc.apply(work, region=down_mask, full_at=UP_DOWN_FULL_AT)
                     else:
-                        down_down_acc.add(red_.render, red_.picture, red_.mask)
-                        b, down_cov = down_down_acc.apply(b_after_up, region=down_mask, full_at=UP_DOWN_FULL_AT)
+                        dcov = np.zeros(len(atlas.idx))
+                    return work, ucov, dcov
 
-                await heavywork.to_thread(add_up_down)
-            del up_down_acc, down_down_acc, b_after_up
+                b, up_cov, down_cov = await heavywork.to_thread(lay_round)
+            del up_acc, down_acc
             up_down_seconds = round(time.monotonic() - up_down_started, 1)
         b_level = None  # release before combine()
     finally:
@@ -810,6 +938,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     kept["body"] = Body(redraws, s["frame"], up_redraws, down_redraws)
     sc.set_metrics(**{PARAM: {"applied": True, "views": views, "tone": s["tone"], **info, "redraw_size": size,
                               "card_seconds": round(card, 1),
+                              "second_card": {"views": second.get("views", []), "note": second.get("note", "")},
                               "seconds": round(time.monotonic() - started, 1)}})
     return {**current, "base_color": path}
 

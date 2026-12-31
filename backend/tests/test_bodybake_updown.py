@@ -131,9 +131,9 @@ def test_body_up_down_views_runs_by_default_and_skips_when_disabled(tmp_path, mo
 
     assert [(n, t, h) for n, _, t, h in asked_on[-4:]] == [
         ("above_front", 50.0, False),
+        ("below_back", -50.0, False),
         ("above_back", 50.0, False),
         ("below_front", -50.0, False),
-        ("below_back", -50.0, False),
     ]
     ud = sc_on.metrics["body_from_model"]["up_down"]
     assert ud["applied"] is True and ud["views_passed"] == 3
