@@ -150,8 +150,16 @@ def _sampled(times: np.ndarray, keys: np.ndarray, values: np.ndarray, mode: str,
     return a + share * (b - a)
 
 
+class StillMove(ValueError):
+    """A clip of fewer than three keys (a held pose): nothing to follow, so its soft parts stay still."""
+
+    def __init__(self, times: np.ndarray):
+        super().__init__("this file has no move to follow (it needs at least three frames)")
+        self.times = times
+
+
 def sample_poses(document: dict, binary: bytes, skin: int, animation: dict) -> Poses:
-    """Every joint's matrix on evenly spaced frames, at the clip's own frame rate."""
+    """Every joint's matrix on evenly spaced frames, at the clip's own frame rate. StillMove for a held pose."""
     channels, longest = {}, np.zeros(1)
     for channel in animation["channels"]:
         sampler, target = animation["samplers"][channel["sampler"]], channel["target"]
@@ -164,7 +172,7 @@ def sample_poses(document: dict, binary: bytes, skin: int, animation: dict) -> P
         if len(keys) > len(longest):
             longest = keys
     if len(longest) < 3:
-        raise ValueError("this file has no move to follow (it needs at least three frames)")
+        raise StillMove(longest if channels else np.zeros(1))
     first = min(k[0][0] for k in channels.values())
     last = max(k[0][-1] for k in channels.values())
     count = round((last - first) / float(np.median(np.diff(longest)))) + 1
@@ -725,7 +733,15 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
     if not document.get("animations"):
         raise ValueError("this model has no move yet: animate it first")
     height = float(np.ptp(mesh.points[:, 1]))
-    clips = [sample_poses(document, binary, mesh.skin, a) for a in document["animations"]]
+    # A held pose (the one-key neutral pose beside the moves) gets no wobble; the rest are solved.
+    clips, still = [], {}
+    for i, a in enumerate(document["animations"]):
+        try:
+            clips.append(sample_poses(document, binary, mesh.skin, a))
+        except StillMove as e:
+            still[i] = e.times
+    if not clips:
+        raise ValueError("this file has no move to follow (it needs at least three frames)")
     segments, owner = bone_segments(clips[0], mesh), owners(mesh)
     capsules = body_capsules(mesh, segments)
 
@@ -781,7 +797,13 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
         report["spots"].append(line)
 
     both, signed = push_and_pull(np.concatenate(shapes), [np.hstack(s) for s in strengths])
-    out = add_shapes(glb, [n + way for n in names for way in ("a", "b")], both,
-                     [(p.times, np.clip(s, 0, 1)) for p, s in zip(clips, signed, strict=True)])
+    moving, per_animation = iter(zip(clips, signed, strict=True)), []
+    for i in range(len(document["animations"])):
+        if i in still:      # a held pose keeps every shape key at rest
+            per_animation.append((still[i], np.zeros((len(still[i]), 2 * len(names)))))
+        else:
+            poses, s = next(moving)
+            per_animation.append((poses.times, np.clip(s, 0, 1)))
+    out = add_shapes(glb, [n + way for n in names for way in ("a", "b")], both, per_animation)
     report["added_bytes"] = len(out) - len(glb)
     return out, report
