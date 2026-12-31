@@ -214,11 +214,6 @@ def wave_angle(u_body: float, t: float, amp: float, waves: float = 1.25, min_fra
     return a * math.sin(2 * math.pi * (t - waves * u_body))
 
 
-def wave_angles(n: int, t: float, amp: float, waves: float = 1.25, min_frac: float = 0.2) -> list[float]:
-    """wave_angle for n joints spread evenly from head (index 0) to tail."""
-    return [wave_angle(i / max(1, n - 1), t, amp, waves, min_frac) for i in range(n)]
-
-
 # ---- argument resolution and the clip table ------------------------------------------------------------------
 
 def factor(value, table: dict[str, float]) -> float:

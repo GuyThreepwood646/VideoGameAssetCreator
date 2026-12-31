@@ -1837,17 +1837,6 @@ class JobQueue:
             return True
         return instance not in self.disabled and not self._start_failed(instance) and self.kind_allowed_here(instance, kind)
 
-    def set_enabled(self, instance: str, enabled: bool) -> None:
-        """Turn a graphics card on or off in the app. Call it on the queue's event loop (the API endpoint is async).
-
-        Off: the worker picks nothing more; every queued job on it moves to the card route() gives, or stays parked
-        with the waiting message when no card that is on can run it; the running job is stopped and put back to
-        queued the same way (never cancelled); then ComfyUI is asked to unload its models and free the card's memory.
-        On: the worker picks again, and jobs parked on other cards that this one can run move here. Jobs that moved
-        away while it was off stay where they are. Every change is saved to prefs.json and published as a "gpus"
-        event."""
-        self.configure(instance, enabled=enabled)
-
     def configure(self, instance: str, enabled: bool | None = None, allowed_kinds: list[str] | set[str] | None = None,
                   free_after_job: bool | None = None, stop_when_idle_minutes: int | None = None,
                   keep_loaded: bool | None = None) -> None:

@@ -52,7 +52,6 @@ from .config import PROJECT_DIR, InstanceConfig, Settings
 
 log = logging.getLogger("vgac.instances")
 
-STATES = ("running", "starting", "stopped", "failed")
 OWNED_FILE = "engines.json"
 POLL_SECONDS = 2.0
 PROBE_SECONDS = 5.0  # the other ports are tried at most this often per instance

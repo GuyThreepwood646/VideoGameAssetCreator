@@ -105,7 +105,6 @@ ev.to_mesh_clear()
 json.dump({"vertices": len(body.data.vertices), "polygons": [list(p) for p in polys]}, open(os.path.join(outd, "mesh_polys.json"), "w"))
 np.savez(os.path.join(outd, "body.npz"), verts=_verts, faces=_faces, bone_names=np.array(_bones, dtype=object), bone_heads=np.array(_heads, dtype=float))
 meta = {"size": size, "polygons": n_poly, "ids": "<view>_ids.npy: int64 polygon index per pixel (row j, column i), -1 where nothing is hit", "views": {}}
-orig_mat_colour = None
 for name, direction in views.items():
     d = direction.normalized()
     cam.location = centre + d * dist

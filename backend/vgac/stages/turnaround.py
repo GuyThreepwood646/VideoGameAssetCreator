@@ -106,7 +106,7 @@ def hair_not_measured(why: str) -> dict[str, Any]:
 
 
 def hair_check(res: dict[str, Any]) -> dict[str, Any]:
-    """hair_matches_sides (warn) from hair_sides.compare: the back view's hair against the side views' (how far down it
+    """hair_matches_sides (warn) from hair_sides.compare_with_reason: the back view's hair against the side views' (how far down it
     reaches and how wide) and against itself (swept to one side). value is how much higher the back's hair ends than theirs
     (a share of the head-to-shoulder height), or, when only the sweep was measured, how much further it reaches to one side
     than to the other (head widths); the sentence is the check's own."""
@@ -315,7 +315,7 @@ def view_checks(view: str, stats: dict[str, Any], front: dict[str, Any] | None, 
     """The checks of one view. mirror and as_drawn are its outline's overlap with its partner view's (mirrored, and as
     drawn; imaging.pair_overlap), given when the partner exists: left and right take the mirror_iou limit, and every
     pair takes same_side when as_drawn is given. pose is (the view's pose_extents, the picture's) for a front or back view
-    of a humanoid; it adds pose_held. hair is hair_sides.compare's answer for a back view; it adds hair_matches_sides.
+    of a humanoid; it adds pose_held. hair is hair_sides.compare_with_reason's answer for a back view; it adds hair_matches_sides.
     symmetric: the category is meant to be mirror-symmetric (data/categories symmetric). Only then do left and right take
     the mirror_iou limit; a lidded chest or a one-sided vehicle is not its own mirror image, so the limit would fail it."""
     checks: list[dict[str, Any]] = []

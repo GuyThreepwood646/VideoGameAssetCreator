@@ -51,7 +51,7 @@ def head_count(mesh, cut):
     return n
 
 
-# Hands (vgac/handscore.py's rule on Blender's axes: x sideways, z up). The arm's far end is the vertex farthest from the
+# Hands (Blender's axes: x sideways, z up). The arm's far end is the vertex farthest from the
 # shoulder joint among those outside the legs; the hand is the HAND_SHARE of the height back from there along the arm.
 ARM_X, SHOULDER_X, SHOULDER_SHARE, HAND_SHARE, HAND_RADIUS = 0.16, 0.13, 0.80, 0.105, 0.55
 
@@ -65,7 +65,7 @@ def _positions(mesh):
 
 def hand_zones(obj):
     """[(wrist, axis, length)] for each hand found in the model (a person in the A or T pose); empty when an arm is not
-    found. Only the top level geometry of the rule lives here; handscore.find_hand is the tested twin."""
+    found."""
     v = _positions(obj.data)
     lo, hi = float(v[:, 2].min()), float(v[:, 2].max())
     height = hi - lo

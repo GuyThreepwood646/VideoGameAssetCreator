@@ -1741,7 +1741,7 @@ def socket_howto(names: list[str], humanoid: bool) -> str | None:
 
 
 def collider_checks(report: dict[str, Any], plan: dict[str, Any], category: str | None, mode: Any = None) -> list[dict[str, Any]]:
-    """Collision checks (plan 3.4 B; replaces quality.collider_checks for the export stage):
+    """Collision checks (plan 3.4 B):
     collider_present (block) unless the shape is none; collider_triangles, the most triangles in one convex part
     against Unity's 255; collider_count, the number of shapes against the platform's most (with the vertex total);
     openings_clear for prop_rigid, environment and vehicle when the openings were measured."""
@@ -1942,9 +1942,6 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
     await steptime.run(sc, "sprites", _sprites(sc, params))
     await steptime.run(sc, "beauty", render_beauty(sc))  # the finish card's picture in realistic light (beauty.py)
     await steptime.run(sc, "judge", judge(sc))
-    finish = getattr(guidance, "finish_lines", None)  # plan 2.4, guidance lane
-    if callable(finish):
-        sc.set_metrics(finish_lines=finish(sc.asset.category, sc.version.metrics))
     hm_block = _hair_manifest(sc, unity_report)
     readme = sc.dir / "README.txt"
     spring_lines = springs_mod.readme_lines(name, springs_mod.read_doc(sc.file("springs")))

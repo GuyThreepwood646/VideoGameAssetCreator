@@ -33,7 +33,6 @@ from .config import get_settings
 router = APIRouter()
 
 REGISTRY_FILE = "my_addons.json"
-MADE_FILE = "my_addons_made.json"
 ID_PREFIX = "mine_"
 EXT = ".safetensors"
 MAX_HEADER_BYTES = 100_000_000  # the safetensors format's own limit on the JSON header
@@ -44,7 +43,6 @@ MAX_SOURCE_CHARS = 500
 # The three words used everywhere, at the strengths a downloaded add-on is usually made for.
 STRENGTHS = {"subtle": 0.6, "normal": 0.8, "strong": 1.0}
 LICENCE_MINE = "Your own file: not checked by the app. You are responsible for being allowed to use it in your game."
-WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 # Tensor names of a LoRA (kohya, diffusers/PEFT, LyCORIS, ComfyUI diff); a whole painter model has none of these.
 LORA_KEY = re.compile(r"lora|lokr|hada_|\.alpha$|dora_scale|\.diff(_b)?$|\.oft_", re.IGNORECASE)
 
@@ -137,15 +135,6 @@ QWEN_FAMILY = "Qwen-Image"
 # "my_qie2511_x" matches; \b would not fire after an underscore).
 QWEN_EDIT_RE = re.compile(r"qwen[-_ ]?(image[-_ ]?)?edit|(?<![a-z])qie[-_ ]?\d{4}")
 QWEN_RE = re.compile(r"qwen[-_ ]?image")
-
-
-def qwen_kind(text: str) -> str:
-    """"Qwen-Image-Edit" or "Qwen-Image" when the text (lower case) names one, else ""."""
-    if QWEN_EDIT_RE.search(text):
-        return QWEN_EDIT_FAMILY
-    if QWEN_RE.search(text):
-        return QWEN_FAMILY
-    return ""
 
 
 # What a LoRA was made for, when the file says so for sure. Training tools write ss_base_model_version "qwen_image" on

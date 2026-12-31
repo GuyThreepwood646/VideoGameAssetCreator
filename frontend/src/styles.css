@@ -421,13 +421,6 @@ input[type='checkbox'] {
 .card-title {
   font-size: var(--fs-md);
 }
-.form-row {
-  display: flex;
-  gap: var(--s2);
-}
-.form-row input {
-  flex: 1;
-}
 .field {
   display: flex;
   flex-direction: column;
@@ -603,26 +596,6 @@ input[type='checkbox'] {
   border: none !important;
   background: none !important;
   padding: 2px var(--s1) !important;
-}
-
-.spinner-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  color: var(--muted);
-}
-.spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .checker {
@@ -1712,11 +1685,6 @@ button.btn-lg {
   max-height: 100%;
   object-fit: contain;
 }
-.concept-side {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s2);
-}
 .views-row {
   display: flex;
   gap: var(--s2);
@@ -2367,11 +2335,6 @@ button.btn-lg {
 .plain-check.ok .plain-check-text {
   color: var(--muted);
 }
-/* What a person can do about a failure: a line under the sentence, so a "Try again" or a no-button check says so. */
-.fix-note {
-  display: block;
-  margin-top: 2px;
-}
 .plain-check .small-btn {
   border-color: var(--border-control);
   color: var(--text);
@@ -2853,17 +2816,9 @@ button.btn-lg {
   width: 14px;
   height: 14px;
 }
-.preset-meta {
-  display: flex;
-  align-items: center;
-}
 .preset-card .small-btn {
   align-self: flex-start;
   margin-top: 2px;
-}
-.preset-use {
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
 /* Thumbs up and down on a version */
@@ -2955,17 +2910,6 @@ button.btn-lg {
   align-items: center;
   gap: var(--s1);
   min-width: 0;
-}
-.delivered-path {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: var(--input);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 2px var(--s1);
 }
 
 /* Glossary */
@@ -3564,10 +3508,6 @@ button.small-btn .resume-icon {
 .guide-stopped .guide-kicker {
   color: var(--warn);
 }
-.rail-step-action {
-  flex: none;
-  margin-right: var(--s1);
-}
 .rail-stage.stopped .rail-meta {
   color: var(--warn);
 }
@@ -3619,11 +3559,6 @@ button.small-btn .resume-icon {
 .own-view-slot { display: flex; flex-direction: column; gap: var(--s2); }
 .facing-diagram { color: var(--muted); }
 .match-picture { padding: var(--s3) 0; border-top: 1px solid var(--border); }
-.rail-stage:has(.rail-step-action) .rail-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* Your own add-ons (pipeline/Addons.tsx, pipeline/AddMyAddon.tsx) */
 .addon-section-title {
@@ -3648,21 +3583,10 @@ button.small-btn .resume-icon {
 .addon-add p {
   margin: 0;
 }
-.addon-add-ways {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-}
 .addon-add-step {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
-}
-.addon-folder {
-  padding: var(--s1) var(--s2);
-  border-radius: var(--radius);
-  background: var(--input);
-  overflow-wrap: anywhere;
 }
 .addon-files {
   list-style: none;
@@ -4020,7 +3944,7 @@ button.small-btn .resume-icon {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  *:not(.dot):not(.spinner):not([class*='running']) {
+  *:not(.dot):not([class*='running']) {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
@@ -4049,10 +3973,6 @@ button.small-btn .resume-icon {
 .rail-edit:hover .rail-edit-btn,
 .rail-edit-btn:focus-visible {
   opacity: 1;
-}
-.finish-bar-list {
-  margin: var(--s1) 0 0;
-  padding-left: var(--s4);
 }
 
 /* Top bar status chip and help menu (UI-19). */

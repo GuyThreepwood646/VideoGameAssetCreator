@@ -254,12 +254,6 @@ def hair_negative(text: str | None, style: dict[str, Any] | None, category: dict
     return ", ".join(_clauses(neg.get(kind) if isinstance(neg, dict) else None, wishes(text)))
 
 
-def parts_record(text: str | None, style: dict[str, Any] | None, category: dict[str, Any] | None) -> dict[str, Any]:
-    """What the prompt got and why, for the version's metrics: {kind, wishes, sentence, negative}."""
-    return {"kind": hair_kind(text, category), "wishes": sorted(wishes(text)),
-            "sentence": hair_sentence(text, style, category), "negative": hair_negative(text, style, category)}
-
-
 # --- the face sentence ----------------------------------------------------------------------------------------------
 # The Cel painter (Anima Turbo) sometimes leaves a character's face empty, or draws the figure from behind, when
 # nothing in the prompt asks for a face (docs/KNOWN-FAULTS-RESEARCH.md section 2; runtime/tmp/celface). A look that

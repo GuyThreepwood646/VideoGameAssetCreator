@@ -26,7 +26,6 @@ _dir: list[Path | None] = [None]
 
 FAMILIES = ("bob", "short", "long", "ponytail", "bun", "braid", "afro")
 PHONE_PLATFORMS = ("mobile_low",)
-PHONE_TRIANGLES = 750
 LOOKS_OFF = ("retro64", "lowpoly_flat")
 
 # Hair words per family, checked in this order (a tied style wins over a length word: "long hair in a ponytail").
@@ -213,12 +212,3 @@ def paths(style_id: str) -> dict[str, Path | None]:
 def credit(style_id: str) -> dict[str, Any]:
     e = style(style_id)
     return dict(id=style_id, name=e.get("pack_name") or e["name"], author=e["author"], licence=e["licence"], source_url=e["source_url"])
-
-
-def file_path(rel: str) -> Path:
-    """A library file by its path relative to the library folder, refused when it would leave the folder."""
-    d = library_dir().resolve()
-    p = (d / rel).resolve()
-    if d not in p.parents and p != d:
-        raise ValueError("path outside the hair library")
-    return p

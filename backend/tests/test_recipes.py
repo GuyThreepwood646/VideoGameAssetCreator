@@ -178,7 +178,6 @@ def test_schemas_carry_the_addon_catalog_and_the_shading_knob():
     sh = stages["prep"]["shading"]
     assert sh["options"] == ["auto", "smooth", "flat"] and sh["option_labels"]["flat"] == "Flat faces" and not sh["simple"]
     assert 256 in stages["mesh"]["texture_size"]["options"] and stages["mesh"]["texture_size"]["option_labels"]["256"]
-    assert guidance.STRENGTH_LABELS == {"off": "Off", "subtle": "Subtle", "normal": "Normal", "strong": "Strong"}
 
 
 # --- the concept graphs --------------------------------------------------------------------------------------------

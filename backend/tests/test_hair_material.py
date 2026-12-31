@@ -133,8 +133,6 @@ def test_flow_map_follows_the_strands_in_the_texture_directions():
     assert np.median(r) > 0.95 and abs(np.median(g)) < 0.1
     gl = hairmat.gl_flow(fm)
     assert gl.shape == (T, T, 3) and (gl[..., 1].astype(int) == 255 - fm[..., 1].astype(int)).all()
-    rot = hairmat.rotate_flow(fm)
-    assert np.median(rot[reg["ys"], reg["xs"], 1]) > 240  # turned a quarter: now along v
 
 
 # --- 4. the GLB --------------------------------------------------------------------------------------------------------------

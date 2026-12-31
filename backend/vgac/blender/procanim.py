@@ -110,7 +110,6 @@ def path_len(names):
 # ---- motion request ------------------------------------------------------------------------------------------
 _req = (motion_arg or "auto").strip().lower()
 serpent_req = gait.MOTION_ALIASES.get(_req, _req) == "serpent"
-none_req = gait.MOTION_ALIASES.get(_req, _req) == "none"
 # Automatic serpent: a rig whose only leaf ends one long bone chain has no limbs. Without this rule it reads as one leg
 # with motion unknown, since serpent motion is only chosen by an explicit request. With the motion automatic and one
 # leaf, it is read as --motion serpent instead. Thresholds: at least 8 bones on the chain, and a root-to-tip path of at
@@ -1702,9 +1701,6 @@ def clip_hit(P, t):
     if wing_info:
         for w in wing_info:
             wing_pose(P, w, -20 + A * 35 * k, sweep_deg=40 * (1 - k), fold=70 * (1 - k))
-
-
-_death_drop = [None]
 
 
 def _death_pose(P, t, drop):

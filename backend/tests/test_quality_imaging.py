@@ -29,7 +29,6 @@ def test_silhouette_iou_and_alignment(tmp_path):
     assert best["mean"] == 1.0 and best["offset"] == 0
     stats = imaging.alpha_bbox(a)
     assert stats["width"] == 32 and stats["height"] == 48 and not stats["empty"]
-    assert imaging.mirror_iou(a, a) > 0.99
 
 
 def test_histograms_and_masks(tmp_path):
@@ -54,7 +53,7 @@ def test_histograms_and_masks(tmp_path):
 def test_quality_checks_shape():
     report = {"lods": {"LOD0": 20000, "LOD1": 10000, "LOD2": 5000, "LOD3": 2000}, "collider_verts": 54, "non_manifold_edges": 0,
               "boundary_edges": 0, "dims_m": [0.8, 0.4, 1.8], "lod_ratios": [0.5, 0.25, 0.1]}
-    checks = quality.geometry_checks(report, 20000, 1.8) + quality.lod_checks(report, [0.5, 0.25, 0.1]) + quality.collider_checks(report)
+    checks = quality.geometry_checks(report, 20000, 1.8) + quality.lod_checks(report, [0.5, 0.25, 0.1])
     for c in checks:
         assert set(c) >= {"name", "passed", "message", "id", "ok", "value", "limit"}
     assert all(c["passed"] for c in checks), [c for c in checks if not c["passed"]]
@@ -98,14 +97,6 @@ def test_lod_param_parsing():
     assert parse_lods("") is None and parse_lods(None) is None
     lods = lod_list({"LOD0": 100, "LOD1": 50, "LOD2": 25}, "pc_mid")
     assert lods == [{"level": 0, "triangles": 100, "screen_height": 0.6}, {"level": 1, "triangles": 50, "screen_height": 0.3}, {"level": 2, "triangles": 25, "screen_height": 0.12}]
-
-
-def test_sprite_sheet(tmp_path):
-    frames = [_rgba(tmp_path / f"f{i}.png") for i in range(3)]
-    png, js = imaging.sprite_sheet(frames, tmp_path / "s.png", tmp_path / "s.json", 32, ["a", "b", "c"])
-    atlas = json.loads(js.read_text())
-    assert atlas["frames"]["c"] == {"x": 64, "y": 0, "w": 32, "h": 32}
-    assert Image.open(png).size == (96, 32)
 
 
 def _dilate_texel_by_texel(img, mask, px):

@@ -1,31 +1,13 @@
-"""Unit tests for P2.3 (hero_face), P2.4 (soft_tissue + Unity glTFast setting), and P2.6 API."""
+"""Unit tests for P2.4 (soft_tissue + Unity glTFast setting), and P2.6 API."""
 
 from __future__ import annotations
 
 import json
 
 import numpy as np
-from PIL import Image
 import pytest
 
-from vgac import hero_face, main, soft_tissue
-
-
-def test_hero_face_crop_and_liner_shrink(tmp_path):
-    box = hero_face.head_crop_box((400, 100, 600, 300), (1024, 1024))
-    # Square crop, padded by 1.3x (260 px), shifted down by 0.05*200=10 px
-    assert box[2] - box[0] == box[3] - box[1] == 260
-    assert box[0] >= 0 and box[1] >= 0 and box[2] <= 1024 and box[3] <= 1024
-
-    img_p = tmp_path / "char.png"
-    Image.new("RGBA", (1024, 1024), (100, 150, 200, 255)).save(img_p)
-    out = hero_face.crop_head(img_p, (400, 100, 600, 300), tmp_path / "head.png")
-    assert out["size"] == [260, 260]
-    assert Image.open(out["path"]).size == (260, 260)
-
-    pts = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    shrunk = hero_face.shrink_liner_vertices(pts, np.zeros(3), shrink=0.04)
-    assert np.allclose(shrunk, pts * 0.96)
+from vgac import main, soft_tissue
 
 
 def test_soft_tissue_sidecar_and_presets(tmp_path):

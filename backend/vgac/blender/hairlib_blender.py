@@ -62,13 +62,6 @@ def arrays(obs):
     return np.vstack(V), np.vstack(T), np.vstack(U)
 
 
-def clear():
-    for o in list(bpy.data.objects):
-        bpy.data.objects.remove(o, do_unlink=True)
-    for m in list(bpy.data.meshes):
-        bpy.data.meshes.remove(m)
-
-
 def mesh_obj(name, V, T, CU):
     me = bpy.data.meshes.new(name)
     me.from_pydata(np.asarray(V).tolist(), [], np.asarray(T).tolist()); me.update()

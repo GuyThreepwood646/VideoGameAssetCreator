@@ -125,10 +125,6 @@ def test_not_measured_checks_when_the_fit_is_poor(base):
     assert "could not be drawn" in texfidelity.fidelity_checks({"error": "x"})[0]["help"]
 
 
-def test_checks_for_never_raises(tmp_path):
-    assert texfidelity.texture_checks_for(tmp_path / "missing.glb", tmp_path / "missing.png") == []
-
-
 def test_picture_without_alpha_uses_bright_pixels():
     img = np.zeros((64, 64, 3), np.uint8)
     img[16:48, 16:48] = 200

@@ -34,9 +34,6 @@ KINDS = ("separate", "sway", "stiff", "hinge", "spin", "slide")
 # Moving parts on objects with no skeleton (WP-29): each is cut from the model and moves about its own pivot
 # (blender/moving_parts.py).
 MOVING_KINDS = ("hinge", "spin", "slide")
-# Kinds that need a location to do anything in the rig step: sway (spring bones), stiff (rigid with a spine bone) and
-# the moving kinds (the points say where the piece is).
-LOCATED_KINDS = ("sway", "stiff") + MOVING_KINDS
 MULTI_POINT_KINDS = ("stiff",) + MOVING_KINDS
 MAX_POINTS = 8  # points per stiff or moving part; each grows its own piece
 RIGID_KINDS = ("separate",) + MOVING_KINDS
@@ -190,15 +187,6 @@ def lacks_wheels(parts: list[dict[str, Any]], category: str | None, movement: li
     return not any(p.get("kind") == "spin" and not names_rotor(p.get("name")) for p in parts)
 
 
-def unmatched_wheels(rows: list[dict[str, Any]], size: float | None) -> list[str]:
-    """Where a vehicle's wheel has no wheel facing it on the other side ("front left"): a sign that the search missed one.
-    rows: the cut pieces (moving_parts.json), pivots in the glTF frame: x to the vehicle's left, z forward. A wheel on the
-    middle line (a wheelbarrow, a bicycle) needs none."""
-    wheels = _cut_wheels(rows)
-    size = float(size or 1.0)
-    return [wheel_place(w["pivot"], wheels, size) for w in _alone(wheels, size)]
-
-
 # Why a point placed on a wheel cut nothing (blender/wheelfit.py good, at), in words.
 WHEEL_WHY = {"round": "the surface round that point is not round like a wheel", "cover": "too little of a round tread shows there",
              "low": "what is there is not round below its middle", "rough": "the round part there is too uneven to spin",
@@ -217,7 +205,7 @@ def not_cut_words(rows: list[dict[str, Any]], size: float | None) -> list[str]:
 
 
 def missing_wheels(rows: list[dict[str, Any]], spots: list[list[float]], size: float | None, name: Any, prompt: Any) -> list[str]:
-    """Where a wheel was probably missed, in words: wheels with none facing them (unmatched_wheels), places a found wheel
+    """Where a wheel was probably missed, in words: wheels with none facing them, places a found wheel
     points to where none was found (spots, the cut report's missing), and the other end of a vehicle with a single pair of
     wheels, unless it is one that has only a pair. "front left" names the place of the missing wheel."""
     wheels = _cut_wheels(rows)

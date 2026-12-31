@@ -44,7 +44,6 @@ NOT_INSTALLED = ("The hair library is not installed yet. Open the System page an
 PHONE_TRIANGLES_MAX = 750  # on Phone only shell styles at or under this many triangles
 FIT_GOOD = 0.6  # hair_fit: under this nothing fits well
 COVERS = ("normal", "more")
-STYLE_SOURCES = ("chosen", "picked", "best")
 # The prep params a hair-only Clean up may change (only_hair_change).
 HAIR_ONLY_KEYS = ("hair_style", "hair_cover")
 DATA_DIR = Path(__file__).resolve().parent / "data" / "hairlib"

@@ -129,12 +129,6 @@ def histogram_distance(a: np.ndarray, b: np.ndarray) -> float:
     return float(0.5 * np.abs(a - b).sum())
 
 
-def mirror_iou(a_path: Path | str, b_path: Path | str) -> float:
-    a = silhouette(a_path)
-    b = silhouette(b_path)[:, ::-1]
-    return iou(a, b)
-
-
 def pair_overlap(a_path: Path | str, b_path: Path | str) -> tuple[float, float]:
     """(as drawn, mirrored): the overlap of two views' outlines as they were drawn, and with the second one flipped
     left to right. Two views from opposite sides of a figure (left and right, the two three-quarter views) are mirror
@@ -210,23 +204,6 @@ def contact_sheet(paths: Iterable[Path | str], dest: Path | str, cell: int = 256
         draw.text((x + 4, y + cell + 3), str(label)[:40], fill=(245, 245, 245), font=font)
     sheet.save(dest)
     return Path(dest)
-
-
-def sprite_sheet(frames: list[Path | str], dest_png: Path | str, dest_json: Path | str, size: int, names: list[str]) -> tuple[Path, Path]:
-    """Pack square frames of `size` into one row per 8 and write a JSON atlas {frames: {name: {x,y,w,h}}}."""
-    n = len(frames)
-    cols = min(n, 8) if n else 1
-    rows = (n + cols - 1) // cols if n else 1
-    sheet = Image.new("RGBA", (cols * size, rows * size), (0, 0, 0, 0))
-    atlas: dict[str, Any] = {"size": size, "columns": cols, "rows": rows, "frames": {}}
-    for i, (p, name) in enumerate(zip(frames, names)):
-        im = Image.open(p).convert("RGBA").resize((size, size))
-        x, y = (i % cols) * size, (i // cols) * size
-        sheet.alpha_composite(im, (x, y))
-        atlas["frames"][name] = {"x": x, "y": y, "w": size, "h": size}
-    sheet.save(dest_png)
-    Path(dest_json).write_text(json.dumps(atlas, indent=1), encoding="utf-8")
-    return Path(dest_png), Path(dest_json)
 
 
 def is_power_of_two(n: int) -> bool:

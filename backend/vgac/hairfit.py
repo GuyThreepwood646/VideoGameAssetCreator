@@ -9,7 +9,6 @@ cancel and process registration, a timeout), and turns the results into the step
     attach(sc, body_glb, style_id, params, picture_json, bald_cutout, outline, cover, tex, out_dir)
         -> {files: {hair_mesh, hair_parts, hair_glb, with_hair_glb, hair_base_color, hair_normal, hair_roughness,
                     hair_flow, hair_fit_sheet}, metrics: {...}}
-    check_values(m) -> {hair_fit: (value, limit, vars), hair_skin_through: ..., hair_triangles: ...}
 """
 from __future__ import annotations
 
@@ -248,27 +247,3 @@ async def attach(sc: Any, body_glb: Path, style_id: str, params: dict | None, pi
     if rep.get("flow_error"):
         metrics["flow_error"] = rep["flow_error"]
     return dict(files=files, metrics=metrics)
-
-
-def check_values(m: dict[str, Any] | None) -> dict[str, tuple[Any, Any, dict[str, Any]]]:
-    """(value, limit, vars) for the checks hair_fit, hair_skin_through and hair_triangles from a hair_library metrics
-    block (the mesh step's, with candidates, or the Clean up's, with the attached style). Keys whose numbers are
-    missing are left out. hair_triangles needs `body_triangles` and `budget` in the block."""
-    m = m or {}
-    out: dict[str, tuple[Any, Any, dict[str, Any]]] = {}
-    score = m.get("score", m.get("best_score"))
-    if score is not None:
-        name = m.get("name")
-        if name is None and m.get("candidates"):
-            name = m["candidates"][0].get("name")
-        out["hair_fit"] = (round(float(score), 4), FIT_MIN, dict(style_name=name, family=m.get("family"), family_source=m.get("family_source"),
-                                                              picked=m.get("style_source") in ("picked", "chosen"), best_name=m.get("best_name") or name,
-                                                              candidates=len(m.get("candidates") or []) or m.get("candidates_n"),
-                                                              eye_cover=m.get("eye_cover"), colour_delta=m.get("colour_delta")))
-    sk = m.get("skin_through")
-    if isinstance(sk, dict) and sk.get("all") is not None:
-        out["hair_skin_through"] = (round(float(sk["all"]), 4), SKIN_MAX, dict(crown=sk.get("crown"), sides=sk.get("sides")))
-    if m.get("triangles") is not None and m.get("body_triangles") is not None and m.get("budget") is not None:
-        hair_t, body_t = int(m["triangles"]), int(m["body_triangles"])
-        out["hair_triangles"] = (hair_t + body_t, int(m["budget"]), dict(hair=hair_t, body=body_t, allowance=m.get("allowance")))
-    return out

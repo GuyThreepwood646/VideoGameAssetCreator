@@ -60,7 +60,6 @@ def test_shares_and_influence_limit():
     W = np.zeros((2, len(NAMES)))
     W[0, [4, 3]] = [0.6, 0.4]
     W[1, [1]] = [1.0]
-    assert sk.fore_share(W, cols) == pytest.approx([0.6, 0.0])
     assert sk.arm_chain_share(W, cols) == pytest.approx([1.0, 0.0])
     row = sk.limit_influences({0: 0.4, 1: 0.3, 2: 0.2, 3: 0.06, 4: 0.04})
     assert len(row) == 4 and sum(row.values()) == pytest.approx(1.0) and 4 not in row

@@ -143,7 +143,7 @@ def carried(db: Any, v: Any, mode: str) -> tuple[dict[str, Any], dict[str, Any] 
         raise ValueError(f"unknown redo mode {mode!r}")
     drop = set(CHANGE_RECORDS)
     if v.stage == "concept":
-        drop.add("prompt_override")  # for the one attempt it was given for (reference.inherited_params)
+        drop.add("prompt_override")  # for the one attempt it was given for
     if v.stage == "mesh" and used(v).get("engine") == "upload":
         from .stages.mesh import IMPORT_PARAMS  # a rebuild of your own model is a new build from the pictures
 

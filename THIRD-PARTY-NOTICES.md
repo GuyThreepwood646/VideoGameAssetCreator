@@ -8,7 +8,7 @@ Every package that ships with Video Game Asset Creator, with its licence, read f
 
 Copyright 2026 Bingeljell and image-to-3dlab contributors. https://github.com/Bingeljell/image-to-3dlab. Licensed under the Apache License, Version 2.0 (full text and its NOTICE in backend/vgac/softbody/LICENSE and NOTICE). Its NOTICE asks anyone who builds on it and shares the result to keep the notice and credit image-to-3dlab with a link to the repository; that is this entry.
 
-Ported and changed for VGAC, each file naming its source at the top: backend/vgac/softbody/, winding.py, surface_calm.py, gauges.py, glb_compress.py, print_export.py, roblox_export.py, leg_check.py, job_object.py, hero_face.py, propsheet.py, ultra_detail.py, blender/split_props.py, the cut-out functions fill_inner_holes and clean_edges in imaging.py, and the Ultra Detail node in comfy-nodes/vgac-nodes. Model weights are not part of this code: each keeps its own licence (backend/vgac/data/models.yaml).
+Ported and changed for VGAC, each file naming its source at the top: backend/vgac/softbody/, winding.py, surface_calm.py, gauges.py, glb_compress.py, print_export.py, roblox_export.py, leg_check.py, propsheet.py, ultra_detail.py, blender/split_props.py, the cut-out functions fill_inner_holes and clean_edges in imaging.py, and the Ultra Detail node in comfy-nodes/vgac-nodes. Model weights are not part of this code: each keeps its own licence (backend/vgac/data/models.yaml).
 
 ## Python packages (backend)
 

@@ -250,16 +250,6 @@ def gl_flow(rgba: np.ndarray) -> np.ndarray:
     return out
 
 
-def rotate_flow(rgba: np.ndarray) -> np.ndarray:
-    """The direction turned a quarter turn in the texture plane (x, y) -> (-y, x)."""
-    out = rgba.copy()
-    x = rgba[..., 0].astype(np.int32)
-    y = rgba[..., 1].astype(np.int32)
-    out[..., 0] = np.clip(255 - y, 0, 255).astype(np.uint8)
-    out[..., 1] = x.astype(np.uint8)
-    return out
-
-
 def paint_atlas(layout_json: Path, baked: dict[str, Path], out_dir: Path, centres: np.ndarray, hair_i: int, skin_i: int, *,
                 strength: float, seed: int, look: dict[str, Any], flow_pictures: list[dict[str, Any]] | None = None,
                 stats: dict[str, Any] | None = None, view_mesh: dict[str, np.ndarray] | None = None,
@@ -599,12 +589,6 @@ def readme_lines(name: str, hair_tex: int, flow_file: str, files: dict[str, str]
         "Other GLB readers: the GLB's hair material carries KHR_materials_anisotropy (the app's own preview uses it); readers that "
         "do not know it show the hair with the ordinary material.",
     ]
-
-
-def unit_sentence(m: dict[str, Any]) -> str:
-    """One sentence for the finish card: the hair's own material in plain words."""
-    return (f"The hair has its own material and a {m.get('tex')} px texture: {m.get('texels_per_cm')} texels per cm on the hair "
-            f"({m.get('texels_per_cm_body_texture')} in the body texture). It costs one more draw call per character.")
 
 
 def anisotropy_rotation() -> float:

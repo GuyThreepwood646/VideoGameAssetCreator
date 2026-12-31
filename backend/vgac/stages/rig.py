@@ -1179,16 +1179,6 @@ def library_file(path: Path | str | None) -> Path | None:
     return p if p.is_file() else None
 
 
-def library_rows(category: dict[str, Any], moves: Any) -> list[dict[str, Any]]:
-    """The category's library_clips, narrowed to the moves knob when it is set (a row is made when its `move` is
-    one of the chosen moves)."""
-    rows = [r for r in (category.get("library_clips") or []) if isinstance(r, dict) and r.get("name")]
-    if moves is None:
-        return rows
-    chosen = {str(m).strip().lower() for m in (moves if isinstance(moves, (list, tuple)) else str(moves).split(","))}
-    return [r for r in rows if str(r.get("move") or r["name"]).lower() in chosen]
-
-
 def use_library(sc: StageContext, params: dict[str, Any]) -> tuple[bool, str | None]:
     """(retarget library clips?, reason when not). Humanoids only (Mixamo-named skeleton), the knob not set to
     built-in moves, a configured library on disk."""

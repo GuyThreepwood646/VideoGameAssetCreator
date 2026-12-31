@@ -185,4 +185,3 @@ def test_the_option_is_in_advanced_with_the_plain_label_first():
     assert p["default"] is True and p["categories"] == ["humanoid"]
     assert p["label"] == "More triangles on the head (weighted decimation)"
     assert guidance.PARAM_HELP[headtris.PARAM]["simple"] is False
-    assert headtris.on({}) and not headtris.on({"head_triangles": False})

@@ -62,7 +62,7 @@ def _set(tmp, **back):
 
 
 def _compare(p):
-    return hair_sides.compare(p["back"], p["front"], p["left"], p["right"])
+    return hair_sides.compare_with_reason(p["back"], p["front"], p["left"], p["right"])[0]
 
 
 def test_a_back_that_matches_the_sides_passes(tmp_path):

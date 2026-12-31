@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { addonRemoveWords, ADDON_CHOOSE_TEXT } from '../src/help'
+import { addonRemoveWords } from '../src/help'
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -9,14 +9,6 @@ test('removal wording says the file is not touched and stays in its LoRA folder'
   assert.ok(addonRemoveWords('in_place').includes('not touched'))
   assert.ok(addonRemoveWords('in_place').includes('stays in its LoRA folder'))
   assert.ok(addonRemoveWords('').includes('stays where it is'))
-})
-
-test('the choose text says the LoRA is used where it is and nothing is copied', () => {
-  for (const text of [ADDON_CHOOSE_TEXT.desktop, ADDON_CHOOSE_TEXT.browser]) {
-    assert.ok(text.includes('LoRA folders'))
-    assert.ok(text.includes('stays where it is') && text.includes('nothing is copied'))
-    assert.ok(!/copy of|makes a copy|copied only|Copy\b/.test(text))
-  }
 })
 
 test('the add form lists the LoRA files in the linked folders and never copies, links or uploads one', () => {

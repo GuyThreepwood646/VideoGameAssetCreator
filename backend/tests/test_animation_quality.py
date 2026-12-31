@@ -376,9 +376,7 @@ def test_library_file_prefers_the_gltf_copy_of_the_download(tmp_path):
     assert rig.library_file(None) is None
 
 
-def test_library_rows_follow_the_moves_knob():
-    assert [r["name"] for r in rig.library_rows(HUMANOID, None)] == ["idle", "walk", "death", "roll"]
-    assert [r["name"] for r in rig.library_rows(HUMANOID, ["walk", "death", "turn"])] == ["walk", "death"]
+def test_clips_source_setting():
     assert rig.clips_source({}) == "auto" and rig.clips_source({"clips_source": "Library"}) == "library"
     assert rig.clips_source({"clips_source": "nonsense"}) == "auto"
 
