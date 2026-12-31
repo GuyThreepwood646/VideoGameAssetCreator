@@ -56,7 +56,7 @@ import psutil
 from sqlalchemy import func, select
 
 from . import assetlock, cardlog, cardmem, comfy_inputs, estimates, gpuwatch, model_choices, prefs, redo
-from .comfy import JOB_PROMPTS, ComfyClient, withdraw_job_prompts
+from .comfy import JOB_PROMPTS, JOB_STOPPED, ComfyClient, withdraw_job_prompts
 from .config import Settings, get_settings
 from .db import SET_ASIDE_ERROR, STOPPED_ERROR, Asset, Job, Version, is_stopped, job_to_dict, session_factory, utcnow, version_to_dict
 from .events import bus
@@ -1104,6 +1104,7 @@ class InstanceWorker:
         JOB_PROMPTS.set(prompts)  # this task's own context: it ends with the job
         ctx = JobContext(job_id=job_id, instance=self.name, payload=payload, settings=self.settings, clients=self.clients,
                          _progress_cb=progress, prompts=prompts)
+        JOB_STOPPED.set(lambda: ctx.cancelled or ctx.rerouted)
         if self.lend is not None:
             lend, here, job_kind = self.lend, self.name, kind
 

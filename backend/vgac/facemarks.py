@@ -20,6 +20,7 @@ import hashlib
 import io
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +28,18 @@ import httpx
 import numpy as np
 from PIL import Image
 
+from . import comfy, comfy_inputs
+from .config import get_settings
+
 MODEL = "mediapipe_face_fp32.safetensors"
-TIMEOUT_S = 60.0
-# A card that timed out or failed is not asked again for this long; pictures in that time use the darkest-spot finder.
+TIMEOUT_S = 60.0  # run time, counted from when the card takes the prompt from its queue; also the longest silence
+# The longest wait behind other prompts in the card's queue, shared by all the pictures asked under one use(). Giving up
+# does not mark the card down: it answered. Once it is used up, each further picture still waits QUEUE_MIN_S.
+QUEUE_CAP_S = 600.0
+QUEUE_MIN_S = 30.0
+# A card that did not answer, ran too long or failed is not asked again for this long; pictures in that time use the darkest-spot finder.
 DOWN_SECONDS = 300.0
-_card: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("facemarks_card", default=None)
+_card: contextvars.ContextVar[tuple[str, str, list[float]] | None] = contextvars.ContextVar("facemarks_card", default=None)
 _local: contextvars.ContextVar[bool] = contextvars.ContextVar("facemarks_local", default=False)
 _local_lock = threading.Lock()  # one MediaPipe landmarker is shared by the threads that ask
 _cache: dict[str, dict[str, Any] | None] = {}
@@ -44,7 +52,7 @@ def use(base_url: str | None, input_dir: Path | str | None) -> contextvars.Token
     """Ask this card while the returned token is set (asyncio.to_thread carries it into the worker threads)."""
     if not base_url or not input_dir:
         return None
-    return _card.set((base_url.rstrip("/"), str(input_dir)))
+    return _card.set((base_url.rstrip("/"), str(input_dir), [0.0]))  # [seconds waited in its queue]
 
 
 def done(token: contextvars.Token | None) -> None:
@@ -141,7 +149,65 @@ def from_masks(eye_a: np.ndarray, eye_b: np.ndarray, lips: np.ndarray) -> dict[s
     return {"eyes": eyes, "mouth": m, "how": "mediapipe", "eye_px": round(float(np.mean(widths)), 1)}
 
 
-def ask(img: np.ndarray, base_url: str, input_dir: str) -> dict[str, Any] | None:
+class _GaveUp(Exception):
+    """The job was stopped, or the prompt never left the card's queue in time: nothing against the card."""
+
+
+def _stopped() -> bool:
+    check = comfy.JOB_STOPPED.get()
+    return check is not None and check()
+
+
+def _wait(c: Any, pid: str, waited: list[float]) -> dict[str, Any]:
+    """The history entry of prompt `pid`. A wait in the queue counts against what is left of QUEUE_CAP_S (added to `waited`), a run against TIMEOUT_S, and
+    polls the card is too busy to answer are tried again for up to TIMEOUT_S since its last answer."""
+    t0 = last_answer = time.monotonic()
+    started: float | None = None
+    allowed = max(QUEUE_MIN_S, QUEUE_CAP_S - waited[0])
+    while True:
+        if _stopped():
+            raise _GaveUp("the job was stopped")
+        try:
+            h = c.get(f"/history/{pid}").json()
+            if pid in h:
+                return h[pid]
+            if started is None:
+                q = c.get("/queue").json()
+                if pid not in comfy._queued_ids((q or {}).get("queue_pending")):
+                    started = time.monotonic()  # running (or just ended): the run limit starts here
+                    waited[0] += started - t0
+            last_answer = time.monotonic()
+        except httpx.ReadTimeout:
+            if time.monotonic() - last_answer >= TIMEOUT_S:
+                raise
+        now = time.monotonic()
+        if started is None:
+            if now - t0 > allowed:
+                waited[0] += now - t0
+                raise _GaveUp("the card's queue did not reach the face landmarker")
+        elif now - started > TIMEOUT_S:
+            raise TimeoutError("the face landmarker did not answer")
+        time.sleep(0.5 if started is None else 0.15)
+
+
+def _cancel(c: Any, pid: str) -> bool:
+    """Take prompt `pid`, and no other, off the card. False when the card could not be told."""
+    try:
+        r = c.post(f"/api/jobs/{pid}/cancel")  # pending or running, checked and stopped in one step on the card
+        if r.status_code not in (404, 405):
+            r.raise_for_status()
+            return True
+        # An older ComfyUI. Delete first: a prompt that starts between the two requests is then seen as running.
+        c.post("/queue", json={"delete": [pid]}).raise_for_status()
+        q = c.get("/queue").json()
+        if pid in comfy._queued_ids((q or {}).get("queue_running")):
+            c.post("/interrupt", json={"prompt_id": pid}).raise_for_status()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ask(img: np.ndarray, base_url: str, input_dir: str, waited: list[float] | None = None) -> dict[str, Any] | None:
     """One run on the card. None when no face was found or the card did not answer."""
     arr = np.clip(np.asarray(img, dtype=np.float64)[..., :3] * 255.0 + 0.5, 0, 255).astype(np.uint8)
     key = hashlib.md5(arr.tobytes()).hexdigest()
@@ -151,27 +217,31 @@ def ask(img: np.ndarray, base_url: str, input_dir: str) -> dict[str, Any] | None
     if went_down is not None and time.monotonic() - went_down < DOWN_SECONDS:
         stats["failed"] += 1  # the card did not answer lately: no wait for this picture
         return None
+    if _stopped():
+        return None
     stats["asked"] += 1
-    name = f"vgac_marks_{key[:12]}.png"
+    name = f"vgac_marks_{key[:12]}_{uuid.uuid4().hex[:12]}.png"  # one file per call: no call removes another's
     path = Path(input_dir) / name
     out: dict[str, Any] | None = None
     answered = False  # only an answer from the card is kept; a timeout or a failed run is asked again next time
+    keep_file = False
     try:
         Image.fromarray(arr).save(path)
         # Certificates are checked only for https: a plain http card has none to check.
         with httpx.Client(base_url=base_url, timeout=15.0, verify=not base_url.startswith("http://")) as c:
-            r = c.post("/prompt", json={"prompt": graph(name)})
-            r.raise_for_status()
-            pid = r.json()["prompt_id"]
-            t0 = time.time()
-            while True:
-                h = c.get(f"/history/{pid}").json()
-                if pid in h:
-                    break
-                if time.time() - t0 > TIMEOUT_S:
-                    raise TimeoutError("the face landmarker did not answer")
-                time.sleep(0.15)
-            entry = h[pid]
+            pid = str(uuid.uuid4())  # chosen here, so the prompt can be cancelled even if the reply is lost
+            entry = None
+            try:
+                comfy.SENT_IDS[pid] = None  # the app's own prompt, not another program wanting the card
+                # A card loading a model answers late: that is not "no answer" yet.
+                r = c.post("/prompt", json={"prompt": graph(name), "prompt_id": pid}, timeout=TIMEOUT_S)
+                r.raise_for_status()
+                pid = r.json()["prompt_id"]
+                comfy.SENT_IDS[pid] = None
+                entry = _wait(c, pid, [0.0] if waited is None else waited)
+            finally:
+                if entry is None:  # given up: the card must not run it after its picture is removed
+                    keep_file = not _cancel(c, pid)
             if (entry.get("status") or {}).get("status_str") != "success":
                 raise RuntimeError("the face landmarker failed")
             masks = []
@@ -183,13 +253,18 @@ def ask(img: np.ndarray, base_url: str, input_dir: str) -> dict[str, Any] | None
         answered = True
         stats["found" if out else "failed"] += 1
         _down.pop(base_url, None)
+    except _GaveUp:
+        stats["failed"] += 1
     except Exception:  # noqa: BLE001  (no card, no model, timeout: the darkest-spot finder is used for this call)
         stats["failed"] += 1
         _down[base_url] = time.monotonic()
         out = None
     finally:
         try:
-            path.unlink(missing_ok=True)
+            if keep_file:  # the card may still run it: left for comfy_inputs.sweep
+                comfy_inputs.remember(get_settings().library_path, name)
+            else:
+                path.unlink(missing_ok=True)
         except OSError:
             pass
     # A timeout or a failed run is not an answer: keeping it would make this picture "no face" until a restart.
