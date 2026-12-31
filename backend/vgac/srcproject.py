@@ -38,14 +38,16 @@ chest (bakeoff/out/source_project/results.md, local).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import math
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -208,6 +210,78 @@ PICTURE_MAX_TURN = 80.0  # a picture the model was built from that is not a fron
 BACK_MIN_TURN = 120.0
 
 
+# --- work by chunks ---------------------------------------------------------------------------------------------
+
+CHUNK = 1 << 16  # points worked at once by by_chunks
+BESIDE = 8_000_000  # cells: each_leaf works grids no larger than this side by side
+CELLS_MARKED = 1 << 28  # cells: the largest grid _Cells marks its occupied cells on (a byte each)
+_chunk_pool: ThreadPoolExecutor | None = None
+_chunk_lock = threading.Lock()
+_chunking = threading.local()  # .on: this thread is in compose (chunked)
+
+
+@contextlib.contextmanager
+def chunked() -> Iterator[None]:
+    """by_chunks and each_leaf use their threads for this thread's work in here. Elsewhere (the picture fitting, which
+    already works WORKERS views at once) they make one whole call."""
+    was = getattr(_chunking, "on", False)
+    _chunking.on = True
+    try:
+        yield
+    finally:
+        _chunking.on = was
+
+
+def _pool() -> ThreadPoolExecutor:
+    """The threads by_chunks and each_leaf run on. One pool for every caller, so views worked side by side do not
+    multiply the threads. Nothing run on it may call back into it."""
+    global _chunk_pool
+    with _chunk_lock:
+        if _chunk_pool is None:
+            _chunk_pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="srcproject-chunk")
+        return _chunk_pool
+
+
+def by_chunks(fn: Any, n: int, per: int = 1) -> np.ndarray:
+    """fn(slice(None)), made CHUNK points at a time on several threads inside chunked(). fn(s) returns the rows s of the result and must
+    be point by point (no sum, mean or other figure over the rows), so the numbers are those of one whole call; `per` is
+    the points in a row. The small temporaries also stay in the processor's cache."""
+    step = max(1, CHUNK // max(per, 1))
+    if n <= step or not getattr(_chunking, "on", False):
+        return fn(slice(None))
+    first = fn(slice(0, step))
+    out = np.empty((n, *first.shape[1:]), first.dtype)
+    out[:step] = first
+
+    def one(a: int) -> None:
+        out[a:a + step] = fn(slice(a, a + step))
+
+    list(_pool().map(one, range(step, n, step)))
+    return out
+
+
+def each_leaf(fn: Any, items: Any, size: int) -> list[Any]:
+    """[fn(x) for x in items], side by side when each works on at most BESIDE cells (more would hold too much memory)."""
+    if size > BESIDE or not getattr(_chunking, "on", False):
+        return [fn(x) for x in items]
+    return list(_pool().map(fn, items))
+
+
+def _lab(rgb: np.ndarray) -> np.ndarray:
+    """face.to_lab of the colours rgb (n,3), by chunks."""
+    return by_chunks(lambda s: face.to_lab(rgb[s][None])[0], len(rgb))
+
+
+def _smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
+    """face.smoothstep of x (n, ...), by chunks."""
+    return by_chunks(lambda s: face.smoothstep(e0, e1, x[s]), len(x))
+
+
+def _mix(a: np.ndarray, b: np.ndarray, k: np.ndarray) -> np.ndarray:
+    """a * (1 - k) + b * k for colours a, b (n,3) and shares k (n), by chunks."""
+    return by_chunks(lambda s: a[s] * (1 - k[s, None]) + b[s] * k[s, None], len(k))
+
+
 # --- image helpers ----------------------------------------------------------------------------------------------
 
 
@@ -215,6 +289,12 @@ def _sample(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """face.sample (bilinear, centres at +0.5, clamped) with the same arithmetic, the four taps read with one flat gather
     each."""
     h, w = img.shape[:2]
+    flat = img.reshape(h * w, -1)
+    rows = x.shape[0]
+    return by_chunks(lambda s: _sample_at(flat, h, w, x[s], y[s]), rows, x.size // max(rows, 1))
+
+
+def _sample_at(flat: np.ndarray, h: int, w: int, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     fx = np.clip(x - 0.5, 0, w - 1)
     fy = np.clip(y - 0.5, 0, h - 1)
     x0 = np.floor(fx).astype(int)
@@ -223,7 +303,6 @@ def _sample(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     y1 = np.minimum(y0 + 1, h - 1)
     ax = (fx - x0)[..., None]
     ay = (fy - y0)[..., None]
-    flat = img.reshape(h * w, -1)
     shp = (*x0.shape, flat.shape[1])
     r0, r1 = y0 * w, y1 * w
     top = flat.take(r0 + x0, axis=0).reshape(shp) * (1 - ax) + flat.take(r0 + x1, axis=0).reshape(shp) * ax
@@ -234,6 +313,12 @@ def _sample(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 def catmull(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Bicubic (Catmull-Rom) sample of img (H,W,c) at pixel coordinates (centres at +0.5), edges clamped."""
     h, w = img.shape[:2]
+    flat = img.reshape(h * w, -1)
+    rows = x.shape[0]
+    return by_chunks(lambda s: _catmull_at(flat, h, w, x[s], y[s]), rows, x.size // max(rows, 1))
+
+
+def _catmull_at(flat: np.ndarray, h: int, w: int, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     fx, fy = x - 0.5, y - 0.5
     x0, y0 = np.floor(fx).astype(int), np.floor(fy).astype(int)
     tx, ty = (fx - x0)[..., None], (fy - y0)[..., None]
@@ -244,7 +329,6 @@ def catmull(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
     wx, wy = wts(tx), wts(ty)
     # the same sums in the same order as one fancy index per tap, with one flat gather per tap and the sums made in place
-    flat = img.reshape(h * w, -1)
     cols = [np.clip(x0 + i - 1, 0, w - 1) for i in range(4)]
     out: Any = None
     for j in range(4):
@@ -1169,14 +1253,12 @@ def blend(atlas: Atlas, projs: list[dict[str, np.ndarray]], images: list[np.ndar
         sel, w = p["sel"], p["w"]
         if heads[i]:
             w = w * head_chain[sel]
-            seen = np.zeros(N)
-            seen[sel] = w
             zt_ = getattr(atlas, "zone", None)
             if i == 0 and front_face_priority and zt_ is not None and zt_.get("face") is not None:
-                thresh = FRONT_PRIORITY + (FACE_FRONT_PRIORITY - FRONT_PRIORITY) * np.clip(zt_["face"], 0.0, 1.0)
+                thresh = FRONT_PRIORITY + (FACE_FRONT_PRIORITY - FRONT_PRIORITY) * np.clip(zt_["face"][sel], 0.0, 1.0)
             else:
                 thresh = FRONT_PRIORITY
-            head_chain = head_chain * (1.0 - np.clip(seen / thresh, 0.0, 1.0))
+            head_chain[sel] *= 1.0 - np.clip(w / thresh, 0.0, 1.0)  # only the texels it sees: the others keep theirs
             if "cover" in p:  # by where the head view can paint (project_view), so the hand-over follows the neck fade
                 cov = np.zeros(N)
                 cov[p["cover_sel"]] = p["cover"]
@@ -1189,17 +1271,15 @@ def blend(atlas: Atlas, projs: list[dict[str, np.ndarray]], images: list[np.ndar
                 above = 1.0
                 zt_ = getattr(atlas, "zone", None)
                 if zt_ is not None and zt_.get("above_neck") is not None:
-                    above = zt_["above_neck"]
-                cov = np.maximum(cov, np.clip(seen / HEAD_HANDOVER, 0.0, 1.0) * above)
-                under_head = under_head * (1.0 - cov)
+                    above = zt_["above_neck"][sel]
+                cov[sel] = np.maximum(cov[sel], np.clip(w / HEAD_HANDOVER, 0.0, 1.0) * above)
+                under_head *= 1.0 - cov
             else:
-                under_head = under_head * (1.0 - np.clip(seen / HEAD_HANDOVER, 0.0, 1.0))
+                under_head[sel] *= 1.0 - np.clip(w / HEAD_HANDOVER, 0.0, 1.0)
         else:
             w = w * suppress[sel] * under_head[sel]
         if i < n_primary and not heads[i]:
-            seen = np.zeros(N)
-            seen[sel] = w
-            suppress = suppress * (1.0 - np.clip(seen / FRONT_PRIORITY, 0.0, 1.0))
+            suppress[sel] *= 1.0 - np.clip(w / FRONT_PRIORITY, 0.0, 1.0)
         if colours is not None:
             col = colours[i]
         else:
@@ -1209,18 +1289,20 @@ def blend(atlas: Atlas, projs: list[dict[str, np.ndarray]], images: list[np.ndar
         if layers is not None:
             layers.append({"sel": sel, "w": w, "col": col})
         ww = w ** BLEND_POW
-        num[sel] += col * ww[:, None]
+        cw = col * ww[:, None]
+        num[sel] += cw
         den[sel] += ww
         if parts is not None:
             key = "head" if heads[i] else "body"
             if key not in parts:
                 parts[key] = (np.zeros((N, 3)), np.zeros(N))
-            parts[key][0][sel] += col * ww[:, None]
+            parts[key][0][sel] += cw
             parts[key][1][sel] += ww
         better = w > wmax[sel]
         dom[sel[better]] = i
         wmax[sel] = np.maximum(wmax[sel], w)
-    return num / np.maximum(den, 1e-12)[:, None], face.smoothstep(ALPHA_RAMP[0], ALPHA_RAMP[1], wmax), dom
+    paint_ = by_chunks(lambda s: num[s] / np.maximum(den[s], 1e-12)[:, None], N)
+    return paint_, _smoothstep(ALPHA_RAMP[0], ALPHA_RAMP[1], wmax), dom
 
 
 def _trilinear_all(grid: np.ndarray, f: np.ndarray) -> np.ndarray:
@@ -1233,15 +1315,17 @@ def _trilinear_all(grid: np.ndarray, f: np.ndarray) -> np.ndarray:
     t = f - i0
     ny, nz = int(dims[1]), int(dims[2])
     flat = grid.reshape(-1, grid.shape[3])
-    out: Any = 0.0
+    # each axis's two places and weights once, the sums made in place: the same products and sums in the same order
+    xs, ys, zs = (i0[:, 0] * ny, i1[:, 0] * ny), (i0[:, 1], i1[:, 1]), (i0[:, 2], i1[:, 2])
+    wx, wy, wz = (1 - t[:, 0], t[:, 0]), (1 - t[:, 1], t[:, 1]), (1 - t[:, 2], t[:, 2])
+    out = np.zeros((len(f), grid.shape[3]), np.result_type(grid.dtype, t.dtype))
     for dx in (0, 1):
         for dy in (0, 1):
+            row, wxy = (xs[dx] + ys[dy]) * nz, wx[dx] * wy[dy]
             for dz in (0, 1):
-                ix = i1[:, 0] if dx else i0[:, 0]
-                iy = i1[:, 1] if dy else i0[:, 1]
-                iz = i1[:, 2] if dz else i0[:, 2]
-                wgt = (t[:, 0] if dx else 1 - t[:, 0]) * (t[:, 1] if dy else 1 - t[:, 1]) * (t[:, 2] if dz else 1 - t[:, 2])
-                out = out + flat.take((ix * ny + iy) * nz + iz, axis=0) * wgt[:, None]
+                term = flat.take(row + zs[dz], axis=0).astype(out.dtype, copy=False)
+                term *= (wxy * wz[dz])[:, None]
+                out += term
     return out
 
 
@@ -1269,14 +1353,31 @@ class _Cells:
     def __init__(self, atlas: Atlas, cell: float, dense: bool = False):
         self.pos, self.cell = atlas.pos, cell
         self.lo = self.pos.min(0) - 3 * cell
-        idx = np.floor((self.pos - self.lo) / cell).astype(int)
+        n = len(self.pos)
+        idx = by_chunks(lambda s: np.floor((self.pos[s] - self.lo) / cell).astype(int), n)
         self.dims = tuple(int(d) for d in idx.max(0) + 4)
         full = int(np.prod(self.dims))
-        self.bricks = brickgrid.Bricks(idx, self.dims) if full > BRICKS_FROM and not dense else None
+
+        def place(s: slice) -> np.ndarray:
+            return np.ravel_multi_index(tuple(idx[s].T), self.dims)
+
+        flat = by_chunks(place, n) if full <= CELLS_MARKED else None
+        self.bricks = None
+        if full > BRICKS_FROM and not dense:
+            occupied = idx
+            if flat is not None:  # the bricks depend only on which cells hold texels: each once, not once per texel
+                held = np.zeros(full, bool)
+                held[flat] = True
+                occupied = np.stack(np.unravel_index(np.flatnonzero(held), self.dims), 1)
+                del held
+            self.bricks = brickgrid.Bricks(occupied, self.dims)
         if self.bricks is not None and self.bricks.size > BRICKS_SHARE * full:  # most of the grid is near a texel anyway
             self.bricks = None
         self.size = full if self.bricks is None else self.bricks.size
-        self.flat = np.ravel_multi_index(tuple(idx.T), self.dims) if self.bricks is None else self.bricks.key(idx)
+        if self.bricks is None:
+            self.flat = place(slice(None)) if flat is None else flat
+        else:
+            self.flat = by_chunks(lambda s: self.bricks.key(idx[s]), n)
         self.near: dict[tuple[int, int], np.ndarray] = {}
 
     def fits(self, passes: int, r: int, *values: np.ndarray) -> bool:
@@ -1305,8 +1406,9 @@ class _Cells:
 
     def read(self, grid: np.ndarray, at: Any) -> np.ndarray:
         """Every channel of grid at the texels `at`."""
-        f = (self.pos[at] - self.lo) / self.cell - 0.5
-        return _trilinear_all(grid, f) if self.bricks is None else self.bricks.read(grid, f)
+        pos, read = self.pos[at], _trilinear_all if self.bricks is None else self.bricks.read
+        grid = np.ascontiguousarray(grid)  # a sliced grid would be copied again by every take of every chunk
+        return by_chunks(lambda s: read(grid, (pos[s] - self.lo) / self.cell - 0.5), len(pos))
 
 
 def _surface_grid(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
@@ -1319,11 +1421,14 @@ def _surface_grid(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: floa
     if not cells.fits(passes, r, delta, alpha):
         cells = _Cells(atlas, cell, dense=True)
     near = cells.texels_near(passes, r)  # before the sums are made: smoothing it needs room of its own
-    sd = np.stack([cells.total(delta[:, c] * alpha) for c in range(3)], -1)
-    sa = cells.total(alpha)
-    for _ in range(passes):
-        sd = np.stack([cells.box(sd[..., c], r) for c in range(3)], -1)
-        sa = cells.box(sa, r)
+    def smooth(c: int) -> np.ndarray:
+        x = cells.total(alpha) if c == 3 else cells.total(delta[:, c] * alpha)
+        for _ in range(passes):
+            x = cells.box(x, r)
+        return x
+
+    *sd, sa = each_leaf(smooth, range(4), cells.size)
+    sd = np.stack(sd, -1)
     g = sd / np.maximum(sa, 1e-9)[..., None]
     frac = sa / np.maximum(near, 1e-9)
     return cells, np.concatenate([g, frac[..., None]], -1)
@@ -1334,7 +1439,7 @@ def _surface_read(atlas: Atlas, made: tuple[_Cells, np.ndarray], at: Any) -> tup
     cells, grid = made
     both = cells.read(grid, at)
     lo, hi = getattr(atlas, "surface_reach", SURFACE_REACH)
-    return both[:, :3], np.clip(face.smoothstep(lo, hi, both[:, 3]), 0, 1)
+    return both[:, :3], by_chunks(lambda s: np.clip(face.smoothstep(lo, hi, both[s, 3]), 0, 1), len(both))
 
 
 def surface_correction(atlas: Atlas, delta: np.ndarray, alpha: np.ndarray, cell: float = 0.012, passes: int = 3,
@@ -1356,7 +1461,7 @@ def skin_tone(atlas: Atlas, kept: np.ndarray, paint: np.ndarray, alpha: np.ndarr
     col, cand = (paint, painted) if painted.sum() >= 50 else (kept, base_ok)
     if cand.sum() < 10:
         return kept[at]
-    lab = face.to_lab(col[cand][None])[0]
+    lab = _lab(col[cand])
     mid = np.median(lab, axis=0)
     near = np.linalg.norm((lab - mid) * np.array([0.5, 1.0, 1.0]), axis=1) < SKIN_TOL
     ci = np.flatnonzero(cand)[near] if near.sum() >= 10 else np.flatnonzero(cand)
@@ -1373,11 +1478,13 @@ FILL_CELLS = (0.032, 0.016, 0.008, 0.004)  # metres: the scales shaded_fill carr
 def _smooth_sums(cells: _Cells, vals: np.ndarray | None, wt: np.ndarray, passes: int) -> np.ndarray:
     """The weighted sums of vals (N,3), when given, and the weights (the last channel) in each cell, smoothed. Callers
     read the result with the same cells: a whole grid is used when the bricks would not give its numbers."""
-    grids = [] if vals is None else [cells.total(vals[:, c] * wt) for c in range(3)]
-    grids.append(cells.total(wt))
-    for _ in range(passes):
-        grids = [cells.box(x, 1) for x in grids]
-    return np.stack(grids, -1)
+    def smooth(c: int) -> np.ndarray:
+        x = cells.total(wt) if c == 3 else cells.total(vals[:, c] * wt)
+        for _ in range(passes):
+            x = cells.box(x, 1)
+        return x
+
+    return np.stack(each_leaf(smooth, (3,) if vals is None else range(4), cells.size), -1)
 
 
 def _cells_for(atlas: Atlas, cell: float, passes: int, r: int, *values: np.ndarray) -> _Cells:
@@ -1427,8 +1534,7 @@ def shaded_fill(atlas: Atlas, colour: np.ndarray, painted: np.ndarray,
     reach = np.clip(w0 / max(full, 1e-9) * 4.0, 0.0, 1.0)
     for cell in FILL_CELLS[1:]:
         m, w, full = scale(cell, 1)
-        k = face.smoothstep(0.05, 0.5, w / max(full, 1e-9))[:, None]
-        out = out * (1 - k) + m * k
+        out = _mix(out, m, _smoothstep(0.05, 0.5, w / max(full, 1e-9)))
     return np.clip(out, 0.0, 1.0), reach
 
 
@@ -1454,7 +1560,7 @@ def hole_fill(atlas: Atlas, paint: np.ndarray, alpha: np.ndarray) -> tuple[np.nd
     wall = cells.read(_smooth_sums(cells, None, (~atlas.is_gut).astype(np.float64), 1), at)[:, 0]
     frac = w / np.maximum(wall, 1e-9)
     k, col = np.zeros(len(alpha)), np.zeros((len(alpha), 3))
-    k[at] = np.clip(face.smoothstep(HOLE_SHARE[0], HOLE_SHARE[1], frac) * (1.0 - alpha[at]) * (w > 1e-6), 0.0, 1.0)
+    k[at] = np.clip(_smoothstep(HOLE_SHARE[0], HOLE_SHARE[1], frac) * (1.0 - alpha[at]) * (w > 1e-6), 0.0, 1.0)
     col[at] = np.clip(m, 0.0, 1.0)
     return k, col
 
@@ -1492,7 +1598,7 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
         holes = hole_fill(atlas, paint, alpha)
         if holes is not None:
             hk, hc = holes
-            out = out * (1 - hk[:, None]) + hc * hk[:, None]
+            out = _mix(out, hc, hk)
             if out_info is not None:
                 out_info["hole_fill"] = hk
     if held is not None:  # nor does the shift toward the painted skin beside them reach them
@@ -1506,7 +1612,7 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
             skin_at = skin_tone(atlas, kept, paint, alpha, zt, at)
             skin_col = np.zeros(out.shape, skin_at.dtype)
             skin_col[at] = skin_at
-            out = out * (1 - fw[:, None]) + skin_col * fw[:, None]
+            out = _mix(out, skin_col, fw)
         else:
             fw = np.zeros_like(alpha)
         if out_info is not None:
@@ -1523,9 +1629,9 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
                 # its colour from the head views' paint, and from the body fits' only where that is skin: the body fits
                 # also paint the collar beside the neck (M1-outfit1's green jacket made the fill brown-green, W2-outfit1's
                 # cream cardigan made it cream)
-                head_lab = face.to_lab(paint[sel_p & hp][None])[0]
+                head_lab = _lab(paint[sel_p & hp])
                 skin = np.median(head_lab, axis=0)
-                lab = face.to_lab(paint[None])[0]
+                lab = _lab(paint)
                 skin_like = np.linalg.norm((lab - skin) * np.array([0.5, 1.0, 1.0]), axis=1) < SKIN_TOL
                 sel_p = sel_p & (hp | skin_like)
             at = np.flatnonzero(under != 0)
@@ -1533,10 +1639,10 @@ def finish(atlas: Atlas, base: np.ndarray, paint: np.ndarray, alpha: np.ndarray,
             field[at], reach = shaded_fill(atlas, paint, sel_p, at)
             near[at] = reach > 0.05
             took = under * near
-            out = out * (1 - took[:, None]) + field * took[:, None]
+            out = _mix(out, field, took)
             if out_info is not None:
                 out_info["under_fill"] = took * (1 - alpha)
-    out = out * (1 - alpha[:, None]) + paint * alpha[:, None]
+    out = _mix(out, paint, alpha)
     res = base.copy().reshape(-1, 3)
     res[atlas.idx] = np.clip(out, 0, 1)
     return imaging.dilate(res.reshape(T, T, 3), atlas.cover_ext, imaging.dilation_px(T))
@@ -2198,13 +2304,17 @@ def chin_underside(atlas: Atlas, chin: dict[str, Any]) -> np.ndarray:
     """(N,) 0..1: the underside of the chin and jaw and the upper neck below it (CHIN), the surface no level camera sees
     squarely: between CHIN[0] and CHIN[1] of (nose tip to top of head) below the nose tip, within CHIN[2] of the head's
     width of its middle, facing down. From the surface alone, so it is the same on any texture layout."""
-    y = atlas.pos[:, 1]
     ny, L = float(chin["nose_y"]), float(chin["L"])
-    band = face.smoothstep(ny - CHIN[0] * L - 0.1 * L, ny - CHIN[0] * L, y) * (1.0 - face.smoothstep(ny - CHIN[1] * L, ny - CHIN[1] * L + 0.1 * L, y))
     cx, cz = chin["centre"]
-    near = 1.0 - face.smoothstep(CHIN[2] * chin["width"], (CHIN[2] + 0.1) * chin["width"], np.hypot(atlas.pos[:, 0] - cx, atlas.pos[:, 2] - cz))
-    down = face.smoothstep(0.2, 0.45, -atlas.nrm[:, 1])
-    return np.clip(band * near * down, 0.0, 1.0)
+
+    def under(s: slice) -> np.ndarray:
+        pos, y = atlas.pos[s], atlas.pos[s, 1]
+        band = face.smoothstep(ny - CHIN[0] * L - 0.1 * L, ny - CHIN[0] * L, y) * (1.0 - face.smoothstep(ny - CHIN[1] * L, ny - CHIN[1] * L + 0.1 * L, y))
+        near = 1.0 - face.smoothstep(CHIN[2] * chin["width"], (CHIN[2] + 0.1) * chin["width"], np.hypot(pos[:, 0] - cx, pos[:, 2] - cz))
+        down = face.smoothstep(0.2, 0.45, -atlas.nrm[s, 1])
+        return np.clip(band * near * down, 0.0, 1.0)
+
+    return by_chunks(under, len(atlas.pos))
 
 
 def neck_tone_match(atlas: Atlas, parts: dict[str, Any], zone: dict[str, Any], paint: np.ndarray) -> np.ndarray:
@@ -2253,9 +2363,13 @@ def apply_head_tone(col: np.ndarray, tone: HeadTone) -> np.ndarray:
     """col (n,3) with the tone match. A lightening channel is added as it is. A darkening one is taken in full on texels
     as light as the view's skin or lighter, and in proportion to their lightness below that, so a shadow keeps its
     detail and is never pushed to black. All channels fade by the same share, so the hue moves no more than before."""
-    share = np.clip(face.luminance(col) / max(float(face.luminance(tone.skin)), 1e-6), 0.0, 1.0)[:, None]
-    off = tone.offset[None]
-    return np.clip(col + np.where(off < 0, off * share, off), 0.0, 1.0)
+    off, skin = tone.offset[None], max(float(face.luminance(tone.skin)), 1e-6)
+
+    def matched(s: slice) -> np.ndarray:
+        share = np.clip(face.luminance(col[s]) / skin, 0.0, 1.0)[:, None]
+        return np.clip(col[s] + np.where(off < 0, off * share, off), 0.0, 1.0)
+
+    return by_chunks(matched, len(col))
 
 
 def head_tone_offsets(atlas: Atlas, views: list[View], projs: list[dict[str, np.ndarray]],
@@ -2314,7 +2428,7 @@ JOIN_RES = 0.08           # a texel whose difference is further than this from t
 def _guarded(ref: np.ndarray, col: np.ndarray) -> np.ndarray:
     """Which of the shared texels hold the same material in both views: the two colours within TONE_GUARD in Lab (a, b and L
     apart), so a hair edge lying over skin in one view and not the other is not read as a difference of tone."""
-    d = face.to_lab(ref[None])[0] - face.to_lab(col[None])[0]
+    d = _lab(ref) - _lab(col)
     return (np.linalg.norm(d[:, 1:], axis=1) < TONE_GUARD[0]) & (np.abs(d[:, 0]) < TONE_GUARD[1])
 
 
@@ -2472,11 +2586,18 @@ def compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary
             zone: dict[str, Any] | None = None, front_face_priority: bool = False) -> dict[str, Any]:
     """Project the fitted views onto this layout, blend them and finish the atlas, with the face region when there is
     one. Returns {projs, paint, alpha, dom, base_color, zone (zone_texels), fill}."""
+    with chunked():
+        return _compose(atlas, views, images, n_primary, tex, zone, front_face_priority)
+
+
+def _compose(atlas: Atlas, views: list[View], images: list[np.ndarray], n_primary: int, tex: np.ndarray,
+            zone: dict[str, Any] | None, front_face_priority: bool) -> dict[str, Any]:
+    """compose, inside chunked()."""
     atlas.zone = zone_texels(atlas, zone)
     atlas.cells = {}  # what _surface_grid makes once, for as long as compose runs
     try:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            projs = list(pool.map(lambda v: project_view(atlas, v), views))
+            projs = list(pool.map(chunked()(lambda v: project_view(atlas, v)), views))
         parts: dict[str, Any] = {}
         shifts, tone_rec = head_tone_offsets(atlas, views, projs, images)
         heads_ = [v.name.startswith(HEAD_VIEW) for v in views]
