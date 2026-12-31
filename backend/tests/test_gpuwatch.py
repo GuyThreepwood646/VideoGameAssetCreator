@@ -98,6 +98,7 @@ def quick(monkeypatch):
     monkeypatch.setattr(gpuwatch, "SAMPLE_SECONDS", 0.01)
     monkeypatch.setattr(jobs, "RELEASE_ESCALATE_SECONDS", 0.05)
     monkeypatch.setattr(jobs, "RELEASE_STOP_SECONDS", 0.05)
+    monkeypatch.setattr(jobs, "RELEASE_UNANSWERED_SECONDS", 0.2)
 
 
 def release(q, after=None):
@@ -327,3 +328,57 @@ def test_the_apps_window_and_the_desktop_are_not_other_programs(monkeypatch, nam
     sampler = object.__new__(gpuwatch.Sampler)
     sampler._engines = {}
     assert sampler.outsider(4) == (None if own else name)
+
+
+class Slow(Engine):
+    """Fails the first `queue_fails` queue reads and `free_fails` unload requests."""
+
+    def __init__(self, name, queue_fails=0, free_fails=0):
+        super().__init__(name)
+        self.queue_fails, self.free_fails = queue_fails, free_fails
+
+    async def queue_state(self):
+        if self.queue_fails:
+            self.queue_fails -= 1
+            raise TimeoutError
+        return await super().queue_state()
+
+    async def free(self, keep_ram: bool = False) -> bool:
+        self.asked.append(keep_ram)
+        if self.free_fails:
+            self.free_fails -= 1
+            return False
+        return True
+
+
+def said(caplog):
+    return " | ".join(r.getMessage() for r in caplog.records)
+
+
+def test_a_slow_engine_is_still_asked_and_asked_again(settings, quick, caplog):
+    caplog.set_level("INFO")
+    b = Slow("b", queue_fails=3, free_fails=2)
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    release(q, lambda: q._engine_bytes.update(b=200 * M))
+    assert b.asked[:3] == [True, True, True] and "released in" in said(caplog)
+
+
+def test_an_engine_that_never_answers_is_given_up_on_aloud_and_not_stopped(settings, quick, caplog):
+    b = Slow("b", queue_fails=10**6, free_fails=10**6)
+    q = make_queue(settings, b=b)
+    q.supervisor = Owner()
+    q._engine_bytes["b"] = 8000 * M
+    release(q)
+    assert len(b.asked) > 2 and q.supervisor.stopped == [] and "does not answer" in said(caplog)
+
+
+def test_a_gone_engine_ends_the_release_aloud(settings, quick, caplog, monkeypatch):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(jobs.psutil, "pid_exists", lambda pid: False)
+    b = Slow("b", queue_fails=10**6, free_fails=10**6)
+    q = make_queue(settings, b=b)
+    q._engine_pids["b"] = {ENGINE}
+    q._engine_bytes["b"] = 8000 * M
+    release(q)
+    assert "engine is gone" in said(caplog)
