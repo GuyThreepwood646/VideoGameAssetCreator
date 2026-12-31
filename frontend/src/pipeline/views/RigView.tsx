@@ -172,6 +172,8 @@ export function RigView({ version, category }: { version: Version; category?: st
   const [markName, setMarkName] = useState<string | null>(null)
   const [softSpots, setSoftSpots] = useState<SoftSpot[]>([])
   const [placingSoft, setPlacingSoft] = useState(false)
+  // The bar on top of the 3D view, where the soft-spot controls go while spots are edited (BrushBar.tsx).
+  const [softBar, setSoftBar] = useState<HTMLDivElement | null>(null)
   const [showSoftOverlay, setShowSoftOverlay] = useState(true)
   // A stiff or moving part takes one point per click and stays in placing mode; a sway part takes its one point and leaves it.
   const markKind = dp.parts?.find((p) => p.name === markName)?.kind ?? null
@@ -277,9 +279,24 @@ export function RigView({ version, category }: { version: Version; category?: st
           )}
         </div>
       )}
-      {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} tool={markTool} onToolExit={() => { setMarkName(null); setPlacingSoft(false) }} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
+      {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} barRef={hasSkeleton ? setSoftBar : undefined} tool={markTool} onToolExit={() => { setMarkName(null); setPlacingSoft(false) }} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
       <SuggestionBlock suggestion={sugg?.state ?? null} running={isRunning(sugg)} done={version.status === 'done'} busy={dp.busy} canAsk={canAsk(sugg)} askText={askLabel(sugg)} onAsk={askSuggestion} onKeep={keepSuggestion} onDismiss={dismissSuggestion} />
       <DeclaredPointsPanel dp={dp} done={version.status === 'done'} markName={markName} onMark={setMarkName} />
+      {hasSkeleton && glb && (
+        <SoftSpotsPanel
+          version={version}
+          spots={softSpots}
+          onSpotsChange={setSoftSpots}
+          placing={placingSoft}
+          onTogglePlacing={() => {
+            setMarkName(null)
+            setPlacingSoft((p) => !p)
+          }}
+          showOverlay={showSoftOverlay}
+          onToggleOverlay={() => setShowSoftOverlay((s) => !s)}
+          bar={softBar}
+        />
+      )}
       <MovesPanel version={version} previewClips={clipInfo ? clipInfo.map((c) => c.name) : null} onPlay={(name) => setClipReq((r) => ({ name, n: (r?.n ?? 0) + 1 }))} playOff={markTool && viewerModel?.meshes.some((m) => (m as THREE.SkinnedMesh).isSkinnedMesh) ? PLACING_STILL : undefined} />
       {rigError && <div className="muted small">The bones picture could not be shown. Make the moves again on this step.</div>}
       {hitFile.error && version.files.hitboxes && <div className="muted small">The hit boxes could not be shown. Make the moves again on this step.</div>}
@@ -306,20 +323,6 @@ export function RigView({ version, category }: { version: Version; category?: st
                 ))}
               </ul>
             </Disclosure>
-          )}
-          {hasSkeleton && glb && (
-            <SoftSpotsPanel
-              version={version}
-              spots={softSpots}
-              onSpotsChange={setSoftSpots}
-              placing={placingSoft}
-              onTogglePlacing={() => {
-                setMarkName(null)
-                setPlacingSoft((p) => !p)
-              }}
-              showOverlay={showSoftOverlay}
-              onToggleOverlay={() => setShowSoftOverlay((s) => !s)}
-            />
           )}
         </div>
       </div>

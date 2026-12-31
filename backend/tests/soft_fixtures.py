@@ -48,8 +48,9 @@ def column(rows: int = 25, across: int = 6) -> tuple[np.ndarray, np.ndarray]:
 
 def animated_glb(path: np.ndarray | None = None, fps: float = 30.0, *, animated: bool = True,
                  points: np.ndarray | None = None, faces: np.ndarray | None = None,
-                 parts: int = 1) -> bytes:
-    """The column as a GLB. path: (frames, 3) positions of the hips. parts: how many primitives."""
+                 parts: int = 1, held_pose: bool = False) -> bytes:
+    """The column as a GLB. path: (frames, 3) positions of the hips. parts: how many primitives.
+    held_pose: add a one-key clip after the move, like the neutral pose beside a humanoid's moves."""
     if points is None:
         points, faces = column()
     if path is None:
@@ -98,5 +99,10 @@ def animated_glb(path: np.ndarray | None = None, fps: float = 30.0, *, animated:
         moved = add((path + [0, 0.2, 0]).astype("<f4"), "VEC3", 5126)
         document["animations"] = [{"name": "move", "samplers": [{"input": when, "output": moved}],
                                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}]
+        if held_pose:
+            once = add(np.zeros(1, "<f4"), "SCALAR", 5126, min=[0.0], max=[0.0])
+            still = add(np.array([[0, 0.2, 0]], "<f4"), "VEC3", 5126)
+            document["animations"].append({"name": "neutral_pose", "samplers": [{"input": once, "output": still}],
+                                           "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]})
     document.update(accessors=accessors, bufferViews=views, buffers=[{"byteLength": len(blob)}])
     return build_glb(document, bytes(blob))
