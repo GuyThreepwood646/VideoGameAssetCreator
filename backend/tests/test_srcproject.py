@@ -692,3 +692,57 @@ def test_only_a_persons_side_views_may_paint_by_parts(monkeypatch: pytest.Monkey
     assert asked[("humanoid", "quarter")] and asked[("humanoid", "left")]
     assert not asked[("humanoid", "back")] and not asked[("humanoid", "picture")]
     assert not any(v for (c, _), v in asked.items() if c == "quadruped")
+
+
+def test_fit_view_judges_by_parts_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view under the bar is refused for its silhouette without by_region; with it, outline_by_region decides: its
+    keep mask narrows where the view paints, and its refusal still reads as a silhouette refusal (the fallback keys on
+    that)."""
+    m = model()
+    c, s = srcproject.model_frame(m)
+    p = picture()
+    args = (m, soft_base(), p[..., :3], p[..., 3], "quarter", [0.0], c, s)
+    bar = 1.01   # every fit is under this bar and over REGION_FLOOR
+    plain = srcproject.fit_view(*args, size=SIZE, min_iou=bar)
+    assert not plain.ok and srcproject._silhouette_refused(plain) and "outline_by_region" not in plain.info
+
+    whole = srcproject.fit_view(*args, size=SIZE, min_iou=0.5)
+    half = np.zeros((SIZE, SIZE), dtype=bool)
+    half[:, : SIZE // 2] = True
+    monkeypatch.setattr(srcproject, "outline_by_region", lambda a, b, bar: (half, {"rest": 0.9, "kept": 0.9}))
+    parts = srcproject.fit_view(*args, size=SIZE, min_iou=bar, by_region=True)
+    assert parts.ok and parts.info["outline_by_region"]["kept"] == 0.9
+    assert not parts.valid[:, SIZE // 2:].any() and parts.valid.sum() < whole.valid.sum()
+
+    monkeypatch.setattr(srcproject, "outline_by_region", lambda a, b, bar: (None, {"why": "too little is left"}))
+    no = srcproject.fit_view(*args, size=SIZE, min_iou=bar, by_region=True)
+    assert not no.ok and srcproject._silhouette_refused(no) and "too little is left" in no.info["refused"]
+
+
+def test_a_view_painting_by_parts_still_tries_a_whole_turn_only_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A side view whose searched pose matches only by parts tries the turn-only fit for a whole match, without
+    by_region, and takes it when it passes; it keeps the by-parts view when that fit fails."""
+    calls: list[bool] = []
+    real_fit = srcproject.fit_view
+
+    def spy_fit(mesh, tex, pic, alpha, name, yaws, *a, **k):  # noqa: ANN001
+        if name == "left":
+            calls.append(bool(k.get("by_region")))
+        return real_fit(mesh, tex, pic, alpha, name, yaws, *a, **k)
+
+    def pose(mesh, tex, prepared, src, src_n, name, centre, scale, size, *a, **k):  # noqa: ANN001
+        if name == "left":
+            pic, alpha = prepared(src, src_n)
+            v = real_fit(mesh, tex, pic, alpha, name, [90.0], centre, scale, size, 0.0)
+            v.info["outline_by_region"] = {"rest": 0.9, "kept": 0.9}
+            return v, {}
+        v = srcproject.View(name, 0.5)
+        v.info["refused"] = "the turn is ambiguous"
+        return v, {}
+
+    monkeypatch.setattr(srcproject, "fit_view", spy_fit)
+    monkeypatch.setattr(srcproject, "_pose_fit", pose)
+    r = srcproject.paint(model(), soft_base(), picture(), {"left": picture()}, size=256, mode="full", category="humanoid")
+    assert calls == [False]
+    rec = r["metrics"]["srcproject_views"]["left"]
+    assert "outline_by_region" in rec or rec.get("turn_source") == "turn-only fit near the drawn turn"

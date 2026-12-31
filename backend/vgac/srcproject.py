@@ -3364,7 +3364,9 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             if pv is None:  # the search failed outright: today's turn-only fit, logged by _pose_fit
                 return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines,
                                 by_region=parts)
-            if pv.ok or not _silhouette_refused(pv):  # a D2 or expected-turn refusal stands
+            # a pose that paints by parts still tries the turn-only fit below for a whole match, which paints every part
+            by_parts = pv.ok and "outline_by_region" in pv.info
+            if not by_parts and (pv.ok or not _silhouette_refused(pv)):  # a D2 or expected-turn refusal stands
                 return pv
             # The searched pose misses the outline: today's turn-only fit, over the turns within DRAWN_PRIOR_DEG of the
             # turn the view was drawn at only (round 5). Over every turn it put the hat's back view 28 degrees off, onto
@@ -3373,12 +3375,16 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             if not near_yaws:
                 return pv
             tv = fit_view(mesh, tex, p_, a_, name, near_yaws, centre, scale, size, bar, log=log, outlines=outlines,
-                          by_region=parts)
+                          by_region=parts and not by_parts)
             # fit_view settles its turn a little past the turns it is given: the result must still be inside the window
             if not tv.ok or _angdiff(float(tv.info.get("yaw", 1e9)), INTENDED_TURN[name]) > DRAWN_PRIOR_DEG:
+                release_view(tv)
                 return pv
             tv.info["turn_source"] = "turn-only fit near the drawn turn"
-            tv.info["pose_search"] = {**(pv.info.get("pose_search") or {}), "refused": pv.info.get("refused")}
+            tv.info["pose_search"] = {**(pv.info.get("pose_search") or {}),
+                                      "refused": pv.info.get("refused") or "it matched only by parts"}
+            if by_parts:
+                release_view(pv)
             return tv
         return fit_view(mesh, tex, p_, a_, name, yaws, centre, scale, size, bar, log=log, outlines=outlines)
 
