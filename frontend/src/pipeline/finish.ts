@@ -59,12 +59,6 @@ export function findCheck(asset: Asset, id: string): Check | null {
   return null
 }
 
-// Every failing check on the kept versions of all six steps, counted one way everywhere: the finish card's "needs a
-// look" list, the finished bar on the earlier step pages and this number are the same set.
-export function failingCheckCount(asset: Asset): number {
-  return attentionItems(asset).length
-}
-
 export type AttentionItem = { stage: StageId; check: Check; id: string; text: string; rank: number; tier: CheckTier }
 
 // What changes the finished character comes first: which way it faces, the face, materials, paint, the rig; then the rest.
@@ -190,14 +184,6 @@ export function facingChecks(asset: Asset): Check[] {
 export function facesForward(asset: Asset): boolean {
   const fc = facingChecks(asset)
   return fc.length > 0 && fc.every(checkPassed)
-}
-
-// The step whose kept version holds a check, so a message can say where it is (UI-12).
-export function findCheckStage(asset: Asset, id: string): StageId | null {
-  for (const s of STAGES_WITH_FINISH_CHECKS) {
-    if (checksOf(selectedVersion(asset, s)).some((x) => (x.id ?? x.name) === id)) return s
-  }
-  return null
 }
 
 export function unityClips(rep: UnityReport | null): UnityClip[] {
