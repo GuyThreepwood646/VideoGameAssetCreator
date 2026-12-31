@@ -2558,47 +2558,6 @@ def export_version_roblox(vid: str, body: RobloxExportIn | None = None,
         raise HTTPException(500, f"Roblox export failed: {e}") from None
 
 
-class HeroFaceCropIn(BaseModel):
-    head_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
-
-
-@app.post("/api/versions/{vid}/hero-face-crop")
-def hero_face_crop_version(vid: str, body: HeroFaceCropIn | None = None,
-                           db: Session = Depends(get_session)) -> dict[str, Any]:
-    """Crop the head region of a version's front/concept picture. The 4x upscale runs in the face pass (hero_face_esrgan)."""
-    from . import hero_face
-
-    body = body or HeroFaceCropIn()
-    v = _version(db, vid)
-    settings = get_settings()
-    img = (library.version_file(v, "front", settings)
-           or library.version_file(v, "cutout", settings)
-           or library.version_file(v, "image", settings))
-    if img is None or not img.is_file():
-        raise HTTPException(400, "version has no front/concept picture to crop")
-    if body.head_box is not None:
-        head_box = (int(body.head_box[0]), int(body.head_box[1]), int(body.head_box[2]), int(body.head_box[3]))
-    else:
-        with Image.open(img) as im:
-            rgba = im.convert("RGBA")
-            bbox = rgba.getchannel("A").point(lambda a: 255 if a > 128 else 0).getbbox() or (0, 0, rgba.width, rgba.height)
-            bx0, by0, bx1, by1 = bbox
-            bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
-            # Top 28% of subject height, centered horizontally around upper torso/head
-            cx = (bx0 + bx1) // 2
-            hw = max(1, int(round(bw * 0.45)))
-            hh = max(1, int(round(bh * 0.28)))
-            head_box = (max(0, cx - hw // 2), by0, min(rgba.width, cx + hw // 2), min(rgba.height, by0 + hh))
-    crop_out = img.with_name(f"{img.stem}_head.png")
-    try:
-        meta = hero_face.crop_head(img, head_box, crop_out)
-        return {"source": str(img), "crop": meta["path"], "box": meta["box"], "size": meta["size"]}
-    except FileNotFoundError as e:
-        raise HTTPException(503, str(e)) from None
-    except Exception as e:
-        raise HTTPException(500, f"hero face crop failed: {e}") from None
-
-
 @app.get("/api/provenance/check")
 def check_provenance_policy(models: str = Query(default=""), commercial_only: bool = Query(default=False)) -> dict[str, Any]:
     """Pre-run licence policy check across one or more comma-separated model ids (and their companions)."""

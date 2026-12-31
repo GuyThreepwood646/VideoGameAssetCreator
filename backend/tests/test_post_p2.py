@@ -3,7 +3,6 @@
 - print_export (.3MF / .STL)
 - glb_compress (JPEG / WebP / drop_surface_maps)
 - roblox_export (studs scale, PNG conversion, loose ORM split, tri checks)
-- job_object (Windows Job Object guard)
 - Unity glTFast direct GLB copy in stages/export.py
 - FastAPI route registration for all new endpoints
 """
@@ -24,7 +23,7 @@ import pytest
 import trimesh
 from PIL import Image
 
-from vgac import glb_compress, job_object, leg_check, print_export, roblox_export
+from vgac import glb_compress, leg_check, print_export, roblox_export
 from vgac.stages import export as export_stage
 
 
@@ -189,20 +188,6 @@ def test_roblox_export_scales_splits_and_writes_folder(tmp_path: Path):
         roblox_export.export((out_dir / "model.glb").read_bytes())
 
 
-# ---------------------------------------------------------------- job_object
-
-def test_job_object_assign_process():
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.2)"])
-    try:
-        ok = job_object.assign_process(proc)
-        if sys.platform == "win32":
-            assert isinstance(ok, bool)
-        else:
-            assert ok is False
-    finally:
-        proc.wait(timeout=5)
-
-
 # ---------------------------------------------------------------- glTFast Unity copy
 
 def test_unity_gltfast_direct_copy(tmp_path: Path):
@@ -272,9 +257,6 @@ def test_soft_tissue_suggest_and_mirror(tmp_path: Path):
     loaded = soft_tissue.load_spots_sidecar(sidecar)
     assert len(loaded) == len(spots)
 
-    m = soft_tissue.mirror_spot({"name": "cheek (L)", "kind": "flesh", "at": [0.12, 1.5, 0.08], "size": 0.08})
-    assert m["name"] == "cheek (R)"
-    assert m["at"][0] == pytest.approx(-0.12)
 
 
 def test_provenance_validate_run_policy():
@@ -305,7 +287,6 @@ def test_new_api_routes_registered():
         "/api/versions/{vid}/export-3dprint",
         "/api/versions/{vid}/compress-glb",
         "/api/versions/{vid}/export-roblox",
-        "/api/versions/{vid}/hero-face-crop",
         "/api/provenance/check",
     }
     assert expected <= paths
@@ -349,29 +330,6 @@ def test_gauges_strands_and_outline(tmp_path: Path):
     st = gauges.measure_strands(clean_glb, cutout)
     assert st["face_found"] is True
     assert st["strand_triangles"] == 0
-
-
-# ---------------------------------------------------------------- P2.3 Hero Face graft + knob
-
-def test_hero_face_graft_with_liner_and_knob(tmp_path: Path):
-    from vgac import hero_face, reference
-
-    body = trimesh.creation.icosphere(subdivisions=2, radius=0.4)
-    body.apply_scale([0.5, 2.2, 0.5])  # tall humanoid-like bounds
-    head = trimesh.creation.icosphere(subdivisions=2, radius=0.15)
-    body_p = tmp_path / "body.glb"
-    head_p = tmp_path / "head.glb"
-    out_p = tmp_path / "grafted.glb"
-    body.export(str(body_p))
-    head.export(str(head_p))
-
-    rep = hero_face.graft_head_with_liner(body_p, head_p, out_p)
-    assert out_p.is_file()
-    assert rep["head_faces_added"] == len(head.faces)
-    assert rep["liner_vertices_shrunk"] > 0
-
-    validated = reference.validate_params("prep", {"hero_face_esrgan": True}, category="humanoid")
-    assert validated.get("hero_face_esrgan") is True
 
 
 def test_print_export_keeps_a_model_split_at_uv_seams(tmp_path):

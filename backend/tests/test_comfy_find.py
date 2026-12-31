@@ -332,8 +332,6 @@ def test_apply_over_http_needs_the_go_ahead(box):
     app.include_router(comfy_find.router)
     r = TestClient(app).post("/api/comfy/packs/apply", json={"id": "c-nothing"})
     assert r.status_code == 400 and "Go ahead" in r.json()["detail"]
-    r = TestClient(app).post("/api/comfy/choice/A")
-    assert r.status_code == 400 and "Install VGAC's ComfyUI" in r.json()["detail"]
 
 
 def test_a_node_pack_with_no_pin_is_not_fetched(box):

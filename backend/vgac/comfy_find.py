@@ -319,13 +319,6 @@ def link_comfy(c: dict[str, Any], cards: dict[str, int] | None = None, runner: C
     return out
 
 
-def link_choice(choice: str) -> None:
-    if choice in ("A", "C"):
-        raise setup_settings.SettingError("That choice is VGAC's own ComfyUI: start it with Install VGAC's ComfyUI in this panel.")
-    if choice != "B":
-        raise setup_settings.SettingError("Choose A, B or C.")
-
-
 # --- node packs and Python packages ----------------------------------------------------------------------------------
 
 
@@ -373,14 +366,6 @@ def _fix_bones(target: Path, name: str) -> str:
         raise DownloadError("bone_fix", f"{name} could not be fixed ({e}).", "Close ComfyUI, then press Go ahead again.") from None
     downloader.record(f"node pack {name}", target, "updated", 0)
     return f"{name} (bone fix applied: restart ComfyUI)"
-
-
-def packs_state(c: dict[str, Any]) -> list[dict[str, Any]]:
-    app = (Path(c["folder"]) / c["main"]).parent
-    return [{"id": p["id"], "name": p.get("name", p["id"]), "what": p.get("what", ""), "licence": p.get("licence", ""),
-             "present": bool(pack_present(app, p)), "folder": pack_present(app, p) or p.get("folder", ""),
-             "outdated": bool(p.get("local") and _pack_outdated(app, p))}
-            for p in pack_list()]
 
 
 def _pack_outdated(app: Path, p: dict[str, Any]) -> bool:
@@ -588,15 +573,6 @@ def post_link(body: IdIn) -> dict[str, Any]:
         return link_comfy(find_by_id(body.id), body.cards)
     except (DownloadError, setup_settings.SettingError) as e:
         raise _bad(e) from None
-
-
-@router.post("/api/comfy/choice/{choice}")
-def post_choice(choice: str) -> dict[str, Any]:
-    try:
-        link_choice(choice)
-    except setup_settings.SettingError as e:
-        raise _bad(e) from None
-    return {"ok": True}
 
 
 @router.post("/api/comfy/packs/report")
