@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -382,3 +383,29 @@ def test_a_gone_engine_ends_the_release_aloud(settings, quick, caplog, monkeypat
     q._engine_bytes["b"] = 8000 * M
     release(q)
     assert "engine is gone" in said(caplog)
+
+
+def test_a_first_read_that_failed_still_sees_the_change_of_graph(settings, quick, caplog):
+    caplog.set_level("INFO")
+    b = Slow("b", queue_fails=1)
+    b.queue["queue_running"] = [[0, "drawing"]]
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    release(q, lambda: b.queue.update(queue_running=[[1, "next"]]))
+    assert "released between graphs" in said(caplog)
+
+
+def test_a_refused_cache_drop_is_not_repeated_every_sample(settings, quick):
+    class Refusing(Slow):
+        async def free(self, keep_ram: bool = False) -> bool:
+            self.asked.append(keep_ram)
+            if len(self.asked) > 4:
+                q._engine_bytes["b"] = 200 * M
+            return keep_ram
+
+    b = Refusing("b")
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    start = time.monotonic()
+    release(q)
+    assert b.asked[1:] == [False] * 4 and time.monotonic() - start >= 0.2

@@ -2138,6 +2138,8 @@ class JobQueue:
                 continue
             silent_since = None
             running, pending = state
+            if before is None and not first:
+                first = running   # not seen at the start: the unload is taken after the first graph seen
             if first and running and not running & first:
                 log.info("graphics card %s: released between graphs after %.1f s, for %s", name, now - t0, who)
                 return
@@ -2148,7 +2150,8 @@ class JobQueue:
             if step == 1 and now - idle_since >= RELEASE_ESCALATE_SECONDS:
                 log.info("graphics card %s: still holding %.1f GB; dropping its RAM cache too", name, held / GB)
                 if await client.free():
-                    step, idle_since = 2, now
+                    step = 2
+                idle_since = now   # a refused request is repeated after the same wait
             elif step == 2 and now - idle_since >= RELEASE_STOP_SECONDS:
                 sup = self.supervisor
                 if sup is not None and sup.owned(name) and not self.card_in_use(name):
