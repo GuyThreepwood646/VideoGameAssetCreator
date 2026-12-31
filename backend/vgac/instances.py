@@ -299,6 +299,10 @@ class ProcessOps:
 
         try:
             p = psutil.Process(pid)
+            if sys.platform == "win32":
+                # Windows has no zombies, and status() there walks every process on the machine (14 ms with 500
+                # processes, more on a busy machine) on the event loop, for each engine on every health poll
+                return p.is_running()
             return p.is_running() and p.status() != psutil.STATUS_ZOMBIE
         except psutil.Error:
             return False
