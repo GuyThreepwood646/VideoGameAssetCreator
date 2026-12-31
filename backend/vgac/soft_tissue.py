@@ -3,7 +3,7 @@
 Provides:
 * Pure-NumPy `suggest_spots(glb_path)` auto-suggestion (belly, chest, seat, hat tip, hair, tail)
   with zero external dependencies beyond NumPy + `glb_compress.parse_glb`.
-* Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`) and L/R mirroring (`mirror_spot`).
+* Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`).
 * `apply_soft_motion`: bakes the spots with the voxel-grid FEM + Ritz modal solver in `vgac.softbody`
   (needs SciPy; everything above works without it). Validated in Blender 5.2.3 LTS -> FBX 7400 round-trip (24/24 shape keys + 24 curves + 22 bones).
 """

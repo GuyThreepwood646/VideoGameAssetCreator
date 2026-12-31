@@ -598,26 +598,6 @@ input[type='checkbox'] {
   padding: 2px var(--s1) !important;
 }
 
-.spinner-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s2);
-  color: var(--muted);
-}
-.spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .checker {
   background-color: var(--surface-raised);
   background-image: linear-gradient(45deg, var(--border-soft) 25%, transparent 25%), linear-gradient(-45deg, var(--border-soft) 25%, transparent 25%),
@@ -3964,7 +3944,7 @@ button.small-btn .resume-icon {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  *:not(.dot):not(.spinner):not([class*='running']) {
+  *:not(.dot):not([class*='running']) {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }

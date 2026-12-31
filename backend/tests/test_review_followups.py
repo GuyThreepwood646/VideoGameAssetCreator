@@ -74,10 +74,8 @@ def test_gltfast_package_is_read_from_the_unity_manifest(tmp_path):
 
 
 def test_hero_face_upscale_uses_vgac_models_on_a_held_card():
-    from vgac import hero_face
     from vgac.stages import face_detail
 
-    assert not hasattr(hero_face, "upscale_4x") and not hasattr(hero_face, "find_esrgan_cli")
     src = inspect.getsource(face_detail)
     block = src[src.index('if params.get("hero_face_esrgan")'):]
     block = block[:block.index("if guide is not None")]
@@ -86,6 +84,6 @@ def test_hero_face_upscale_uses_vgac_models_on_a_held_card():
 
 def test_no_feature_reaches_into_another_project_folder():
     root = Path(main.__file__).parent
-    for name in ("hero_face.py", "stages/face_detail.py", "main.py", "propsheet.py", "stages/export.py"):
+    for name in ("stages/face_detail.py", "main.py", "propsheet.py", "stages/export.py"):
         assert "image-to-3dlab\\\\" not in (root / name).read_text(encoding="utf-8")
         assert "F:\\\\Projects\\\\image-to-3dlab" not in (root / name).read_text(encoding="utf-8")
