@@ -404,18 +404,29 @@ class Laydown:
         if picture.shape[:2] != (n, n):
             raise ValueError(f"the picture is {picture.shape[:2]}, its camera draws {n} pixels")
         a = self.atlas
-        p, depth = cam.project(a.pos)
-        xi, yi = np.clip(p[:, 0].astype(int), 0, n - 1), np.clip(p[:, 1].astype(int), 0, n - 1)
-        cos = cam.cos_to_camera(a.nrm, a.pos)
-        tol = 2.5 * (cam.scale / n) / np.maximum(np.abs(cos), 0.15)
-        seen = ((p[:, 0] >= 0) & (p[:, 0] < n) & (p[:, 1] >= 0) & (p[:, 1] < n)
-                & (depth <= render.raster.z[yi, xi] + tol) & (cos > self.cos_min))
+        z = render.raster.z
         inside = face.erode(render.mask if mask is None else mask, self.edge_px)
-        w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** self.power, 0.0)
-        idx = np.flatnonzero(w > 0)
-        if len(idx):
-            self.acc[idx] += sp._sample(picture, p[idx, 0], p[idx, 1]) * w[idx, None]
-            self.wsum[idx] += w[idx]
+        flat = picture.reshape(n * n, -1)
+
+        def part(s: slice) -> np.ndarray:
+            # texel by texel, so the texels are worked by chunks on several threads (srcproject.by_chunks): the same numbers
+            pos, nrm = a.pos[s], a.nrm[s]
+            p, depth = cam.project(pos)
+            xi, yi = np.clip(p[:, 0].astype(int), 0, n - 1), np.clip(p[:, 1].astype(int), 0, n - 1)
+            cos = cam.cos_to_camera(nrm, pos)
+            tol = 2.5 * (cam.scale / n) / np.maximum(np.abs(cos), 0.15)
+            seen = ((p[:, 0] >= 0) & (p[:, 0] < n) & (p[:, 1] >= 0) & (p[:, 1] < n)
+                    & (depth <= z[yi, xi] + tol) & (cos > self.cos_min))
+            w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** self.power, 0.0)
+            k = np.flatnonzero(w > 0)
+            if len(k):
+                idx = k + (s.start or 0)  # each chunk adds to its own texels only
+                self.acc[idx] += sp._sample_at(flat, n, n, p[k, 0], p[k, 1]) * w[k, None]
+                self.wsum[idx] += w[k]
+            return w
+
+        with sp.chunked():
+            w = sp.by_chunks(part, len(a.idx))
         return float((w > 0.05).mean())
 
     def apply(self, base: np.ndarray, region: np.ndarray | None = None,

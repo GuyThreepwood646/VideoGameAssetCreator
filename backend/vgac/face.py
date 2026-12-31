@@ -441,7 +441,12 @@ def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
 
 
 def to_uint8(img: np.ndarray) -> np.ndarray:
-    return (np.clip(img, 0, 1) * 255).round().astype(np.uint8)
+    out = np.clip(img, 0, 1)
+    if not isinstance(out, np.ndarray) or not np.issubdtype(out.dtype, np.floating):  # a scalar or whole numbers
+        return (out * 255).round().astype(np.uint8)
+    out *= 255  # in place: the same numbers as (clip * 255).round() without two more full-size copies
+    np.rint(out, out=out)
+    return out.astype(np.uint8)
 
 
 def read_rgb(path: Path | str, size: int | None = None) -> np.ndarray:

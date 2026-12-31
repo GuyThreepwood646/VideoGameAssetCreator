@@ -443,3 +443,32 @@ def test_a_painted_clean_up_reads_the_hair_points_registered_on_it(tmp_path, mon
     monkeypatch.setattr(rig.library, "version_file", lambda v, key, settings: Path(v.files[key]) if key in v.files else None)
     monkeypatch.setattr(rig.library, "version_dir", lambda asset, v, settings=None, create=True: tmp_path / "empty")
     assert rig._hair_points(sc, tmp_path) == pts
+
+
+def test_the_finder_started_ahead_is_the_one_find_uses(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from vgac import hair_outline
+
+    calls = []
+
+    def fake_find(settings, pics, work, ctx=None):
+        calls.append(work)
+        return {}, {"finder": "ok", "finder_seconds": 1.0}
+
+    monkeypatch.setattr(hair_outline, "find", fake_find)
+    monkeypatch.setattr(hd, "pictures", lambda sc: {})
+    monkeypatch.setattr(hair, "find_hair", lambda *a, **k: {"found": False, "reason": "pictures_disagree"})
+    sc = SimpleNamespace(asset=SimpleNamespace(category="humanoid", id="a"), settings=None, dir=tmp_path,
+                         progress=lambda *a: None)
+    rec = {"surface": {}, "mesh": {"texture": 4096}}
+
+    async def go():
+        job = hd.start_finder(sc, rec, {})
+        assert hd.start_finder(sc, rec, {"hair_detail": False}) is None
+        return await hd.find(sc, tmp_path / "m.glb", {"base_color": tmp_path / "b.png"}, rec, {}, finder=job)
+
+    out = asyncio.run(go())
+    assert calls == [tmp_path / "hair" / "outline"]
+    assert out["record"]["skipped"] == "pictures_disagree" and out["record"]["find"]["finder"]["finder"] == "ok"

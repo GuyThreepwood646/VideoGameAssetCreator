@@ -145,7 +145,7 @@ def skin_texels(mesh: dict[str, np.ndarray], base: np.ndarray, T: int, body: boo
     face_tris[face.face_triangles(view, info["region"])] = True
     cy = mesh["verts"][mesh["faces"]].mean(axis=1)[:, 1]
     near = cy >= head.top - NECK_SHARE * head.height
-    reg = hair.texel_region(mesh, T, near | face_tris)
+    reg = hair.texel_region(mesh, T, near | face_tris, geometry=False)
     b = base if base.shape[0] == T else face.resize(base, T, Image.BOX)
     lab = face.to_lab(np.clip(b[reg["ys"], reg["xs"]], 0, 1))
     dist = np.linalg.norm((lab - skin) * np.array([0.5, 1.0, 1.0]), axis=-1)
@@ -205,10 +205,17 @@ def metal_coloured(lab: np.ndarray) -> np.ndarray:
     return grey | gold
 
 
-def selective_map(mesh: dict[str, np.ndarray], base: np.ndarray, met: np.ndarray, T: int) -> tuple[bool, float, float]:
+def every_texel(mesh: dict[str, np.ndarray], T: int) -> dict[str, Any]:
+    """hair.texel_region of every triangle, without the geometry (no caller here reads it)."""
+    return hair.texel_region(mesh, T, np.ones(len(mesh["faces"]), dtype=bool), geometry=False)
+
+
+def selective_map(mesh: dict[str, np.ndarray], base: np.ndarray, met: np.ndarray, T: int,
+                  reg: dict[str, Any] | None = None) -> tuple[bool, float, float]:
     """Whether the builder's metal map looks like a measurement (a knight's plate: the marked texels are mostly metal-coloured
-    and cover a real share of the surface) and not a guess spread over cloth. -> (selective, coloured share, marked area share)."""
-    reg = hair.texel_region(mesh, T, np.ones(len(mesh["faces"]), dtype=bool))
+    and cover a real share of the surface) and not a guess spread over cloth. -> (selective, coloured share, marked area share).
+    reg: every_texel's result, when the caller has it."""
+    reg = every_texel(mesh, T) if reg is None else reg
     marked = met[reg["ys"], reg["xs"]] > METAL_LIMIT
     area = float(marked.mean()) if len(marked) else 0.0
     if not marked.any():
@@ -218,14 +225,15 @@ def selective_map(mesh: dict[str, np.ndarray], base: np.ndarray, met: np.ndarray
     return share >= ARMOUR_COLOUR_SHARE and area >= ARMOUR_MIN_AREA, share, area
 
 
-def small_metal_pieces(mesh: dict[str, np.ndarray], base: np.ndarray, met: np.ndarray, T: int) -> np.ndarray:
+def small_metal_pieces(mesh: dict[str, np.ndarray], base: np.ndarray, met: np.ndarray, T: int,
+                       reg: dict[str, Any] | None = None) -> np.ndarray:
     """Texels of the small metal-looking pieces of a person's model (the builder's metal map is not evidence): triangles
     whose texels are mostly grey or gold coloured and marked metal, joined through shared edges into pieces, the
     pieces smaller than KEEP_MAX_AREA of the surface. -> bool (T, T) of the texels that keep their metal."""
     n_tri = len(mesh["faces"])
     v, f = mesh["verts"], mesh["faces"]
     area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-    reg = hair.texel_region(mesh, T, np.ones(n_tri, dtype=bool))
+    reg = every_texel(mesh, T) if reg is None else reg
     lab = face.to_lab(np.clip(base[reg["ys"], reg["xs"]], 0, 1))
     chroma = np.hypot(lab[:, 1], lab[:, 2])
     hue = np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
@@ -269,7 +277,7 @@ def body_skin(mesh: dict[str, np.ndarray], base: np.ndarray, T: int, skin: np.nd
     n_tri = len(mesh["faces"])
     v, f = mesh["verts"], mesh["faces"]
     area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-    reg = hair.texel_region(mesh, T, ~joined)
+    reg = hair.texel_region(mesh, T, ~joined, geometry=False)
     lab = face.to_lab(np.clip(base[reg["ys"], reg["xs"]], 0, 1))
     is_skin = skin_hue(lab, skin)
     total = np.bincount(reg["tri"], minlength=n_tri)
@@ -349,13 +357,14 @@ def clear(glb: Path | str, maps: dict[str, Path], category: str | None, descript
                     head_before = before[: found["head_texels"]]  # the head and neck: the part that is certainly not metal
                     share = float((head_before > METAL_LIMIT).mean()) if len(head_before) else 0.0
                     share_all = float((before > METAL_LIMIT).mean()) if len(before) else 0.0
-                    selective, colour_share, marked_area = selective_map(mesh, base, met, T) if with_body else (True, 0.0, 0.0)
+                    every_reg = every_texel(mesh, T) if with_body else None  # read by both tests below
+                    selective, colour_share, marked_area = selective_map(mesh, base, met, T, every_reg) if with_body else (True, 0.0, 0.0)
                     rec.update(marked_area=round(marked_area, 4), marked_metal_coloured=round(colour_share, 4), selective_map=bool(selective))
                     # A person in cloth has no metal but small metal-coloured pieces; a selective map is believed (armour).
                     if with_body and not selective:
                         # metal everywhere: nothing in the map is evidence. Clear it all but the small metal-looking pieces.
-                        keep = small_metal_pieces(mesh, base, met, T)
-                        every = hair.texel_region(mesh, T, np.ones(len(mesh["faces"]), dtype=bool))["covered"]
+                        keep = small_metal_pieces(mesh, base, met, T, every_reg)
+                        every = every_reg["covered"]
                         wipe = every & (met > 0.0) & ~keep
                         out[wipe] = 0.0
                         out[keep & (met > METAL_LIMIT)] = 1.0  # what is kept is metal outright, never half

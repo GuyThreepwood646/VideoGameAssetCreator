@@ -332,6 +332,7 @@ def _run_minimal_prep(settings, monkeypatch, *, category: str = "humanoid", para
     monkeypatch.setattr(prep_stage, "eyes_wanted", lambda *a, **kw: False)
     monkeypatch.setattr(prep_stage.face_detail, "run", fake_face_run)
     monkeypatch.setattr(prep_stage.hair_detail, "find", fake_hair_find)
+    monkeypatch.setattr(prep_stage.hair_detail, "start_finder", lambda *a, **k: None)
     monkeypatch.setattr(prep_stage.hair_detail, "run", fake_hair_run)
     monkeypatch.setattr(prep_stage, "remeasure_pbr", lambda *a: None)
     monkeypatch.setattr(prep_stage, "judge", fake_judge)

@@ -217,13 +217,14 @@ BESIDE = 8_000_000  # cells: each_leaf works grids no larger than this side by s
 CELLS_MARKED = 1 << 28  # cells: the largest grid _Cells marks its occupied cells on (a byte each)
 _chunk_pool: ThreadPoolExecutor | None = None
 _chunk_lock = threading.Lock()
-_chunking = threading.local()  # .on: this thread is in compose (chunked)
+_chunking = threading.local()  # .on: this thread is in chunked()
+CHUNK_THREADS = "srcproject-chunk"  # the pool's thread names start with this
 
 
 @contextlib.contextmanager
 def chunked() -> Iterator[None]:
-    """by_chunks and each_leaf use their threads for this thread's work in here. Elsewhere (the picture fitting, which
-    already works WORKERS views at once) they make one whole call."""
+    """by_chunks and each_leaf use their threads for this thread's work in here (compose, the picture fitting and its
+    gates). Elsewhere they make one whole call."""
     was = getattr(_chunking, "on", False)
     _chunking.on = True
     try:
@@ -232,13 +233,19 @@ def chunked() -> Iterator[None]:
         _chunking.on = was
 
 
+def _fans_out() -> bool:
+    """Whether by_chunks and each_leaf spread this thread's work: inside chunked(), and never on one of the pool's own
+    threads (a task there that waited on the pool could wait for itself)."""
+    return getattr(_chunking, "on", False) and not threading.current_thread().name.startswith(CHUNK_THREADS)
+
+
 def _pool() -> ThreadPoolExecutor:
     """The threads by_chunks and each_leaf run on. One pool for every caller, so views worked side by side do not
     multiply the threads. Nothing run on it may call back into it."""
     global _chunk_pool
     with _chunk_lock:
         if _chunk_pool is None:
-            _chunk_pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="srcproject-chunk")
+            _chunk_pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix=CHUNK_THREADS)
         return _chunk_pool
 
 
@@ -247,7 +254,7 @@ def by_chunks(fn: Any, n: int, per: int = 1) -> np.ndarray:
     be point by point (no sum, mean or other figure over the rows), so the numbers are those of one whole call; `per` is
     the points in a row. The small temporaries also stay in the processor's cache."""
     step = max(1, CHUNK // max(per, 1))
-    if n <= step or not getattr(_chunking, "on", False):
+    if n <= step or not _fans_out():
         return fn(slice(None))
     first = fn(slice(0, step))
     out = np.empty((n, *first.shape[1:]), first.dtype)
@@ -262,7 +269,7 @@ def by_chunks(fn: Any, n: int, per: int = 1) -> np.ndarray:
 
 def each_leaf(fn: Any, items: Any, size: int) -> list[Any]:
     """[fn(x) for x in items], side by side when each works on at most BESIDE cells (more would hold too much memory)."""
-    if size > BESIDE or not getattr(_chunking, "on", False):
+    if size > BESIDE or not _fans_out():
         return [fn(x) for x in items]
     return list(_pool().map(fn, items))
 
@@ -845,7 +852,17 @@ def fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alph
     """Find the camera turn (among yaws), the picture's similarity fit and its flow warp; refuse what does not fit.
     `outlines` is a store of the model's outline per (turn, size) shared by the views of one paint() call: two pictures
     searching the same turns draw the model once. `tilt` and `lens` (WP-61) give the camera the picture was taken from;
-    the defaults are the old orthographic camera."""
+    the defaults are the old orthographic camera.
+    Its lookups at full size run by chunks on the shared threads (chunked): the same bytes, about four times sooner."""
+    with chunked():
+        return _fit_view(mesh, tex, pic, alpha, name, yaws, centre, scale, size, min_iou, use_flow, log, outlines, tilt, lens)
+
+
+def _fit_view(mesh: dict[str, np.ndarray], tex: np.ndarray, pic: np.ndarray, alpha: np.ndarray, name: str,
+              yaws: list[float], centre: np.ndarray, scale: float, size: int, min_iou: float, use_flow: bool,
+              log: Callable[[str], None] | None, outlines: dict[tuple[float, int], np.ndarray] | None, tilt: float,
+              lens: float | None) -> View:
+    """fit_view, inside chunked()."""
     v = View(name, VIEW_WEIGHT.get(name, 0.5))
     n = min(FIT_N, size)
     pm = alpha > 0.5
@@ -3331,7 +3348,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             hv, hrec = fit_head(mesh, z, [("source", source), ("front", front_view)], scale / size, pic_n, log, prepared, tex)
             return z, hv, hrec
 
-        zone_job = pool.submit(contextvars.copy_context().run, zone_and_head)
+        zone_job = pool.submit(contextvars.copy_context().run, chunked()(zone_and_head))
         # WP-61: the picture's pose search first; the drawn views wait for its tilt and lens (submitted earlier, so a
         # view waiting on it never holds back a job it needs)
         # the turns the caller allows (picture_yaws), else the front half when the facing is decided, else the whole circle
@@ -3562,7 +3579,7 @@ def paint(mesh: dict[str, np.ndarray], tex: np.ndarray, picture: Any, turnaround
             _release_post_ready(v, drop_aligned=not full)
             return img
 
-        images = list(pool.map(ready, range(len(views))))
+        images = list(pool.map(chunked()(ready), range(len(views))))
         prepared.clear()
     if glow_only:
         for v in views:

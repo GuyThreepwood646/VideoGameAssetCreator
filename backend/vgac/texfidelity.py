@@ -340,13 +340,14 @@ def compare(render: np.ndarray, render_mask: np.ndarray, pic: np.ndarray, pic_ma
     return out
 
 
-def texels_per_metre(mesh: dict[str, np.ndarray], tex: np.ndarray) -> float:
+def texels_per_metre(mesh: dict[str, np.ndarray], tex: np.ndarray, cover: np.ndarray | None = None) -> float:
     """Texels per metre of model surface: the atlas's covered texels over the model's surface area, square-rooted (the
-    texel side of an evenly spread atlas)."""
+    texel side of an evenly spread atlas). cover: uv_cover(mesh, tex.shape[0]), when the caller has it."""
     v, f = mesh["verts"], mesh["faces"]
     tri = v[f]
     area = float(0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1).sum())
-    return float((uv_cover(mesh, tex.shape[0]).sum() / max(area, 1e-12)) ** 0.5)
+    cover = uv_cover(mesh, tex.shape[0]) if cover is None else cover
+    return float((cover.sum() / max(area, 1e-12)) ** 0.5)
 
 
 def density_sharpness(render: np.ndarray, render_mask: np.ndarray, pic: np.ndarray, pic_mask: np.ndarray,
@@ -429,7 +430,8 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     if pic_mask.sum() < 100:
         return {"error": "the picture has no cut-out to compare against"}
     tried: dict[tuple[float, float, float | None], dict[str, Any]] = {}
-    texel_m = texels_per_metre(mesh, tex)
+    cover = uv_cover(mesh, tex.shape[0])  # read twice below: drawn once
+    texel_m = texels_per_metre(mesh, tex, cover)
     seen, shown = glbparts.whole_model(glb, mesh, tex, eye_base)
 
     def run(y: float, t: float = 0.0, lens: float | None = None) -> dict[str, Any]:
@@ -515,7 +517,6 @@ def score(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_
     out: dict[str, Any] = {k: v for k, v in best.items() if k != "_images"}
     out["triangles"] = int(len(mesh["faces"]))
     out["texture_px"] = int(tex.shape[0])
-    cover = uv_cover(mesh, tex.shape[0])
     out["atlas_used"] = round(float(cover.mean()), 3)
     out["real_detail_db"] = real_detail_db(tex, cover)
     out["brightness"] = round(float(face.luminance(tex)[cover].mean()), 4)

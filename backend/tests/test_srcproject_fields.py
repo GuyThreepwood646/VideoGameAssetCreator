@@ -379,3 +379,25 @@ def test_cells_from_marked_cells_equal_those_from_every_texel(monkeypatch, cell)
     plain = srcproject._Cells(atlas, cell)
     assert (marked.bricks is None) == (plain.bricks is None)
     assert marked.size == plain.size and marked.flat.tobytes() == plain.flat.tobytes()
+
+
+def test_work_on_a_chunk_thread_is_never_spread_again(monkeypatch):
+    """A pool task that itself asks for chunks makes one whole call instead of waiting on the pool it runs on."""
+    monkeypatch.setattr(srcproject, "CHUNK", 4)
+    monkeypatch.setattr(srcproject, "WORKERS", 1)
+    monkeypatch.setattr(srcproject, "_chunk_pool", None)
+    inner = []
+
+    def leaf(s):
+        return np.arange(10.0)[s]
+
+    def outer(s):
+        with srcproject.chunked():
+            inner.append(srcproject.by_chunks(leaf, 10).tolist())
+        return np.arange(12.0)[s]
+
+    with srcproject.chunked():
+        assert srcproject.by_chunks(outer, 12).tolist() == list(range(12))
+    assert inner and all(x == list(range(10)) for x in inner)
+    srcproject._chunk_pool.shutdown()
+    monkeypatch.setattr(srcproject, "_chunk_pool", None)

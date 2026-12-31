@@ -283,13 +283,13 @@ def test_laydown_add_filters_zero_weight_texels_with_identical_output(monkeypatc
     mask[10:45, 12:48] = True
 
     sampled_lengths: list[int] = []
-    orig_sample = sp._sample
+    orig_sample_at = sp._sample_at
 
-    def tracked_sample(img, x, y):
+    def tracked_sample_at(flat, h, w, x, y):
         sampled_lengths.append(len(x))
-        return orig_sample(img, x, y)
+        return orig_sample_at(flat, h, w, x, y)
 
-    monkeypatch.setattr(sp, "_sample", tracked_sample)
+    monkeypatch.setattr(sp, "_sample_at", tracked_sample_at)
     lay = mv.Laydown(atlas)
     share = lay.add(r, pic, mask=mask)
     assert len(sampled_lengths) == 1 and 0 < sampled_lengths[0] < len(pos) // 2
@@ -304,14 +304,36 @@ def test_laydown_add_filters_zero_weight_texels_with_identical_output(monkeypatc
             & (depth <= r.raster.z[yi, xi] + tol) & (cos > lay.cos_min))
     inside = face.erode(mask, lay.edge_px)
     w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** lay.power, 0.0)
-    ref_acc = orig_sample(pic, p[:, 0], p[:, 1]) * w[:, None]
+    ref_acc = orig_sample_at(pic.reshape(-1, 3), *pic.shape[:2], p[:, 0], p[:, 1]) * w[:, None]
     assert np.allclose(lay.acc, ref_acc, atol=1e-12)
     assert np.allclose(lay.wsum, w, atol=1e-12)
     assert share == pytest.approx(float((w > 0.05).mean()))
 
-    # Zero seen texels skips _sample entirely.
+    # Zero seen texels skips the lookup entirely.
     empty = mv.Laydown(texels(nrm=(0.0, 0.0, -1.0)))
     assert empty.add(r, pic, mask=mask) == 0.0 and len(sampled_lengths) == 1
+
+
+def test_laydown_add_by_chunks_gives_the_bytes_of_one_whole_call(monkeypatch):
+    from vgac import srcproject as sp
+
+    rng = np.random.default_rng(11)
+    r = render_of(20.0)
+    pic = rng.random((64, 64, 3))
+    pos = np.vstack([texels().pos, texels(z=-0.5).pos, texels().pos + np.array([0.3, 0.1, 0.0])])
+    nrm = np.vstack([texels().nrm, texels(nrm=(0.0, 0.0, -1.0)).nrm, texels(nrm=(0.6, 0.0, 0.8)).nrm])
+    atlas = SimpleNamespace(idx=np.arange(len(pos)), pos=pos, nrm=nrm)
+
+    def laid(chunk):
+        monkeypatch.setattr(sp, "CHUNK", chunk)
+        lay = mv.Laydown(atlas)
+        share = lay.add(r, pic)
+        lay.add(r, pic[::-1].copy())
+        return lay, share
+
+    whole, s0 = laid(1 << 30)
+    parts, s1 = laid(37)
+    assert s0 == s1 and whole.acc.tobytes() == parts.acc.tobytes() and whole.wsum.tobytes() == parts.wsum.tobytes()
 
 
 def test_redraw_caches_head_png_upload_across_views(tmp_path):

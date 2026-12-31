@@ -237,6 +237,25 @@ def test_six_views_are_redrawn_in_order_and_the_result_is_registered(tmp_path, m
     assert sc.metrics["body_from_model"]["card_seconds"] == 6.0 and len(kept["body"].redraws) == 6
 
 
+def test_combine_by_chunks_gives_the_bytes_of_one_whole_call(monkeypatch):
+    monkeypatch.setattr(bodybake, "COMBINE_VIEWS", [(-35.0, 0.0), (0.0, 0.0), (35.0, 10.0)])
+    monkeypatch.setattr(bodybake, "COMBINE_SIZE", 128)
+    monkeypatch.setattr(bodybake, "TRUST_SIZE", 96)
+    mesh = model()
+    size = 128
+    atlas = srcproject.Atlas(mesh, size)
+    rng = np.random.default_rng(4)
+    a, b = rng.random((size, size, 3)), rng.random((size, size, 3))
+    head = (atlas.pos[:, 1] > 0.35).astype(np.float64)
+
+    def run(chunk):
+        monkeypatch.setattr(srcproject, "CHUNK", chunk)
+        return bodybake.combine(mesh, atlas, a, b, head)
+
+    whole, parts = run(1 << 30), run(53)
+    assert whole[0].tobytes() == parts[0].tobytes() and whole[1] == parts[1]
+
+
 def test_combine_and_incremental_laydown_match_reference(tmp_path, monkeypatch):
     # 1. combine(): pre-indexed Lab, w>0 sampling, and 1-channel region render match full-array reference.
     monkeypatch.setattr(bodybake, "COMBINE_VIEWS", [(-35.0, 0.0), (0.0, 0.0), (35.0, 0.0)])
@@ -361,3 +380,15 @@ def test_combine_and_incremental_laydown_match_reference(tmp_path, monkeypatch):
     ref_lvl = bodybake.lay(panel_atlas, saved["toned.png"], kept["body"].redraws, panel_head)[0]
     ref_b = bodybake.lay_up_down(panel_atlas, ref_lvl, kept["body"].up_redraws, kept["body"].down_redraws, panel_head)[0]
     assert np.allclose(saved["from_redraws.png"], ref_b, atol=1e-5)
+
+
+def test_spread_on_threads_gives_the_bytes_of_the_plain_loop():
+    rng = np.random.default_rng(9)
+    pos, cells = rng.random((2500, 3)), rng.random((37, 3))
+    vals, wts, prior = rng.random((37, 3)) * 20 - 10, rng.random(37) + 0.5, rng.random(3)
+    ref = np.empty((len(pos), 3))
+    for i in range(0, len(pos), 300):
+        d2 = ((pos[i:i + 300, None, :] - cells[None]) ** 2).sum(-1)
+        w = np.exp(-d2 / (2 * 0.2 ** 2)) * wts[None]
+        ref[i:i + 300] = (w @ vals + bodybake.PRIOR * prior[None]) / (w.sum(1, keepdims=True) + bodybake.PRIOR)
+    assert bodybake._spread(pos, cells, vals, wts, 0.2, prior, chunk=300).tobytes() == ref.tobytes()

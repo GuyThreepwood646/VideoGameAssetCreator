@@ -196,11 +196,23 @@ def room_note(hd: dict[str, Any]) -> str:
 # --- the pass ------------------------------------------------------------------------------------------------------
 
 
+def start_finder(sc: StageContext, rec: dict[str, Any], params: dict[str, Any]) -> "asyncio.Future[Any] | None":
+    """The hair finder (hair_outline.find) started ahead of find(), which takes its result: it reads only the lineage's
+    pictures, and runs on two cores of its own for a minute or more, so it can run while a card draws. None when the pass
+    does not run."""
+    if skip_reason(sc.asset.category, rec, params):
+        return None
+    job = asyncio.ensure_future(asyncio.to_thread(hair_outline.find, sc.settings, pictures(sc), sc.dir / "hair" / "outline",
+                                                  getattr(sc, "ctx", None)))
+    job.add_done_callback(lambda j: j.cancelled() or j.exception())  # a result nobody takes (the head bake applied) is let go quietly
+    return job
+
+
 async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any], params: dict[str, Any],
-               skin_metal: float | None = None) -> dict[str, Any]:
+               skin_metal: float | None = None, finder: "asyncio.Future[Any] | None" = None) -> dict[str, Any]:
     """Step 1, before the face pass. Returns {plan: {points (Path), gain} or None, record (metrics so far), found}.
     skin_metal: the share of the face's skin the 3D builder marked as metal (skinmetal.clear), which says whether a metal
-    crown means a helmet."""
+    crown means a helmet. finder: start_finder's job, when it was started ahead."""
     t0 = time.time()
     reason = skip_reason(sc.asset.category, rec, params)
     if reason:
@@ -216,7 +228,10 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
 
     try:
         pics = pictures(sc)
-        outlines, finder_rec = await asyncio.to_thread(hair_outline.find, sc.settings, pics, out_dir / "outline", getattr(sc, "ctx", None))  # {} when no finder
+        if finder is not None:
+            outlines, finder_rec = await finder
+        else:
+            outlines, finder_rec = await asyncio.to_thread(hair_outline.find, sc.settings, pics, out_dir / "outline", getattr(sc, "ctx", None))  # {} when no finder
         found = await asyncio.to_thread(hair.find_hair, glb, Path(base), maps.get("metallic"), pics, seed, skin_metal=skin_metal,
                                         outlines=outlines or None)
         found["finder"] = finder_rec
