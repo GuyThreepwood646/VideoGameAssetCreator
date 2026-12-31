@@ -692,6 +692,8 @@ class JobContext:
     # order of preference), step=, timeout= and on_tick= (called with the seconds waited); returns (Lease or None, why).
     # None: this job cannot wait for a card (tests).
     wait_card: Callable[..., Awaitable[tuple["Lease | None", str]]] | None = None
+    # Borrow a second card for work beside the job (vgac/warm.py), which gives the lease back itself.
+    borrow_apart: Callable[[], Awaitable[tuple["Lease | None", str]]] | None = None
     # The prompts this job has sent to the cards, (client, prompt_id): a stop withdraws these (comfy.withdraw_job_prompts).
     prompts: list[tuple[ComfyClient, str]] = field(default_factory=list)
 
@@ -1104,6 +1106,13 @@ class InstanceWorker:
                 return lend(here, job_id, kind or job_kind, avoid, only, step=step, claimed=claimed)
 
             ctx.borrow = borrow
+
+            def borrow_apart() -> Awaitable[tuple[Lease | None, str]]:
+                # For work that runs beside the job and may outlive it (vgac/warm.py): the lease is not the job's, so
+                # its end does not hand the card back while the work still draws on it.
+                return lend(here, f"warm:{job_id}", "turnaround.run", step="early picture work")
+
+            ctx.borrow_apart = borrow_apart
         if self.wait_card is not None:
             wait_card, here_w = self.wait_card, self.name
 
