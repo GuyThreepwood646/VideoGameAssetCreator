@@ -402,7 +402,8 @@ def split_combine(a: np.ndarray, b: np.ndarray, trust: np.ndarray, sigma: float)
 
 def _ahead(fn: Any, items: list[Any], n: int = VIEWS_AHEAD) -> Any:
     """fn(x) for each of items, in order, with up to n of them made ahead on threads (inside srcproject.chunked). The views'
-    renders and image tests are independent; what each adds to the texture is still added one view at a time, in order."""
+    renders and image tests are independent; what each adds to the texture is still added one view at a time, in order.
+    Not for a caller on srcproject's pool: these threads spread their lookups onto that pool."""
     from collections import deque  # noqa: PLC0415
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
     from itertools import islice  # noqa: PLC0415
