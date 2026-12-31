@@ -402,12 +402,13 @@ def mirror_drawn_on(sc: StageContext) -> bool:
     return (MIRROR_DRAWN_ON if chosen is None else bool(chosen)) and _category(sc) == "humanoid"
 
 
-def mirror_this_view(sc: StageContext, view: str, extra: str, references: list[str] | None,
+def mirror_this_view(sc: StageContext, view: str, typed: str, references: list[str] | None,
                      loras: list[dict[str, Any]] | None) -> bool:
-    """Whether this drawing goes the mirror route. Not when the words name a side (in the mirrored picture they would
-    mean the other one), and not with the person's own view LoRAs, which learned the character unmirrored and could pull
-    a one-sided feature back to its trained side (not tried on a card)."""
-    return (view in MIRROR_DRAWN and not references and not loras and not _SIDE_WORDS.search(extra or "")
+    """Whether this drawing goes the mirror route. Not when the person's own typed words name a side (in the mirrored
+    picture they would mean the other one; the recipe's words and the project rules are not read, so a side word there
+    cannot switch the route off for every version), and not with the person's own view LoRAs, which learned the
+    character unmirrored and could pull a one-sided feature back to its trained side (not tried on a card)."""
+    return (view in MIRROR_DRAWN and not references and not loras and not _SIDE_WORDS.search(typed or "")
             and mirror_drawn_on(sc))
 
 
@@ -423,14 +424,16 @@ def _mirror_file(path: Path, dest: Path | None = None) -> None:
 
 async def _generate_view(sc: StageContext, src_name: str, view: str, seed: int, lora_strength: float, extra: str, base: float, span: float,
                          name: str | None = None, instance: str | None = None, references: list[str] | None = None,
-                         loras: list[dict[str, Any]] | None = None, src_path: Path | None = None) -> dict[str, Any]:
+                         loras: list[dict[str, Any]] | None = None, src_path: Path | None = None,
+                         typed: str = "") -> dict[str, Any]:
     """One drawn view. `name` (default the view) names its files: the bald pictures use bald_<view>. `instance`: the
     card it is drawn and cut out on (default the job's own card); the graph is the same on every card. `loras`: the
     person's own LoRAs for the views (view_addons); the bald pictures pass none. `src_path`: the local start picture
-    behind src_name; with it, a MIRROR_DRAWN view is drawn from its mirror image (mirror_drawn_on)."""
+    behind src_name; with it, a MIRROR_DRAWN view is drawn from its mirror image (mirror_this_view). `typed`: the
+    person's own redraw words within `extra`, the only words checked for a side."""
     name = name or view
     on = {"instance": instance} if instance else {}
-    mirrored = src_path is not None and mirror_this_view(sc, view, extra, references, loras)
+    mirrored = src_path is not None and mirror_this_view(sc, view, typed, references, loras)
     tag = view
     if mirrored:
         flipped = sc.dir / f"{name}_mirror_src.png"
@@ -1057,6 +1060,7 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
     chosen = params.get("lora_strength")
     lora_strength = float(chosen) if chosen is not None else float(rec["turnaround"]["lora_strength"])
     suffix = rec["turnaround"].get("prompt_suffix") or ""
+    typed = extra or ""   # the person's own words: the mirror route checks only these for a side (mirror_this_view)
     instruction = redraw_words(sc, extra or "")  # a described change, with the project rules; the camera turn gets it without the look's words
     extra = " ".join(p for p in (suffix, extra) if p and p.strip())
     auto_reroll = bool(params.get("auto_reroll", True))
@@ -1151,13 +1155,13 @@ async def _run_views(sc: StageContext, views: list[str], params: dict[str, Any],
         else:
             with_words.discard(view)
         if card is None:
-            return await _generate_view(sc, src_name, view, seed, lora_strength, extra_v, at, width / n, loras=view_loras, src_path=src,
+            return await _generate_view(sc, src_name, view, seed, lora_strength, extra_v, at, width / n, loras=view_loras, src_path=src, typed=typed,
                                         **({"references": refs} if refs else {})), "standard"
         if card not in src_names:
             # Its own copy of the start picture, so the job's card never reads a file while it is being copied.
             src_names[card] = await sc.stage_input(src, f"vgac_{sc.version.id[:8]}_concept_{card}.png", instance=card)
         return await _generate_view(sc, src_names[card], view, seed, lora_strength, extra_v, at, width / n,
-                                    instance=card, loras=view_loras, src_path=src, **({"references": refs} if refs else {})), "standard"
+                                    instance=card, loras=view_loras, src_path=src, typed=typed, **({"references": refs} if refs else {})), "standard"
 
     finished = [0]   # views done, for the progress bar when two cards draw at once
     # The back's hair check needs the front, left and right cut-outs. When the back finishes before they do (one card

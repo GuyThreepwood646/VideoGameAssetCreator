@@ -88,7 +88,7 @@ def engines(monkeypatch):
             if err is not None:
                 raise err
             state["calls"].append({"view": view, "card": card, "seed": seed, "extra": extra, "src": src_name,
-                                   "lora": lora_strength, "start": t0, "end": time.monotonic(), "src_path": kw.get("src_path")})
+                                   "lora": lora_strength, "start": t0, "end": time.monotonic(), "src_path": kw.get("src_path"), "typed": kw.get("typed")})
         finally:
             state["active"].discard(view)
         raw = _rgba(sc.dir / f"{view}_raw.png")
@@ -305,3 +305,10 @@ def test_both_cards_hand_the_start_picture_to_every_view_for_the_mirror_route(tm
     v = by_view(engines["calls"])
     assert v["quarter2"]["card"] == "b" and v["right"]["card"] == "b"
     assert {k: v[k]["src_path"] for k in VIEWS} == {k: tmp_path / "concept.png" for k in VIEWS}
+
+
+def test_only_the_persons_typed_words_reach_the_side_word_check(tmp_path, engines):
+    concept, ta, new = _lineage(tmp_path)
+    sc = TwoCardSC(tmp_path, new, FakeDB(concept, ta, new), (None, "one card"))
+    asyncio.run(turnaround._run_views(sc, ["front", "right"], {"seed": 100}, concept, extra="a shield on the left arm"))
+    assert {c["view"]: c["typed"] for c in engines["calls"]} == {"front": "a shield on the left arm", "right": "a shield on the left arm"}

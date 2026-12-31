@@ -87,13 +87,24 @@ def test_the_two_job_path_mirrors_the_raw_picture_before_its_cutout(tmp_path):
     assert raw[:, -2:, 0].min() == 255 and raw[:, :2, 0].max() == 0
 
 
-def test_words_naming_a_side_and_the_persons_own_loras_keep_the_view_unmirrored(tmp_path):
-    for extra, loras in (("a shield on her Left arm", None), ("", [{"file": "VGAC/mine/x.safetensors", "value": 1.0}])):
-        sc = MirrorSC(tmp_path, {})
-        files = asyncio.run(turnaround._generate_view(sc, "in.png", "quarter2", 7, 0.9, extra, 0.0, 0.1, loras=loras,
-                                                      src_path=start_picture(tmp_path)))
+def draw_with(tmp_path, extra="", typed="", loras=None):
+    sc = MirrorSC(tmp_path, {})
+    files = asyncio.run(turnaround._generate_view(sc, "in.png", "quarter2", 7, 0.9, extra, 0.0, 0.1, loras=loras,
+                                                  src_path=start_picture(tmp_path), typed=typed))
+    return sc, files
+
+
+def test_typed_words_naming_a_side_and_the_persons_own_loras_keep_the_view_unmirrored(tmp_path):
+    shield = "a shield on her Left arm"
+    for sc, files in (draw_with(tmp_path, extra=shield, typed=shield),
+                      draw_with(tmp_path, loras=[{"file": "VGAC/mine/x.safetensors", "value": 1.0}])):
         assert not files["mirror_drawn"] and sc.graphs[0]["img"]["inputs"]["image"] == "in.png"
-    sc, files = run(tmp_path, "quarter2")            # other words (the recipe's style suffix) still mirror
+
+
+def test_a_side_word_in_the_recipe_or_project_rules_does_not_switch_the_route_off(tmp_path):
+    sc, files = draw_with(tmp_path, extra="left-handed swordsman, keep the right glove", typed="")
+    assert files["mirror_drawn"] and prompt_of(sc.graphs[0]).endswith("left-handed swordsman, keep the right glove")
+    sc, files = draw_with(tmp_path, extra="painted look add a red scarf", typed="add a red scarf")
     assert files["mirror_drawn"]
 
 
