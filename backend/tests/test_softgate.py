@@ -164,6 +164,23 @@ def test_a_suggested_spot_the_solver_refuses_is_left_off_and_the_rest_baked(anim
     assert spots[1]["applied"] is False and "not on the model" in spots[1]["reason"]
 
 
+def test_a_persons_spot_the_solver_refuses_is_left_off_and_the_list_saved(anim, monkeypatch):
+    spots = [{**SPOT, "applied": True}, {**SPOT, "name": "gone", "at": [9, 9, 9], "applied": True}]
+    saved = _put(monkeypatch, anim, spots=spots)
+    assert saved["baked"] and saved["left_off"] == ["gone"]
+    kept = softgate.read_sidecar(anim)
+    assert kept["source"] == "person" and [s["name"] for s in kept["spots"]] == ["hat", "gone"]
+    assert kept["spots"][1]["applied"] is False and "not on the model" in kept["spots"][1]["reason"]
+
+
+def test_a_repeating_move_named_in_the_clip_sidecar_is_baked_as_a_loop(anim):
+    from vgac import soft_tissue
+
+    anim.with_name("anim_clips.json").write_text('{"clips": [{"name": "move", "loop": true}, {"name": "jump"}]}')
+    assert soft_tissue.looping_clips(anim) == {"move"}
+    assert soft_tissue.looping_clips(anim.with_name("none.glb")) == set()
+
+
 def _put(monkeypatch, anim, soft_motion=None, **body):
     from vgac import main
 

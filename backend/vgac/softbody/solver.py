@@ -18,7 +18,7 @@ Ideas: Kim et al. 2017 (firm core, soft layer), load-dependent Ritz vectors (Wil
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -710,11 +710,12 @@ def keep_clear(strengths: np.ndarray, shapes: np.ndarray, mesh: Skinned, vertice
 # ----------------------------------------------------------------------------- all of it
 
 
-def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount: float = 1.0,
+def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool | Collection[str] = False, amount: float = 1.0,
                     settle: float = SETTLE, check: Callable[[], None] | None = None) -> tuple[bytes, dict[str, Any]]:
     """(the animated GLB with its soft spots moving, a report).
 
-    loop: the move repeats, so its wobble must too. amount: 0 = none, 1 = full. settle: seconds
+    loop: the move repeats, so its wobble must too: True for every move, or the names of the moves that repeat
+    (the clip sidecar's loop flags). amount: 0 = none, 1 = full. settle: seconds
     over which a one-off move's leftover wobble fades, so it ends on its own last pose.
     With nothing to do (no spots, all stiff, amount 0) the same bytes come back.
     check: called before each spot and each move; raising from it stops the bake (the caller's time limit).
@@ -725,7 +726,8 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
     if settle < 0:
         raise ValueError("settle can't be negative")
     active = [s for s in spots if s.softness > 0] if amount > 0 else []
-    report: dict[str, Any] = {"loop": loop, "amount": amount, "spots": [], "added_bytes": 0}
+    report: dict[str, Any] = {"loop": loop if isinstance(loop, bool) else sorted(loop), "amount": amount, "spots": [],
+                              "added_bytes": 0}
     if not active:
         return glb, report
     document, binary = parse_glb(glb)
@@ -734,10 +736,11 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
         raise ValueError("this model has no move yet: animate it first")
     height = float(np.ptp(mesh.points[:, 1]))
     # A held pose (the one-key neutral pose beside the moves) gets no wobble; the rest are solved.
-    clips, still = [], {}
+    clips, still, loops = [], {}, []
     for i, a in enumerate(document["animations"]):
         try:
             clips.append(sample_poses(document, binary, mesh.skin, a))
+            loops.append(loop if isinstance(loop, bool) else a.get("name") in loop)
         except StillMove as e:
             still[i] = e.times
     if not clips:
@@ -768,21 +771,21 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
                 "moves": []}
         for clip, poses in enumerate(clips):
             check()
-            frames = len(poses.times)
+            frames, looped = len(poses.times), loops[clip]
             # A player (glTF, three.js LoopRepeat) plays a loop from the first key to the last and
             # goes on from the first at once, so it repeats every frames - 1 steps and shows the
             # last key at the same moment as the next round's first. The retargeter eases the last
             # key onto the first pose but stops just short of it, so the two differ a little: that
             # small step is the stiff move's own. The soft part repeats with the player and its
             # last key is set to its first, so it meets itself at the restart.
-            period = frames - 1 if loop else None
+            period = frames - 1 if looped else None
             scale = float(np.cbrt(np.linalg.det(poses.skin[0, 0, :3, :3])))   # file units -> scene units
-            travel = travel_per_loop(poses, height * scale) if loop else np.zeros(3)
+            travel = travel_per_loop(poses, height * scale) if looped else np.zeros(3)
             force = shake(area, bends, poses, period, travel)
             q = hold_to_limit(bounded_spring_response(force, speeds, amount * size / limit, poses.dt, period=period),
                               moved, limit, edges=spot_edges, edge_lengths=spot_lengths)
             leftover = furthest(q[-1:], moved)[0]
-            if not loop and settle > 0:
+            if not looped and settle > 0:
                 left = np.clip((poses.times[-1] - poses.times) / settle, 0, 1)
                 q = q * (left * left * (3 - 2 * left))[:, None]
             q, eased = keep_clear(q, moved, mesh, vertices, poses, others,
@@ -793,7 +796,7 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool = False, amount
             line["moves"].append({
                 "peak_percent_of_height": round(100 * float(furthest(q, moved).max()) / height, 2),
                 "frames_eased_off_body": eased,
-                "leftover_wobble_percent": 0.0 if loop else round(100 * float(leftover) / height, 2)})
+                "leftover_wobble_percent": 0.0 if looped else round(100 * float(leftover) / height, 2)})
         report["spots"].append(line)
 
     both, signed = push_and_pull(np.concatenate(shapes), [np.hstack(s) for s in strengths])

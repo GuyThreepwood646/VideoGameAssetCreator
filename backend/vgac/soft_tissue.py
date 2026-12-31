@@ -182,6 +182,16 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
     return [spot for _, spot in found[:max_spots]]
 
 
+def looping_clips(anim_glb: Path) -> set[str]:
+    """The names of the moves that repeat, from the clip sidecar beside the animated model (`<anim>_clips.json`)."""
+    sidecar = anim_glb.with_name(f"{anim_glb.stem}_clips.json")
+    try:
+        clips = json.loads(sidecar.read_text(encoding="utf-8")).get("clips", [])
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {str(c["name"]) for c in clips if isinstance(c, dict) and c.get("loop") and c.get("name")}
+
+
 def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[str, Any]], *,
                       preset: str = "subtle", timeout: float = 120.0) -> dict[str, Any]:
     """Bake FEM soft-tissue morph targets into `glb_out` from `glb_in` and `spots`.
@@ -218,7 +228,9 @@ def apply_soft_motion(glb_in: Path | str, glb_out: Path | str, spots: list[dict[
             raise RuntimeError(f"soft-tissue bake took longer than {timeout:.0f} s and was stopped")
 
     source = proxy if proxy.is_file() else src
-    data, report = solver.add_soft_motion(source.read_bytes(), parsed, amount=SOFTNESS_PRESETS[preset], check=check)
+    # A repeating move (walk, idle) keeps wobbling across its restart; a one-off move settles by its last frame.
+    data, report = solver.add_soft_motion(source.read_bytes(), parsed, loop=looping_clips(src),
+                                          amount=SOFTNESS_PRESETS[preset], check=check)
     if not report["spots"]:
         return {"applied": False, "reason": "every spot is stiff (softness 0)", "glb": str(glb_in)}
     out_p.parent.mkdir(parents=True, exist_ok=True)

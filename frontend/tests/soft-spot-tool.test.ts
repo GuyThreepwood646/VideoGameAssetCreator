@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { SoftSpot } from '../src/api'
-import { GRAB_SHARE, grabbedSpot, newSpot, SIZE_MAX, SIZE_MIN, stepSize, withSpotAt } from '../src/pipeline/views/softSpotTool'
+import { GRAB_SHARE, grabbedSpot, mirrorSpot, nameProblem, newSpot, SIZE_MAX, SIZE_MIN, stepSize, uniqueName, withSpotAt } from '../src/pipeline/views/softSpotTool'
 
 const spot = (name: string, at: [number, number, number], size = 0.1): SoftSpot => ({ name, kind: 'flesh', at, size, softness: 0.5 })
 
@@ -38,4 +38,27 @@ test('the size steps by half a percent and stays within the solver range', () =>
   assert.equal(stepSize(SIZE_MIN, -1), SIZE_MIN)
   assert.equal(stepSize(SIZE_MAX, 1), SIZE_MAX)
   assert.ok(SIZE_MIN >= 0.02)
+})
+
+test('a mirrored spot is reflected about the model middle, not about zero', () => {
+  const copy = mirrorSpot([], spot('chest (L)', [0.3, 1.4, 0.1]), 0.1, 1.8)
+  assert.ok(copy)
+  assert.equal(copy.name, 'chest (R)')
+  assert.deepEqual(copy.at, [-0.1, 1.4, 0.1])
+})
+
+test('mirroring twice gives a new name, and a spot on the middle is not mirrored', () => {
+  const belly = spot('belly', [0.3, 1, 0.2])
+  const first = mirrorSpot([belly], belly, 0, 1.8)
+  assert.ok(first)
+  const second = mirrorSpot([belly, first], belly, 0, 1.8)
+  assert.equal(second?.name, 'belly (mirror) 2')
+  assert.equal(mirrorSpot([], spot('navel', [0.02, 1, 0.2]), 0, 1.8), null)
+})
+
+test('names must be filled in and different before the list can be saved', () => {
+  assert.equal(nameProblem([spot('a', [0, 0, 0]), spot('b', [0, 0, 0])]), null)
+  assert.match(nameProblem([spot('a', [0, 0, 0]), spot('a ', [0, 0, 0])]) ?? '', /Two spots are called "a"/)
+  assert.match(nameProblem([spot(' ', [0, 0, 0])]) ?? '', /needs a name/)
+  assert.equal(uniqueName([spot('x', [0, 0, 0]), spot('x 2', [0, 0, 0])], 'x'), 'x 3')
 })
