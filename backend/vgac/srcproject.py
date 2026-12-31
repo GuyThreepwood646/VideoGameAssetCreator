@@ -217,7 +217,8 @@ BESIDE = 8_000_000  # cells: each_leaf works grids no larger than this side by s
 CELLS_MARKED = 1 << 28  # cells: the largest grid _Cells marks its occupied cells on (a byte each)
 _chunk_pool: ThreadPoolExecutor | None = None
 _chunk_lock = threading.Lock()
-_chunking = threading.local()  # .on: this thread is in compose (chunked)
+_chunking = threading.local()  # .on: this thread is in chunked()
+CHUNK_THREADS = "srcproject-chunk"  # the pool's thread names start with this
 
 
 @contextlib.contextmanager
@@ -232,13 +233,19 @@ def chunked() -> Iterator[None]:
         _chunking.on = was
 
 
+def _fans_out() -> bool:
+    """Whether by_chunks and each_leaf spread this thread's work: inside chunked(), and never on one of the pool's own
+    threads (a task there that waited on the pool could wait for itself)."""
+    return getattr(_chunking, "on", False) and not threading.current_thread().name.startswith(CHUNK_THREADS)
+
+
 def _pool() -> ThreadPoolExecutor:
     """The threads by_chunks and each_leaf run on. One pool for every caller, so views worked side by side do not
     multiply the threads. Nothing run on it may call back into it."""
     global _chunk_pool
     with _chunk_lock:
         if _chunk_pool is None:
-            _chunk_pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="srcproject-chunk")
+            _chunk_pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix=CHUNK_THREADS)
         return _chunk_pool
 
 
@@ -247,7 +254,7 @@ def by_chunks(fn: Any, n: int, per: int = 1) -> np.ndarray:
     be point by point (no sum, mean or other figure over the rows), so the numbers are those of one whole call; `per` is
     the points in a row. The small temporaries also stay in the processor's cache."""
     step = max(1, CHUNK // max(per, 1))
-    if n <= step or not getattr(_chunking, "on", False):
+    if n <= step or not _fans_out():
         return fn(slice(None))
     first = fn(slice(0, step))
     out = np.empty((n, *first.shape[1:]), first.dtype)
@@ -262,7 +269,7 @@ def by_chunks(fn: Any, n: int, per: int = 1) -> np.ndarray:
 
 def each_leaf(fn: Any, items: Any, size: int) -> list[Any]:
     """[fn(x) for x in items], side by side when each works on at most BESIDE cells (more would hold too much memory)."""
-    if size > BESIDE or not getattr(_chunking, "on", False):
+    if size > BESIDE or not _fans_out():
         return [fn(x) for x in items]
     return list(_pool().map(fn, items))
 
