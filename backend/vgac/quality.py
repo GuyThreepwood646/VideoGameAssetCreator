@@ -298,13 +298,6 @@ def lod_outline_checks(report: dict[str, Any], category_id: str | None) -> list[
     return out
 
 
-def collider_checks(report: dict[str, Any], expected: bool = True) -> list[Check]:
-    verts = report.get("collider_verts", 0)
-    if not expected:
-        return []
-    return [check("collider_present", verts > 0, verts, ">0"), check("collider_vertices", 0 < verts <= 255, verts, 255)]
-
-
 def texture_checks(files: dict[str, Path | str], texture_budget: int | None = None,
                    keys: tuple[str, ...] = ("base_color", "normal", "metallic", "roughness", "ao")) -> list[Check]:
     """Power-of-two square textures within the platform resolution budget."""

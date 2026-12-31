@@ -43,7 +43,6 @@ router = APIRouter(prefix="/api/phone", tags=["setup"])
 PORT = 8765
 MESHNET = ipaddress.ip_network("100.64.0.0/10")  # the shared address range Meshnet gives devices
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]", "::1", "testserver"})
-LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "testclient"})
 RETRY_SECONDS = 15  # how often the listener is checked while on: started if it could not start, reopened if it died
 RULE_NAME = "VGAC phone"
 

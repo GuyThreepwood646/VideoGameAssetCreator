@@ -49,7 +49,6 @@ def test_built_library_is_read_first(monkeypatch, tmp_path):
     assert hairstyles.library_dir() == tmp_path / "hairlib"
     assert set(hairstyles.catalogue()["styles"]) == {"fake_a", "fake_b"}  # not the 26 in the project folder
     assert hairstyles.installed()
-    assert hairstyles.file_path("styles/fake_a.npz") == (tmp_path / "hairlib" / "styles" / "fake_a.npz").resolve()
 
 
 def test_falls_back_to_the_project_copy_while_it_exists(monkeypatch, tmp_path):

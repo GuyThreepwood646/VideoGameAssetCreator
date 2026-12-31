@@ -60,20 +60,6 @@ def load_spots_sidecar(path: Path | str) -> list[dict[str, Any]]:
     return list(spots) if isinstance(spots, list) else []
 
 
-def mirror_spot(spot: dict[str, Any]) -> dict[str, Any]:
-    """Return a left/right mirrored copy of `spot` across X = 0."""
-    at = list(spot.get("at") or [0.0, 0.0, 0.0])
-    mirrored = [-float(at[0]), float(at[1]), float(at[2])]
-    name = str(spot.get("name") or spot.get("label") or "spot")
-    if name.endswith(" (L)"):
-        new_name = name[:-4] + " (R)"
-    elif name.endswith(" (R)"):
-        new_name = name[:-4] + " (L)"
-    else:
-        new_name = f"{name} (mirror)"
-    return {**spot, "name": new_name, "at": [round(v, 4) for v in mirrored]}
-
-
 def _extract_positions(document: dict[str, Any], binary: bytes) -> np.ndarray:
     """Read all mesh POSITION vertices from a parsed GLB as an (N, 3) float64 array."""
     accessors = document.get("accessors") or []

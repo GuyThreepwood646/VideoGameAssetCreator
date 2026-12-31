@@ -19,17 +19,8 @@ def _sc(prompt):
                            style=reference.style("cel"), category=reference.category("humanoid"))
 
 
-def test_inherited_params_drop_a_concept_override_only():
-    assert "prompt_override" not in reference.inherited_params("concept", {"prompt_override": OLD, "seed": 4})
-    assert reference.inherited_params("concept", {"prompt_override": OLD, "seed": 4})["seed"] == 4
-    # A material refine builds on the prompt it was given, so its override is kept.
-    assert reference.inherited_params("material", {"prompt_override": OLD})["prompt_override"] == OLD
-    assert reference.inherited_params("concept", None) == {}
-
-
-def test_the_description_used_after_an_inherited_override_is_the_asset_one():
-    # Only the one attempt's override is dropped; the description is what a child then paints from.
-    assert concept._description(_sc(NEW), reference.inherited_params("concept", {"prompt_override": OLD})) == NEW
+def test_the_description_is_the_asset_one_unless_an_override_is_given():
+    assert concept._description(_sc(NEW), {}) == NEW
     assert concept._description(_sc(NEW), {"prompt_override": OLD}) == OLD
 
 

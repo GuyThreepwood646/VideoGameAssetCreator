@@ -25,7 +25,7 @@ the picture's (posesearch's edge term, EDGE_MIN), since from above one box's out
 What it cannot see: the back and the sides (the picture shows one side), anything hidden behind a limb in the picture,
 the normal, metal and roughness maps, and lighting. A picture that is itself shaded is compared as shaded.
 
-Also here: texture_checks_for(), two report-only quality checks (severity warn, so they never block a run):
+Also here: fidelity_checks(), two report-only quality checks (severity warn, so they never block a run):
 texture_sharp and texture_colour_matches_picture; and speckle_check(), texture_speckle (warn): the colour texture's
 hue scattered over small areas (a rainbow speckle), measured on the texture alone.
 """
@@ -556,33 +556,6 @@ def _yaw_apart(a: float, b: float) -> float:
     return min(d, 360 - d)
 
 
-def save_comparison(result: dict[str, Any], dest: Path | str) -> Path | None:
-    """Contact sheet: the render, the fitted picture, and a 1:1 crop of each around the middle of the figure."""
-    im = result.get("_images")
-    if not im:
-        return None
-    rm = im["render_mask"] | im["picture_mask"]
-    ys, xs = np.nonzero(rm)
-    cy, cx = int(np.median(ys)), int(np.median(xs))
-    s = im["render"].shape[0]
-    half = 160
-    y0 = int(np.clip(cy - half, 0, s - 2 * half))
-    x0 = int(np.clip(cx - half, 0, s - 2 * half))
-    cell = 512
-    tiles = []
-    for key in ("render", "picture"):
-        full = Image.fromarray(face.to_uint8(im[key])).resize((cell, cell), Image.LANCZOS)
-        crop = Image.fromarray(face.to_uint8(im[key][y0:y0 + 2 * half, x0:x0 + 2 * half])).resize((cell, cell), Image.NEAREST)
-        tiles.append((full, crop))
-    sheet = Image.new("RGB", (cell * 2, cell * 2))
-    for col, (full, crop) in enumerate(tiles):
-        sheet.paste(full, (col * cell, 0))
-        sheet.paste(crop, (col * cell, cell))
-    Path(dest).parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(dest)
-    return Path(dest)
-
-
 # --- whether step 2 redrew the picture ------------------------------------------------------------------------
 
 # The step 1 picture's outline against step 2's drawn front, each cropped to its figure and scaled to one height: below
@@ -659,15 +632,6 @@ def fidelity_checks(result: dict[str, Any]) -> list[dict[str, Any]]:
     else:
         out.append(quality.not_measured(names[1][0], names[1][1], "the picture and the model had no overlap to compare"))
     return out
-
-
-def texture_checks_for(glb: Path | str, picture: Path | str | np.ndarray | Image.Image, base_color: Path | str | None = None) -> list[dict[str, Any]]:
-    """The two report-only checks for a model and its picture, or [] when they cannot be measured (no picture cut-out, no
-    texture, a poor silhouette fit, or any failure here: a measure must never break a stage)."""
-    try:
-        return fidelity_checks(score(glb, picture, base_color, views=False))
-    except Exception:  # noqa: BLE001
-        return []
 
 
 STAGE_KEYS = ("yaw", "tilt", "lens", "edge_term", "wide_fit_refused", "silhouette_iou", "fit_ok", "ssim", "delta_e", "delta_l", "delta_chroma", "sharpness_ratio",

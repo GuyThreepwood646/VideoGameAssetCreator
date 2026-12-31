@@ -37,7 +37,6 @@ MIN_SUBJECT_PX = 400  # the 3D builder reads about 500 px; smaller loses detail
 # check offers "Upscale it" (stages/concept.upscale) to UPSCALE_TARGET_PX.
 DETAIL_SUBJECT_PX = 860
 UPSCALE_TARGET_PX = 930
-ARMS_GAP_SHARE = 0.2  # share of the shoulder-to-hip rows with an arm clear of the body
 TPOSE_RATIO = 2.5  # arm span over waist width that counts as arms held out
 EVEN_LIGHT_MAX = 0.25  # brightness change across a material photo, 0 to 1
 DETAIL_RATIO_MAX = 2.0  # finer detail on one side than the other
@@ -114,7 +113,7 @@ def component_boxes(mask: np.ndarray) -> list[tuple[int, int, int, int, int]]:
 
 def group_parts(boxes: list[tuple[int, int, int, int, int]], gap: float) -> list[int]:
     """Areas of the groups left when parts whose boxes lie within `gap` pixels of each other are joined (union-find).
-    gap 0 leaves every part alone, as components() does."""
+    gap 0 leaves every part alone."""
     n = len(boxes)
     parent = list(range(n))
 
@@ -137,63 +136,6 @@ def group_parts(boxes: list[tuple[int, int, int, int, int]], gap: float) -> list
         r = find(i)
         totals[r] = totals.get(r, 0) + boxes[i][0]
     return sorted(totals.values(), reverse=True)
-
-
-def components(mask: np.ndarray) -> list[int]:
-    """Areas (in pixels) of the 8-connected parts of a boolean mask, largest first."""
-    h, w = mask.shape
-    seen = np.zeros_like(mask, dtype=bool)
-    areas: list[int] = []
-    ys, xs = np.nonzero(mask)
-    for y0, x0 in zip(ys.tolist(), xs.tolist()):
-        if seen[y0, x0]:
-            continue
-        seen[y0, x0] = True
-        q = deque([(y0, x0)])
-        n = 0
-        while q:
-            y, x = q.popleft()
-            n += 1
-            for dy in (-1, 0, 1):
-                yy = y + dy
-                if yy < 0 or yy >= h:
-                    continue
-                for dx in (-1, 0, 1):
-                    xx = x + dx
-                    if 0 <= xx < w and mask[yy, xx] and not seen[yy, xx]:
-                        seen[yy, xx] = True
-                        q.append((yy, xx))
-        areas.append(n)
-    return sorted(areas, reverse=True)
-
-
-def _runs(row: np.ndarray, min_len: int) -> int:
-    """How many stretches of True a row has, ignoring ones shorter than min_len."""
-    padded = np.concatenate(([False], row, [False]))
-    d = np.diff(padded.astype(np.int8))
-    starts, ends = np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]
-    return int(np.sum((ends - starts) >= min_len))
-
-
-def arms_measure(mask: np.ndarray) -> dict[str, float]:
-    """For a standing person's mask: gap_share, the share of rows between the shoulders and the hips (22 to 55
-    percent down from the top of the head) where something stands clear on both sides of the body (three or more
-    stretches across the row), and span_ratio, the widest row near the shoulders over the median waist width."""
-    rows = np.nonzero(mask.any(axis=1))[0]
-    cols = np.nonzero(mask.any(axis=0))[0]
-    if rows.size == 0:
-        return {"gap_share": 0.0, "span_ratio": 0.0}
-    sub = mask[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    h, w = sub.shape
-    min_len = max(1, round(w * 0.01))
-    lo, hi = int(h * 0.22), max(int(h * 0.22) + 1, int(h * 0.55))
-    band = sub[lo:hi]
-    gap_rows = sum(1 for r in band if _runs(r, min_len) >= 3)
-    widths = sub.sum(axis=1)
-    shoulders = widths[int(h * 0.15):max(int(h * 0.15) + 1, int(h * 0.35))]
-    waist = widths[int(h * 0.40):max(int(h * 0.40) + 1, int(h * 0.55))]
-    span = float(shoulders.max()) / max(1.0, float(np.median(waist))) if shoulders.size and waist.size else 0.0
-    return {"gap_share": round(gap_rows / max(1, band.shape[0]), 3), "span_ratio": round(span, 2)}
 
 
 def concept_checks(cutout: Path | str | Image.Image, category: dict[str, Any] | None,

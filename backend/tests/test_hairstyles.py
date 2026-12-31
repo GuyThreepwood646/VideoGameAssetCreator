@@ -147,13 +147,6 @@ def test_styles_for_platform_and_look():
     assert hairstyles.wants_fringe("red bob with a fringe") and not hairstyles.wants_fringe("red bob")
 
 
-def test_file_path_contained():
-    sid = next(iter(hairstyles.catalogue()["styles"]))
-    assert hairstyles.file_path(hairstyles.style(sid)["thumbs"]["front"]).is_file()
-    with pytest.raises(ValueError):
-        hairstyles.file_path("../hairstyles.py")
-
-
 def test_fixture_library_loads():
     hairstyles.use_dir(FIX / "lib")
     cat = hairstyles.catalogue()

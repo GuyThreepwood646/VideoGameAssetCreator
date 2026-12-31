@@ -117,37 +117,6 @@ def curl_axis(side):
     return fdir.cross(n).normalized()
 
 
-def hand_bounds(side, frames_):
-    """World centre and size of the hand over the given frames (evaluated pose)."""
-    hand, fingers = hand_names(side)
-    W = arm.matrix_world
-    pts = []
-    for f in frames_:
-        scene.frame_set(f)
-        bpy.context.view_layer.update()
-        pb = arm.evaluated_get(bpy.context.evaluated_depsgraph_get()).pose.bones
-        for n in [hand] + fingers:
-            if n in pb:
-                pts.append(W @ pb[n].matrix.translation)
-                pts.append(W @ (pb[n].matrix @ Vector((0, pb[n].bone.length, 0))))
-    lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
-    hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
-    return (lo + hi) * 0.5, max((hi - lo).length, 0.05)
-
-
-def _unused_add_camera(side, centre, reach, axis):
-    cam_d = bpy.data.cameras.new(f"cam_{side}")
-    cam_d.type = "ORTHO"
-    cam_d.ortho_scale = reach * 1.6
-    cam = bpy.data.objects.new(f"cam_{side}", cam_d)
-    scene.collection.objects.link(cam)
-    cam.location = centre + axis * reach * 3.0
-    cam.rotation_mode = "QUATERNION"
-    cam.rotation_quaternion = (centre - cam.location).normalized().to_track_quat("-Z", "Z")
-    scene.camera = cam
-    return cam
-
-
 # One fixed camera on the whole figure, in front of it (the body faces -Y, as procanim's forward does on these rigs);
 # each picture is a render region cut around the hand of that frame, so the hand is always in the picture.
 from bpy_extras.object_utils import world_to_camera_view  # noqa: E402

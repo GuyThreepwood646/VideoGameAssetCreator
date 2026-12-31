@@ -62,10 +62,6 @@ def dirv(theta, phi):
     return np.stack([np.sin(t) * np.cos(p), -np.cos(t) * np.cos(p), np.sin(p) * np.ones_like(t)], -1)
 
 
-def elev(u):
-    return np.degrees(np.arcsin(np.clip(nrm(u)[..., 2], -1, 1)))
-
-
 def surf(u, R, h):
     """Point at height h over the ellipsoid R in direction u, and the outward normal there."""
     u = nrm(u)
@@ -413,18 +409,6 @@ def generate(style, params, skull, seed=1):
     extras["front"] = 30.0 if (style in ("bob", "long") and P["fringe"] < 27) else min(P["fringe"], 36.0)
     extras["params"] = P
     return locks, extras
-
-
-def cap_grid(front, ear, cols=24, rows=6):
-    """Directions of the scalp cap: from the top down to just below the hairline, (rows+1, cols)."""
-    th = np.linspace(-180, 180, cols, endpoint=False)
-    lo = hairline(th, front, ear) - 2.5
-    out = np.zeros((rows + 1, cols, 3))
-    for r in range(rows + 1):
-        f = r / rows
-        ph = 90 - (90 - lo) * (f ** 0.9)
-        out[r] = dirv(th, np.maximum(ph, lo)) if r else dirv(th, 89.5)
-    return out
 
 
 # --------------------------------------------------------------------------------------------- mesh

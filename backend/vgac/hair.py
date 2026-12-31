@@ -860,12 +860,6 @@ def lic_paths(pos: np.ndarray, paths: tuple[list[np.ndarray], list[np.ndarray]],
     return acc / wsum
 
 
-def lic(pos: np.ndarray, grid: Grid, F: np.ndarray, cell: float, half_len: float, seed: int, steps: int = 12) -> np.ndarray:
-    """lic_paths over +-half_len metres (the streamlines traced here)."""
-    paths = streamlines(pos, grid, F, half_len / steps, steps)
-    return lic_paths(pos, paths, cell, seed, steps)
-
-
 def normalise(v: np.ndarray) -> np.ndarray:
     s = float(v.std())
     return (v - float(v.mean())) / (s if s > 1e-9 else 1.0)
@@ -1378,15 +1372,6 @@ def face_measures(view: dict[str, Any], info: dict[str, Any]) -> dict[str, Any]:
             "eyes": None if not eyes else [[round(x, 1), round(y, 1)] for x, y in eyes]}
 
 
-def normalise_like(v: np.ndarray) -> np.ndarray:
-    """The strand pattern's scale for the bump (the same normalisation the colour uses: LIC output has a stable
-    spread, so dividing by a fixed typical spread keeps the two offsets comparable)."""
-    return v / LIC_SPREAD
-
-
-LIC_SPREAD = 0.18  # typical standard deviation of lic() output with the defaults (measured), for the bump offsets
-
-
 def glb_replace_normal(glb: Path | str, normal_png: Path | str) -> bool:
     """Swap, in place, the image of the first material's normal map in a GLB (the binary chunk is rebuilt view by
     view, as imaging.glb_replace_images does for the other maps). False when the GLB has no normal map image."""
@@ -1531,46 +1516,3 @@ def before_after_sheet(mesh: dict[str, np.ndarray], before: dict[str, Any], afte
 
 
 # --- creatures: fur (a trial; see docs/HAIR-RESEARCH.md 5.2) -------------------------------------------------------------
-
-
-def find_fur(glb: Path, base_color: Path, seed: int = 0, small_share: float = 0.04) -> dict[str, Any]:
-    """The fur of a four-legged creature: the whole body minus the eyes, nose, mouth and claws. The body's colours
-    are grouped (k-means in Lab, five groups); groups covering under small_share of the surface (dark eyes and nose,
-    pale teeth and claws) are not fur. Returns {found, tris, centres, hair_i (the largest group), skin_i (-1: no
-    skin), fur_groups}."""
-    mesh = face.load_mesh(glb)
-    tex = face.read_rgb(base_color)
-    f = mesh["faces"]
-    v = mesh["verts"]
-    lab = triangle_colours(mesh, tex)
-    area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-    rng = np.random.default_rng(seed)
-    pick = rng.choice(len(f), size=min(len(f), 6000), replace=False, p=area / area.sum())
-    order = np.argsort(lab[pick][:, 0])
-    init = lab[pick][order[len(order) // 2]][None]
-    C = kmeans(lab[pick], init, 5, seed)
-    lbl, _ = nearest_centre(lab, C)
-    share = np.array([area[lbl == j].sum() for j in range(len(C))]) / area.sum()
-    fur_groups = [j for j in range(len(C)) if share[j] >= small_share]
-    tris = np.isin(lbl, fur_groups)
-    main = int(np.argmax(share))
-    # every fur group is painted as fur: the centres are re-ordered so the hair index covers them all (texel_mask
-    # asks for "not skin" on fur triangles)
-    return {"found": bool(tris.sum() > 50), "tris": tris, "centres": C, "hair_i": main, "skin_i": -1,
-            "fur_groups": [int(j) for j in fur_groups], "group_share": [round(float(s), 3) for s in share]}
-
-
-def flow_nose_to_tail(pos: np.ndarray, nrm: np.ndarray, top: float | None = None, bottom: float | None = None,
-                      belly: float = 0.55) -> np.ndarray:
-    """Fur flow: from the nose (+Z, where prep turns the model to face) toward the tail, turning downward on the
-    flanks and running straight down the legs (below `belly` of the height)."""
-    y = pos[:, 1]
-    top = float(y.max()) if top is None else top
-    bottom = float(y.min()) if bottom is None else bottom
-    h = max(top - bottom, 1e-6)
-    rel = (y - bottom) / h
-    legs = face.smoothstep(belly, belly - 0.15, rel)
-    back = np.array([0.0, 0.0, -1.0])
-    down = np.array([0.0, -1.0, 0.0])
-    d = back[None] * (1 - legs)[:, None] + down[None] * (0.35 + 0.65 * legs)[:, None]
-    return tangent(d, nrm)

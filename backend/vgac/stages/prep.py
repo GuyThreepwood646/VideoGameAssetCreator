@@ -92,7 +92,6 @@ OUTLINE_IOU_MIN = 0.92  # outline_kept: lowest outline overlap (IoU) over the vi
 OUTLINE_REGION_MAX = 0.02  # outline_kept: largest lost or filled patch of an outline, as a share of the outline's area
 ALBEDO_CLIPPED_MAX = 0.05  # albedo_range: share of non-metal texels that are pure black (under 4 sRGB) or pure white (over 250)
 ALBEDO_DARK_LOOK_FAULT = 0.5  # in a kept look, more than this share outside 30..240 while darker than the picture fails
-ALBEDO_DARK_NOTE = 0.15  # and the share of dark texels (under 30) over which the passing sentence says so; black cloth and dark hair are not a fault
 METAL_MIXED_MAX = 0.05
 METAL_MIXED_AFTER_FIX_MAX = 0.2  # leftover edge texels after the automatic sharpening (ranger: 0.51 before, 0.11 after)
 # The measured gutter passes at three quarters of the padding asked for (rasterising the pieces costs a texel or so).

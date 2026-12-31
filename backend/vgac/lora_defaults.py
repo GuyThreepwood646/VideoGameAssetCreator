@@ -17,7 +17,6 @@ from typing import Any
 from . import reference
 
 CONCEPT_USE = "addons"
-USES = (CONCEPT_USE, *reference.EDIT_ADDON_KNOBS)
 
 
 def lora_knobs(stage: str, category: str | None) -> list[str]:

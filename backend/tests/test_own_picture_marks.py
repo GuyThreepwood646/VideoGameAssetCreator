@@ -20,7 +20,7 @@ class Step:
     def __init__(self, parent_params: dict, tmp_path, category: str = "prop_rigid"):
         self.parent = SimpleNamespace(id="parent", params=dict(parent_params), files={"image": "image.png"})
         # What the endpoint gives a refine or Fine-tune version before its job runs: the parent's settings.
-        self.version = SimpleNamespace(id="child0000", stage="concept", params=reference.inherited_params("concept", parent_params))
+        self.version = SimpleNamespace(id="child0000", stage="concept", params={k: v for k, v in parent_params.items() if k != "prompt_override"})
         self.asset = SimpleNamespace(prompt="a brass lantern", parts=[], category=category, equipment=None, held_item=None,
                                      style_preset="painted", concept_model=None)
         self.project = SimpleNamespace(style_lock={})

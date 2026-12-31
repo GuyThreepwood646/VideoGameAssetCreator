@@ -213,13 +213,6 @@ def _usable(m: dict[str, Any] | None) -> bool:
     return l <= L_MAX and A_RANGE[0] <= a <= A_RANGE[1] and B_RANGE[0] <= b <= B_RANGE[1] and m["end"] < ZONE - 0.03 and m["area"] < 0.05
 
 
-def compare(back: Path | str, front: Path | str, left: Path | str, right: Path | str) -> dict[str, Any] | None:
-    """The back view's hair against the front and side views', or None when there is nothing to compare (see the module
-    note). The result: ok, end_gap (positive: the back's hair ends higher than the sides'), width_ratio (None when the hair
-    is not loose) and the numbers behind them."""
-    return compare_with_reason(back, front, left, right)[0]
-
-
 NOT_MEASURED = {
     "pictures": "a picture of this view or of the front or a side could not be read",
     "colour": "the hair's colour could not be told apart from the skin, a hat, a hood or the clothes in every view",

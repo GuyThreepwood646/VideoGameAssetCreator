@@ -42,7 +42,6 @@ FLAT_RATIO = 0.1  # depth over width under this: a flat board
 WIDTH_RANGE = (0.85, 1.15)  # the scaled head's width over the body head's (the knight: 0.97)
 BODY_SPAN = 0.2  # side camera for a full figure: the top fifth of its height (head, neck, collar)
 HEAD_SPAN = 0.7  # side camera for a head-and-shoulders build
-JAW_KEEP = 0.03  # the new head keeps everything from this share of the top-to-chin height above the chin
 SKIN_AB_TOL = 11.0  # skin: within this colour distance (Lab a and b) of the nose's colour...
 SKIN_L_TOL = 30.0  # ...and this much lighter or darker (light and shade); pale skin and polished silver differ in colour
 # far more than in lightness (the live knight: skin 65, 14, 17 against silver about 70, 0, 2)

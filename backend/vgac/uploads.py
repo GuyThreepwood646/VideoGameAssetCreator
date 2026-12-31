@@ -151,8 +151,3 @@ def flatten(img: Image.Image, background: tuple[int, int, int] = (235, 235, 235)
     bg = Image.new("RGB", img.size, background)
     bg.paste(img, mask=img.getchannel("A"))
     return bg
-
-
-def describe(img: Image.Image) -> dict[str, object]:
-    """What the app records about an upload: size and whether it has see-through pixels. No metadata is kept."""
-    return {"size": list(img.size), "transparent": img.mode == "RGBA"}

@@ -93,11 +93,6 @@ def offered(category: str, look: str | None, answer: str) -> bool:
     return bool(look) and look in (_complete(category).get(answer) or [])
 
 
-def offers_any(category: str) -> bool:
-    c = _complete(category)
-    return any(c.get(k) for k in ANSWERS)
-
-
 def public(c: dict[str, Any]) -> dict[str, Any] | None:
     """GET /api/categories' `complete`: the lists and chips, or None when the category has no key."""
     comp = c.get("complete")

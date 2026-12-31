@@ -363,9 +363,6 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
                                                    "technical": "hero_face_esrgan: ESRGAN upscale of the painted head in stages/face_detail.py, only when the head source is a painting"}},
 }
 
-# Plain names of the LoRA strength steps (the LoRAs list in Advanced).
-STRENGTH_LABELS = {"off": "Off", "subtle": "Subtle", "normal": "Normal", "strong": "Strong"}
-
 # --- Check contract (docs/GREAT-ASSETS-PLAN.md 2.1) -------------------------------------------------------------
 #
 # Each entry: severity ("block" or "warn"); ok and fail, the sentence for each outcome (a format string, or a
@@ -1905,22 +1902,6 @@ def describe_check(c: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def grid_finish_line(metrics: dict[str, Any]) -> dict[str, Any] | None:
-    """The finish card's grid line for scenery (plan 2.4, 3.8 B), for finish_lines to place in the category slot:
-    {id, text, state, term}, or None when the prep metrics have no grid."""
-    m = metrics or {}
-    if m.get("grid_m") is None:
-        return None
-    grid = format_check_text("{g:m}", {"g": m["grid_m"]})
-    if m.get("grid_fit", True):
-        return {"id": "grid", "text": f"Snaps to a {grid} m grid, pivot on the corner, ready for baked lighting.", "state": "ok", "term": "grid"}
-    if m.get("grid_chosen") is False:
-        return {"id": "grid", "text": "Stands on its own, pivot on the corner, ready for baked lighting; not set on a grid.",
-                "state": "ok", "term": "grid"}
-    return {"id": "grid", "text": f"Pivot on the corner and ready for baked lighting, but it does not fit the {grid} m grid yet.",
-            "state": "warn", "term": "grid"}
-
-
 # The tileable material category makes images only: these replace the stage estimates for it.
 # A texture-only surface: the picture, then the surface maps and the tile (one run measured 1 min 46 s in all, F4/F13).
 MATERIAL_ESTIMATES = {"concept": 50, "turnaround": 0, "mesh": 40, "prep": 5, "rig": 1, "export": 5}
@@ -1989,7 +1970,6 @@ def param_help(name: str) -> dict[str, Any]:
 
 SEED_OTHER_CARD = ("The graphics card that made the version this repeats is turned off or cannot do this work now, so another card "
                    "made this one. A different card gives a different result from the same seed.")
-BUILT_ON_LABEL = "Built on"
 
 
 # --- Rigging with no card: a rig that needs a card fails at once when no card that is on can rig (pipeline.submit) ---

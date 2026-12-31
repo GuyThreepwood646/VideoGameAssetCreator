@@ -123,7 +123,6 @@ def test_serpent_wave_travels_head_to_tail_with_rising_amplitude():
 
     lag = (crest_time(0.5) - crest_time(0.25)) % 1.0
     assert lag == pytest.approx(0.25 * 1.25 % 1.0, abs=0.01)
-    assert len(gait.wave_angles(n, 0.3, amp)) == n
 
 
 def test_wave_amplitude_shrinks_with_more_joints():

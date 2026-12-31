@@ -489,19 +489,6 @@ class ComfyClient:
         return entry
 
     @staticmethod
-    def outputs_from_history(entry: dict[str, Any]) -> list[dict[str, Any]]:
-        """Flatten every output file reference (images, gltf, mesh, files) from a history entry."""
-        files: list[dict[str, Any]] = []
-        for node_id, out in entry.get("outputs", {}).items():
-            for key, items in out.items():
-                if not isinstance(items, list):
-                    continue
-                for item in items:
-                    if isinstance(item, dict) and "filename" in item:
-                        files.append({"node": node_id, "output_key": key, **item})
-        return files
-
-    @staticmethod
     def images_of(entry: dict[str, Any], node: str | None = None) -> list[dict[str, Any]]:
         outs = entry.get("outputs", {})
         if node is not None:
