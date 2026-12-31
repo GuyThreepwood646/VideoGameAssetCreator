@@ -200,7 +200,7 @@ def test_every_row_has_a_size_a_licence_and_a_state_and_looking_downloads_nothin
     net = Net()
     monkeypatch.setattr(downloader, "default_open", net)
     got = rows(app())
-    assert set(got) == {"pixal3d", "animation_ual1", "item_finder", "creature_clips", "ultra_detail"}
+    assert set(got) == {"pixal3d", "animation_ual1", "item_finder", "creature_clips", "ultra_detail", "d3d_albedo"}
     for r in got.values():
         assert r["licence"] is not None and r["installed"] is False and r["state"] == "idle"
     assert got["creature_clips"]["size"] == len(CLIP) and got["animation_ual1"]["how"] == "zip"

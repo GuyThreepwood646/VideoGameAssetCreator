@@ -43,4 +43,4 @@ platforms:
     lod_reference_height_px: 2160
     lod_screen_heights: [0.3, 0.15, 0.06, 0.015]
     lod_ratios: []
-    defaults: {ultra_detail: true, surface_calm: true}
+    defaults: {surface_calm: true}

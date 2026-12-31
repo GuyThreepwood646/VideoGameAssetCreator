@@ -86,6 +86,8 @@ GRAPH_USES: dict[str, dict[str, tuple[str, bool, str]]] = {
     "pixal3d": {"pixal3d_graph": ("mesh", False, "the Pixal3D four-view model builder")},
     # Ultra Detail (vgac/ultra_detail.py): the clean-up's optional sculpt pass, run on a 3D card; the node is vgac-nodes' own.
     "ultra_detail": {"ultra_detail_graph": ("mesh", False, "the Ultra Detail sculpt pass of the clean-up")},
+    # Direct3D-V3 base colour (vgac/d3d_albedo.py): the clean-up's optional albedo pass, run on a 3D card; vgac-nodes' own node.
+    "d3d_albedo": {"d3d_albedo_graph": ("mesh", False, "the Direct3D-V3 base colour pass of the clean-up")},
     "skintoken": {"rig_graph": ("rig", True, "rigging (SkinToken)")},
     "judge": {"judge_graph": ("judge", False, "the picture review")},
     # Evening out the light (vgac/evenlight.py, vgac/evenfinish.py): a card call of the clean-up too, but Setup asks the
