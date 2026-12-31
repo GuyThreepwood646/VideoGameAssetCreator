@@ -566,12 +566,15 @@ def uv_jacobian(mesh: dict[str, np.ndarray], T: int) -> tuple[np.ndarray, np.nda
     return tu, tv
 
 
-def texel_region(mesh: dict[str, np.ndarray], T: int, tris: np.ndarray) -> dict[str, Any]:
-    """The texels of the triangles in `tris` at texture size T: {ys, xs, tri, pos (n,3), nrm (n,3), tu, tv (n,3)}."""
+def texel_region(mesh: dict[str, np.ndarray], T: int, tris: np.ndarray, geometry: bool = True) -> dict[str, Any]:
+    """The texels of the triangles in `tris` at texture size T: {ys, xs, tri, covered, and with geometry pos (n,3), nrm
+    (n,3), tu, tv (n,3)}. Without geometry the per-texel position, normal and texture directions are not worked out."""
     uvp = face.uv_pixels(mesh["uv"], T)
     ras = face.rasterise(uvp, np.zeros(len(uvp)), mesh["faces"], T, np.nonzero(tris)[0])
     cov = ras["tri"] >= 0
     ys, xs = np.nonzero(cov)
+    if not geometry:
+        return {"ys": ys, "xs": xs, "tri": ras["tri"][cov], "covered": cov}
     pos = face.interpolate(mesh["verts"], mesh["faces"], ras)[cov]
     nrm = face.interpolate(mesh["vnormals"], mesh["faces"], ras)[cov]
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
