@@ -22,6 +22,9 @@ VGACThinMesh: a vertex-clustered copy of a mesh, the texture bake's reference (m
 
 VGACUltraDetailRefine: the clean-up's optional Ultra Detail pass, a dense sculpt of the starter mesh from Direct3D-V3 1.1
 (ultra_detail_node.py; ported from AssetFurnace, Apache-2.0). Its torch code loads only when the node runs.
+
+VGACAlbedoBake: the clean-up's optional Direct3D-V3 base colour, baked onto the game mesh's own UVs (d3d_albedo_node.py;
+vendored from visualbruno/ComfyUI-Direct3D-V3, MIT). Its torch code loads only when the node runs.
 """
 import os
 
@@ -89,7 +92,7 @@ class VGACSaveTrimesh:
 NODE_CLASS_MAPPINGS = {"VGACLoadTrimesh": VGACLoadTrimesh, "VGACSaveTrimesh": VGACSaveTrimesh}
 NODE_DISPLAY_NAME_MAPPINGS = {"VGACLoadTrimesh": "VGAC Load Trimesh", "VGACSaveTrimesh": "VGAC Save Trimesh"}
 
-from . import mesh_thin, trellis_decode, ultra_detail_node  # noqa: E402
+from . import d3d_albedo_node, mesh_thin, trellis_decode, ultra_detail_node  # noqa: E402
 
 NODE_CLASS_MAPPINGS.update(trellis_decode.NODE_CLASS_MAPPINGS)
 NODE_DISPLAY_NAME_MAPPINGS.update(trellis_decode.NODE_DISPLAY_NAME_MAPPINGS)
@@ -99,6 +102,9 @@ NODE_DISPLAY_NAME_MAPPINGS.update(mesh_thin.NODE_DISPLAY_NAME_MAPPINGS)
 
 NODE_CLASS_MAPPINGS.update(ultra_detail_node.NODE_CLASS_MAPPINGS)
 NODE_DISPLAY_NAME_MAPPINGS.update(ultra_detail_node.NODE_DISPLAY_NAME_MAPPINGS)
+
+NODE_CLASS_MAPPINGS.update(d3d_albedo_node.NODE_CLASS_MAPPINGS)
+NODE_DISPLAY_NAME_MAPPINGS.update(d3d_albedo_node.NODE_DISPLAY_NAME_MAPPINGS)
 
 # Refuse foreign Host names (host_guard.py). Node packs load after the server is made and before it starts, so the
 # app's middleware list can still be extended here.

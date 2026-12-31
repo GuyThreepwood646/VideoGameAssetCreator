@@ -460,7 +460,7 @@ export type AdjustParam = {
   // Per-category settings of a knob (prep size_m, 3.2): the axis it measures, its default, the axis word and the
   // question and hint the control shows. Without a categories list the knob applies to the categories listed here.
   by_category?: Record<string, { axis?: 'height' | 'horizontal' | 'longest' | string; default?: number; word?: 'tall' | 'long' | 'across' | string; label?: string; hint?: string }>
-  // Per-platform defaults of a switch (platforms.yaml `defaults`, Max detail turns Ultra Detail and surface_calm on).
+  // Per-platform defaults of a switch (platforms.yaml `defaults`, Max detail turns surface_calm on).
   by_platform?: Record<string, { default?: boolean }>
 }
 

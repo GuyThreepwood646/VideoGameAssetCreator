@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import bodybake, cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, headframe, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, ownhair, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
+from .. import bodybake, cheekfill, creaturemetal, d3d_albedo, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, headframe, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, ownhair, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -456,7 +456,7 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
     # has no texture layout, so it is never the game mesh: it is only the source the normal map is baked from below
     # (blender/prep.py --detail-source), while the other maps still come from the mesh step's own.
     detail_src = None
-    if _switch(params, "ultra_detail", sc.platform, sc.asset.category):
+    if _switch(params, "ultra_detail", sc.platform, sc.asset.category) and _offered("ultra_detail", sc.asset.category):
         from .. import ultra_detail
 
         with steptime.part(sc, "ultra_detail"):
@@ -709,6 +709,14 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final = await remove_light(sc, out, final, hf)
         if cheek is not None:  # after the face and hair passes and the light removal (unless filled before the hair, above)
             final = await fill_cheeks(sc, out, final, cheek)
+        albedo_used = False
+        if _switch(params, "d3d_albedo", sc.platform, sc.asset.category) and _offered("d3d_albedo", sc.asset.category):
+            # Direct3D-V3 base colour (vgac/d3d_albedo.py, trial, off by default): the colour repainted from the front
+            # picture on the same layout, after the face and hair passes and before the eyes, which are set into it. Its
+            # colour carries no painted light, so the light evening below is skipped when it ran.
+            before_albedo = final.get("base_color")
+            final = await steptime.run(sc, "d3d_albedo", albedo_base_colour(sc, out, final, rec))
+            albedo_used = final.get("base_color") != before_albedo
         if eyes_wanted(sc, params):
             if final.get("base_color"):
                 final = await steptime.run(sc, "eyes", add_eyes(sc, out, final, head_yaw, tex, fdm))
@@ -724,6 +732,8 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 sc.set_metrics(even_finish={"used": False, "skipped": "model_bake_applied"})
                 if light_after:
                     sc.set_metrics(light_fix={"ran": False, "skipped": "model_bake_applied"})
+        elif even and albedo_used:
+            sc.set_metrics(even_finish={"used": False, "skipped": "d3d_albedo_applied"})
         elif even and final.get("base_color"):
             if (rec.get("surface") or {}).get("colour_per_face") and sc.category.get("keep_signs"):
                 final, signs = await find_signs(sc, out, final)
@@ -810,6 +820,33 @@ async def fill_cheeks(sc: StageContext, glb: Path, maps: dict[str, Path], cheek:
             maps = {**maps, "base_color": out_png}
     sc.set_metrics(cheek_fill=record)
     return maps
+
+
+async def albedo_base_colour(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any]) -> dict[str, Path]:
+    """The Direct3D-V3 base colour put in place of the current one (kept as base_color_before_albedo), or the maps as
+    they were when the pass skipped or could not be put in place (metrics.d3d_albedo says why). When the hair has its
+    own material, the hair keeps the clean-up's colour, so the body and the hair texture still agree."""
+    flat = bool((rec.get("surface") or {}).get("colour_per_face"))
+    new = await d3d_albedo.bake_for_prep(sc, glb, maps.get("base_color"), flat_look=flat)
+    if new is None:
+        return maps
+    before = sc.dir / "d3d_albedo" / "base_color_before.png"
+    try:
+        await asyncio.to_thread(shutil.copyfile, maps["base_color"], before)
+        layout = sc.file("hair_layout")
+        kept = await asyncio.to_thread(d3d_albedo.keep_hair, glb, before, new, layout) if layout is not None else 0
+        replaced = await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=new)
+    except Exception as e:  # noqa: BLE001  (an optional pass never fails the clean-up)
+        d3d_albedo.skip(sc, "failed", error=str(e)[:300])
+        return maps
+    if replaced is False:
+        d3d_albedo.skip(sc, "failed", error="the model's base colour could not be replaced")
+        return maps
+    if kept:
+        sc.set_metrics(d3d_albedo={**((sc.version.metrics or {}).get("d3d_albedo") or {}), "hair_texels_kept": int(kept)})
+    sc.register("base_color_before_albedo", before)
+    sc.register("base_color", new)
+    return {**maps, "base_color": new}
 
 
 async def fold_eye_tags(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw: float) -> dict[str, Path]:
@@ -1783,6 +1820,14 @@ def prep_triangle_limit(rec: dict[str, Any], mesh_params: dict[str, Any] | None,
     return {"limit": platform, "source": "platform"}
 
 
+def _offered(name: str, category: str | None) -> bool:
+    """Whether the clean-up switch `name` is offered for this kind of asset (its reference categories; all when it lists
+    none), so a value stored for another category, or before the switch was shown, never turns it on."""
+    entry = next((e for e in reference.STAGE_SCHEMAS["prep"] if e["name"] == name), None)
+    cats = (entry or {}).get("categories")
+    return not cats or category in cats
+
+
 def _switch(params: dict[str, Any], name: str, platform: str | None, category: str | None) -> Any:
     """A clean-up switch: the person's setting when given, else the platform's default for this kind of asset
     (reference.prep_defaults), else off. The three older platforms set no defaults, so their answers do not change."""
@@ -2434,6 +2479,7 @@ async def judge(sc: StageContext) -> None:
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
     checks += ultra_detail.checks(m)
+    checks += d3d_albedo.checks(m)
     checks += facedrift.check(m.get("face_after_light"))
     from .mesh import fidelity_checks
 

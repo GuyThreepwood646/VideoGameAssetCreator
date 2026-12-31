@@ -136,6 +136,7 @@ HEADLINES.update({
     "painted_share": "Little of the model was painted from the picture",
     "paint_even": "The light was not evened out in the model's colours",
     "ultra_detail": "Ultra Detail did not run",
+    "d3d_albedo": "The base colour repaint from the front picture did not run",
     "wheels_left": "Wheels were found on a floating vehicle",
     "uv_transfer_offset": "Some texture pieces may sit on the wrong part of the model",
     "slivers": "Many triangles are long and thin",
