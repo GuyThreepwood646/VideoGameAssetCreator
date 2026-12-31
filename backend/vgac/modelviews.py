@@ -224,6 +224,32 @@ def check_redraw(guide: np.ndarray, picture: np.ndarray, guide_mask: np.ndarray,
 # --- the card job ----------------------------------------------------------------------------------------------------
 
 
+async def _stage_head(client: Any, head_png: Path, staged: str) -> str:
+    """Stage head_png once per (client, base_url/input_dir, path, mtime_ns, size) to avoid redundant uploads."""
+    try:
+        st = head_png.stat()
+    except OSError:
+        return await client.stage_input(head_png, f"{staged}_head.png")
+    base_url = getattr(client, "base_url", None)
+    input_dir = getattr(client, "input_dir", None)
+    key = (base_url, str(input_dir) if input_dir is not None else None, str(head_png.resolve()), st.st_mtime_ns, st.st_size)
+    cache: dict[tuple[Any, ...], str] | None = getattr(client, "_head_png_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(client, "_head_png_cache", cache)
+        except AttributeError:
+            cache = None
+    if cache is not None and key in cache:
+        cached = cache[key]
+        if input_dir is None or (Path(input_dir) / cached).is_file():
+            return cached
+    name = await client.stage_input(head_png, f"{staged}_head.png")
+    if cache is not None:
+        cache[key] = name
+    return name
+
+
 async def redraw(client: ComfyClient, guide_png: Path, dest: Path, *, prompt: str, seed: int, prefix: str,
                  staged: str, head_png: Path | None = None, size: int = SIZE, timeout: float | None = None,
                  on_poll: Callable[[float], None] | None = None) -> Path:
@@ -232,8 +258,8 @@ async def redraw(client: ComfyClient, guide_png: Path, dest: Path, *, prompt: st
     raising) or a time-out takes this prompt, and no other, off the card."""
     names = [await client.stage_input(guide_png, f"{staged}_guide.png")]
     if head_png is not None:
-        names.append(await client.stage_input(head_png, f"{staged}_head.png"))
-    prompt_id = await client.queue_prompt(compose_graph(names, prompt, seed, prefix, size, size))
+        names.append(await _stage_head(client, head_png, staged))
+    prompt_id = await client.queue_prompt(compose_graph(names, prompt, seed, prefix, size, size, zero_negative=True))
     try:
         entry = await client.wait(prompt_id, poll_seconds=1.0, timeout=timeout, on_poll=on_poll)
     except BaseException:
@@ -347,8 +373,10 @@ class Laydown:
                 & (depth <= render.raster.z[yi, xi] + tol) & (cos > self.cos_min))
         inside = face.erode(render.mask if mask is None else mask, self.edge_px)
         w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** self.power, 0.0)
-        self.acc += sp._sample(picture, p[:, 0], p[:, 1]) * w[:, None]
-        self.wsum += w
+        idx = np.flatnonzero(w > 0)
+        if len(idx):
+            self.acc[idx] += sp._sample(picture, p[idx, 0], p[idx, 1]) * w[idx, None]
+            self.wsum[idx] += w[idx]
         return float((w > 0.05).mean())
 
     def apply(self, base: np.ndarray, region: np.ndarray | None = None,

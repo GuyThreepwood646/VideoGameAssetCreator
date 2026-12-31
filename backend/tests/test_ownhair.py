@@ -1134,5 +1134,158 @@ def test_pl412_decimate_mesh_respects_triangle_budget():
     assert float(pv[:, 0].max()) == pytest.approx(0.1, abs=1e-4)
 
 
+# --- PL-424: CPU/RAM optimizations preserve output quality -----------------------------------------------------------
+
+
+def test_pl424_updatable_atlas_matches_full_atlas_after_vertex_move():
+    mesh = _make_grid_patch(np.linspace(-0.1, 0.1, 11), np.linspace(1.4, 1.6, 11), lambda x, y: np.zeros_like(x))
+    at0, refit = ownhair._build_updatable_atlas(mesh, 128)
+    ref0 = sp.Atlas(mesh, 128)
+    assert np.array_equal(at0.idx, ref0.idx)
+    assert np.allclose(at0.pos, ref0.pos)
+    assert np.allclose(at0.nrm, ref0.nrm)
+
+    moved_v = mesh["verts"].copy()
+    moved_v[:, 2] += 0.004 * np.sin(moved_v[:, 0] * 20.0)
+    moved = {
+        **mesh,
+        "verts": moved_v,
+        "vnormals": face.smooth_normals(moved_v, mesh["faces"]),
+    }
+    at1 = refit(moved)
+    ref1 = sp.Atlas(moved, 128)
+    assert np.array_equal(at1.idx, ref1.idx)
+    assert np.array_equal(at1.cover, ref1.cover)
+    assert np.array_equal(at1.cover_ext, ref1.cover_ext)
+    assert np.allclose(at1.pos, ref1.pos)
+    assert np.allclose(at1.nrm, ref1.nrm)
+
+
+def test_pl424_colour_hair_from_paint_skips_full_image_to_lab(monkeypatch):
+    frame = _standard_frame()
+    iod = frame.spacing
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    mesh = _make_grid_patch(
+        np.linspace(-1.0 * iod, 1.0 * iod, 9),
+        np.linspace(eye_y - 1.5 * iod, eye_y + 1.5 * iod, 9),
+        lambda x, y: np.full_like(x, cz - 1.4 * iod),
+        uv_x=(0.25, 0.55), uv_y=(0.25, 0.55),
+        flip_normals=True,
+    )
+    t_size = 128
+    brown = _lab_to_rgb1(24.0, 10.0, 16.0)
+    built_tex = np.full((t_size, t_size, 3), _lab_to_rgb1(42.0, 8.0, 22.0), dtype=np.float64)
+    painted_tex = np.zeros((t_size, t_size, 3), dtype=np.float64)
+    painted_tex[58:96, 32:70] = brown
+    painted_tex[66:72, 42:48] = _lab_to_rgb1(68.0, 12.0, 18.0)
+
+    split = ownhair.HairSplit(
+        mask=np.ones(len(mesh["faces"]), dtype=bool),
+        hair_colour=face.to_lab(built_tex[:1, :1])[0, 0],
+        face_colour=np.array([70.0, 10.0, 15.0]),
+        body_colour=np.array([70.0, 10.0, 15.0]),
+        neighbours=ownhair.triangle_neighbours(mesh["faces"], ownhair.weld_vertices(mesh["verts"])),
+        weld=ownhair.weld_vertices(mesh["verts"]),
+    )
+    at = sp.Atlas(mesh, t_size)
+    op_res = ownhair.build_opacity_map(mesh, built_tex, painted_tex, split, frame, atlas=at)
+
+    lab_shapes: list[tuple[int, ...]] = []
+    orig_to_lab = face.to_lab
+
+    def _spy_to_lab(arr: np.ndarray) -> np.ndarray:
+        lab_shapes.append(arr.shape)
+        return orig_to_lab(arr)
+
+    monkeypatch.setattr(face, "to_lab", _spy_to_lab)
+    col_res = ownhair.colour_hair_from_paint(painted_tex, op_res, at, frame)
+
+    assert col_res.filled_count > 0
+    assert all(s != (t_size, t_size, 3) for s in lab_shapes)
+    assert all(int(np.prod(s[:-1])) < t_size * t_size // 2 for s in lab_shapes)
+    assert float(face.to_lab(col_res.texture[68:70, 44:46])[0, 0, 0]) < 32.0
+
+
+def test_pl424_run_own_hair_works_at_full_texture_size(monkeypatch, tmp_path):
+    from PIL import Image
+    import trimesh
+
+    frame = _standard_frame()
+    cz = float(frame.centre[1])
+    eye_y = frame.eye_y
+
+    bald_head = _make_sphere_mesh((0.0, eye_y, cz), 0.10, n_lat=12, n_lon=16, uv_rect=(0.05, 0.45, 0.05, 0.95))
+    bald_torso = _make_sphere_mesh((0.0, 1.10, cz), 0.20, n_lat=10, n_lon=14, uv_rect=(0.55, 0.95, 0.05, 0.45), scale_y=2.0)
+    bald = _merge_parts([bald_head, bald_torso])
+
+    hair_cap = _make_sphere_mesh((0.0, eye_y + 0.04, cz + 0.01), 0.11, n_lat=12, n_lon=16, uv_rect=(0.55, 0.95, 0.55, 0.95))
+    haired = _merge_parts([bald_head, bald_torso, hair_cap])
+
+    in_size = 512
+    skin_rgb = _lab_to_rgb1(74.0, 12.0, 18.0)
+    torso_rgb = np.array([0.25, 0.35, 0.70], dtype=np.float64)
+    hair_rgb = _lab_to_rgb1(22.0, 9.0, 15.0)
+
+    def _make_tex(hair_c: np.ndarray) -> np.ndarray:
+        tex = np.zeros((in_size, in_size, 3), dtype=np.float64)
+        tex[:, : in_size // 2] = skin_rgb
+        tex[in_size // 2 :, in_size // 2 :] = torso_rgb
+        tex[: in_size // 2, in_size // 2 :] = hair_c
+        return tex
+
+    bald_tex = _make_tex(skin_rgb)
+    built_tex = _make_tex(hair_rgb)
+
+    def _save_glb(mesh_d: dict[str, np.ndarray], tex_rgb: np.ndarray, path):
+        img = Image.fromarray(np.clip(np.round(tex_rgb * 255.0), 0, 255).astype(np.uint8), "RGB")
+        mat = trimesh.visual.material.PBRMaterial(baseColorTexture=img, roughnessFactor=0.8, metallicFactor=0.0)
+        trimesh.Trimesh(
+            vertices=mesh_d["verts"],
+            faces=mesh_d["faces"],
+            vertex_normals=mesh_d["vnormals"],
+            visual=trimesh.visual.TextureVisuals(uv=mesh_d["uv"], material=mat),
+            process=False,
+        ).export(str(path))
+        return path
+
+    haired_glb = _save_glb(haired, built_tex, tmp_path / "haired.glb")
+    bald_glb = _save_glb(bald, bald_tex, tmp_path / "bald.glb")
+    built_png = face.save_rgb(built_tex, tmp_path / "built.png")
+    bald_png = face.save_rgb(bald_tex, tmp_path / "bald.png")
+
+    atlas_sizes: list[int] = []
+    orig_init = sp.Atlas.__init__
+
+    def _spy_init(self, mesh, T, gutter=sp.GUTTER_PX):
+        atlas_sizes.append(int(T))
+        return orig_init(self, mesh, T, gutter)
+
+    monkeypatch.setattr(sp.Atlas, "__init__", _spy_init)
+
+    res = ownhair.run_own_hair(
+        haired_glb,
+        built_png,
+        built_png,
+        bald_glb,
+        bald_png,
+        tmp_path / "out",
+        haired_frame=frame,
+        bald_frame=frame,
+        tex_size=256,
+        include_tail_skin=False,
+    )
+    assert res["ran"] is True
+    # Hair work and the bald atlas stay at the input size (512); only the shipped hair maps shrink to tex_size.
+    assert atlas_sizes == [in_size, in_size]
+    # Output bald base_color keeps full input bald_tex resolution (512x512).
+    with Image.open(res["files"]["base_color"]) as bim:
+        assert bim.size == (in_size, in_size)
+    with Image.open(res["files"]["hair_base_color"]) as him:
+        assert him.size == (256, 256)
+
+
+
 
 

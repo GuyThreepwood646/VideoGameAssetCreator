@@ -969,40 +969,13 @@
         "shift": 3.1
       }
     },
-    "neg": {
-      "class_type": "TextEncodeQwenImageEditPlus",
-      "inputs": {
-        "clip": [
-          "clip",
-          0
-        ],
-        "image1": [
-          "sc",
-          0
-        ],
-        "image2": [
-          "sc2",
-          0
-        ],
-        "image3": [
-          "sc3",
-          0
-        ],
-        "prompt": "",
-        "vae": [
-          "vae",
-          0
-        ]
-      }
-    },
     "negr": {
-      "class_type": "FluxKontextMultiReferenceLatentMethod",
+      "class_type": "ConditioningZeroOut",
       "inputs": {
         "conditioning": [
-          "neg",
+          "posr",
           0
-        ],
-        "reference_latents_method": "index_timestep_zero"
+        ]
       }
     },
     "pos": {
@@ -1195,32 +1168,13 @@
         "shift": 3.1
       }
     },
-    "neg": {
-      "class_type": "TextEncodeQwenImageEditPlus",
-      "inputs": {
-        "clip": [
-          "clip",
-          0
-        ],
-        "image1": [
-          "sc",
-          0
-        ],
-        "prompt": "",
-        "vae": [
-          "vae",
-          0
-        ]
-      }
-    },
     "negr": {
-      "class_type": "FluxKontextMultiReferenceLatentMethod",
+      "class_type": "ConditioningZeroOut",
       "inputs": {
         "conditioning": [
-          "neg",
+          "posr",
           0
-        ],
-        "reference_latents_method": "index_timestep_zero"
+        ]
       }
     },
     "pos": {
@@ -1387,36 +1341,13 @@
         "shift": 3.1
       }
     },
-    "neg": {
-      "class_type": "TextEncodeQwenImageEditPlus",
-      "inputs": {
-        "clip": [
-          "clip",
-          0
-        ],
-        "image1": [
-          "sc",
-          0
-        ],
-        "image2": [
-          "sc2",
-          0
-        ],
-        "prompt": "",
-        "vae": [
-          "vae",
-          0
-        ]
-      }
-    },
     "negr": {
-      "class_type": "FluxKontextMultiReferenceLatentMethod",
+      "class_type": "ConditioningZeroOut",
       "inputs": {
         "conditioning": [
-          "neg",
+          "posr",
           0
-        ],
-        "reference_latents_method": "index_timestep_zero"
+        ]
       }
     },
     "pos": {

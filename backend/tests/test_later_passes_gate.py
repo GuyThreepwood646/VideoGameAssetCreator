@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from PIL import Image
 
@@ -67,10 +68,13 @@ class _FakeContext:
 
 
 def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: bool,
-              category: str = "humanoid", params: dict | None = None, delight: str = "auto") -> tuple[_FakeContext, list[str]]:
+              category: str = "humanoid", params: dict | None = None, delight: str = "auto",
+              mesh_params: dict | None = None, kept_views: list | None = None) -> tuple[_FakeContext, list[Any]]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    calls: list[str] = []
+    calls: list[Any] = []
     sc = _FakeContext(tmp_path, category=category)
+    if mesh_params is not None:
+        sc._mesh_v.params = dict(mesh_params)
     src_glb = tmp_path / "mesh.glb"
     src_glb.write_bytes(b"glTF")
     base_png = tmp_path / "base.png"
@@ -97,7 +101,9 @@ def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: 
     async def fake_srcproject(sc_, glb, maps, p, keep=None, **kw):
         calls.append("srcproject")
         if keep is not None:
-            keep["views"] = [object()]
+            keep["views"] = list(kept_views) if kept_views is not None else [object()]
+            keep["images"] = [None] * len(keep["views"])
+            keep["n_primary"] = len(keep["views"])
             keep["cheek"] = {"gap_share": 0.25, "gap_apart": 15.0, "reason": None, "delta": "fake"}
         return {**maps, "base_color": painted_png}
 
@@ -152,7 +158,11 @@ def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: 
     monkeypatch.setattr(evenfinish, "run", fake_evenfinish)
     monkeypatch.setattr(prep, "fold_eye_tags", _async_passthrough(calls, "eye_fold"))
     monkeypatch.setattr(prep, "attach_own_hair", _async_bool(calls, "own_hair_piece", True))
-    monkeypatch.setattr(prep, "snapshot_own_hair_views", lambda *a: (None, []))
+    def fake_snapshot(glb, views):
+        calls.append(("snapshot_own_hair_views", [getattr(v, "name", None) for v in views]))
+        return (None, [])
+
+    monkeypatch.setattr(prep, "snapshot_own_hair_views", fake_snapshot)
 
     run_params = {"delight": delight, **(params or {})}
     asyncio.run(prep._prep(sc, run_params))
@@ -251,3 +261,38 @@ def test_neither_applied_preserves_face_detail_even_finish_and_lightfix(tmp_path
     assert "even_finish" in calls_env
     assert "light_fix" in calls_env
     assert sc_env.version.metrics["even_finish"] == {"used": False, "why": "card"}
+
+
+def test_own_hair_snapshot_skipped_on_haired_build_and_trimmed_to_head_on_bald_build(tmp_path, monkeypatch):
+    def make_views():
+        hv = srcproject.View("head", 1.0)
+        hv.feather = hv.feather0 = "keep"
+        bv = srcproject.View("picture", 1.0)
+        bv.feather = bv.feather0 = "drop"
+        return hv, bv
+
+    # Haired build (no hair_source='library' and no explicit source): snapshot_own_hair_views is skipped.
+    _, body_v1 = make_views()
+    _, calls_haired = _run_prep(
+        tmp_path / "haired", monkeypatch,
+        body_applied=True, head_applied=True,
+        params={"own_hair_piece": True},
+        mesh_params={"engine": "trellis"},
+        kept_views=[body_v1],
+    )
+    assert not any(isinstance(c, tuple) and c[0] == "snapshot_own_hair_views" for c in calls_haired)
+    assert body_v1.feather is None
+
+    # Bald build (hair_source='library'): non-head views are trimmed once head_bake skips face_detail,
+    # while head views stay alive until snapshot_own_hair_views runs.
+    head_v2, body_v2 = make_views()
+    _, calls_bald = _run_prep(
+        tmp_path / "bald", monkeypatch,
+        body_applied=True, head_applied=True,
+        params={"own_hair_piece": True},
+        mesh_params={"engine": "trellis", "hair_source": "library"},
+        kept_views=[head_v2, body_v2],
+    )
+    snaps = [c[1] for c in calls_bald if isinstance(c, tuple) and c[0] == "snapshot_own_hair_views"]
+    assert snaps == [["head"]]
+    assert body_v2.feather is None

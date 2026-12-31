@@ -362,6 +362,15 @@ def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, cover
     return _from_lab(lr + off * soft)
 
 
+def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
+    """Render a 1-channel (H, W) texture onto `ras` with background 0.0."""
+    img = np.zeros(ras.mask.shape, dtype=np.float64)
+    if np.any(ras.mask):
+        uv = ras.uv[ras.mask] * tex.shape[0]
+        img[ras.mask] = sp._sample(tex, uv[:, 0], uv[:, 1])[:, 0]
+    return img
+
+
 async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: np.ndarray, frame: headframe.HeadFrame,
                specs: list[ViewSpec], draw: Draw, folder: Path | None = None,
                region: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
@@ -370,10 +379,16 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
     side = base.shape[0]
     on_head = headframe.head_region(frame, atlas.pos) if region is None else region
     down = mv.Laydown(atlas, power=POWER)
-    hair_tex = np.zeros((side * side, 3))
-    hair_tex[atlas.idx] = hair[:, None]
-    hair_tex = hair_tex.reshape(side, side, 3)
-    work, cover = base, np.zeros(len(atlas.idx))
+    hair_tex = np.zeros((side, side), dtype=np.float64)
+    hair_tex.ravel()[atlas.idx] = hair
+    work = base.copy()
+    work_flat = work.reshape(-1, 3)
+    head_idx = np.flatnonzero(on_head > 0)
+    head_atlas_idx = atlas.idx[head_idx]
+    head_base = work_flat[head_atlas_idx].copy()
+    head_region = on_head[head_idx]
+    cov_tex = np.zeros((side, side), dtype=np.float64)
+    cov_flat = cov_tex.ravel()
     record: dict[str, Any] = {}
     for spec in specs:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
@@ -386,29 +401,30 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         if folder is not None:
             await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
 
-        def lay() -> tuple[np.ndarray, np.ndarray]:
+        def lay() -> None:
             nonlocal picture
             if not spec.front:
-                cov = np.zeros((side * side, 3))
-                cov[atlas.idx] = cover[:, None]
-                cov_px = sp.render_colour(render.raster, cov.reshape(side, side, 3), bg=0.0)[..., 0]
-                hair_px = render.mask & (sp.render_colour(render.raster, hair_tex, bg=0.0)[..., 0] > 0.5)
+                cov_px = _render_scalar(render.raster, cov_tex)
+                hair_px = render.mask & (_render_scalar(render.raster, hair_tex) > 0.5)
                 picture = match_hair(picture, render.image, hair_px, cov_px)
             down.add(render, picture, mv.cutout(picture, render.mask))
-            return down.apply(base, region=on_head, full_at=FULL_AT)
+            head_w = down.wsum[head_idx]
+            head_cov = np.clip(head_w / FULL_AT, 0, 1) * head_region
+            colour = down.acc[head_idx] / np.maximum(head_w, 1e-12)[:, None]
+            work_flat[head_atlas_idx] = head_base * (1.0 - head_cov[:, None]) + colour * head_cov[:, None]
+            cov_flat[head_atlas_idx] = head_cov
 
-        work, cover = await asyncio.to_thread(lay)
+        await asyncio.to_thread(lay)
 
-    def fill() -> tuple[np.ndarray, int]:
-        flat = work.reshape(-1, 3).copy()
-        col = flat[atlas.idx]
+    def fill() -> tuple[np.ndarray, int, int]:
+        col = work_flat[atlas.idx]
         seen = np.clip(down.wsum / FULL_AT, 0, 1)
         need = np.nonzero((on_head > 0.5) & (seen < 0.5))[0]
         have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
         n = _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
         parting = darken_parting(col, atlas, hair & (on_head > 0.5), frame, FILL_REACH_M / real_scale(mesh))
-        flat[atlas.idx] = col
-        return flat.reshape(work.shape), n, parting
+        work_flat[head_atlas_idx] = col[head_idx]
+        return work, n, parting
 
     out, filled, parting = await asyncio.to_thread(fill)
     return out, {"views": record, "texels_filled": filled, "parting_texels": parting}
