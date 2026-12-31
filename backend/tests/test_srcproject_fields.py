@@ -331,3 +331,51 @@ def test_a_compose_that_raises_leaves_no_cells_on_the_atlas(layout, monkeypatch)
     with pytest.raises(RuntimeError, match="stopped"):
         srcproject.compose(a, [], [], 1, base)
     assert not hasattr(a, "cells")
+
+
+def test_chunked_work_gives_the_bytes_of_one_whole_call(monkeypatch):
+    """compose's lookups run by chunks on threads; every number must be that of the whole call."""
+    monkeypatch.setattr(srcproject, "CHUNK", 64)
+    rng = np.random.default_rng(3)
+    img = rng.random((37, 41, 3))
+    x, y = rng.random((2, 1001, 1)) * 45 - 2
+    a, b, k = rng.random((1001, 3)), rng.random((1001, 3)), rng.random(1001)
+
+    def work():
+        return [srcproject.catmull(img, x, y), srcproject._sample(img, x[:, 0], y[:, 0]), srcproject._sample(img, a[:, :2] * 40, a[:, 1:] * 36),
+                srcproject._lab(a), srcproject._smoothstep(0.2, 0.7, k), srcproject._mix(a, b, k),
+                srcproject.apply_head_tone(a, srcproject.HeadTone(np.array([-0.1, 0.05, 0.0]), np.array([0.6, 0.5, 0.4])))]
+
+    whole = work()
+    with srcproject.chunked():
+        parts = work()
+    for one, many in zip(whole, parts):
+        assert one.dtype == many.dtype and one.shape == many.shape and one.tobytes() == many.tobytes()
+
+
+def test_chunk_threads_are_used_only_inside_chunked(monkeypatch):
+    monkeypatch.setattr(srcproject, "CHUNK", 4)
+    calls = []
+
+    def fn(s):
+        calls.append(s)
+        return np.arange(10.0)[s]
+
+    srcproject.by_chunks(fn, 10)
+    assert calls == [slice(None)]
+    calls.clear()
+    with srcproject.chunked():
+        assert srcproject.by_chunks(fn, 10).tolist() == list(range(10))
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("cell", [0.05, 0.004])
+def test_cells_from_marked_cells_equal_those_from_every_texel(monkeypatch, cell):
+    rng = np.random.default_rng(5)
+    atlas = SimpleNamespace(pos=rng.random((3000, 3)) * np.array([1.0, 1.8, 0.4]))
+    monkeypatch.setattr(srcproject, "BRICKS_FROM", 1000)
+    marked = srcproject._Cells(atlas, cell)
+    monkeypatch.setattr(srcproject, "CELLS_MARKED", 0)
+    plain = srcproject._Cells(atlas, cell)
+    assert (marked.bricks is None) == (plain.bricks is None)
+    assert marked.size == plain.size and marked.flat.tobytes() == plain.flat.tobytes()
