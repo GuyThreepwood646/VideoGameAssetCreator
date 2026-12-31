@@ -13,6 +13,8 @@ thigh, calf, foot or toe bones). Bone lengths, the rest mesh and the animation a
    unconditional trial at HALF 0.10 raised leg stretch on five of eight rigs; the gate keeps rigs with their own shin
    bone untouched. --gate 0 turns the gate off and --half decides.
 3. Influences: every zone vertex keeps its four largest weights and the rest are normalised to sum 1.
+The copies a texture seam splits a vertex into are worked on as one (seam_groups) and get the same weights, so the seam
+does not open when the leg bends.
 
 Everything above main() is plain numpy so the backend tests can run it without Blender.
 """
@@ -26,6 +28,7 @@ LEG_MASS_MIN = 0.05  # share of a vertex's weight on leg bones from which it is 
 MAX_INFLUENCES = 4
 AUTO_BLEND = 1.0  # where the gate fires, the leg weights below the hip are this share automatic (bone heat) and the rest raw
 MAX_CHANGE = 0.3  # a smoothed row whose weights moved by more than this (sum of absolute changes) keeps its own
+SEAM_TOL = 0.02  # vertices at one place are one seam-split vertex when their weights differ by at most this (half the L1 difference)
 # Knee gate: the knee re-split runs only on a rig whose own shin share is under GATE_SHIN_SHARE. The shin share is the mean
 # calf weight of the leg-zone vertices from GATE_BAND of the body height below the knee up to the knee, measured on the
 # rig's own weights before this pass. A shin share well under one half means the shin is weighted to the thigh; the
@@ -203,12 +206,63 @@ def auto_legs(W, auto, zone, z, hip_z, leg_cols, blend=AUTO_BLEND):
     return W, int(len(rows)), empty
 
 
+def seam_groups(co, W, tol=SEAM_TOL):
+    """Group number per vertex: the copies a UV or normal seam splits a vertex into (same place, weights within `tol`,
+    half the sum of absolute differences) share one. Copies that already carry different weights stay apart."""
+    key = np.round(np.asarray(co, dtype=float) / 1e-5).astype(np.int64)
+    _, place = np.unique(key, axis=0, return_inverse=True)
+    out = np.zeros(len(key), dtype=int)
+    heads = {}  # place -> [(first vertex, group)]
+    count = 0
+    for v, at in enumerate(place.ravel()):
+        for first, grp in heads.setdefault(int(at), []):
+            if 0.5 * np.abs(W[v] - W[first]).sum() <= tol:
+                out[v] = grp
+                break
+        else:
+            heads[int(at)].append((v, count))
+            out[v] = count
+            count += 1
+    return out
+
+
 def run_numpy(W, edges, z, names, knee_z, height, passes=4, alpha=0.5, band=0.03, half=0.0, keep_dominant=True,
-              max_change=MAX_CHANGE, gate=0.0, hip_z=None, auto_provider=None):
+              max_change=MAX_CHANGE, gate=0.0, hip_z=None, auto_provider=None, co=None):
     """The whole pass on arrays. names: one bone name per column. Returns (W, report dict).
     gate: where the rig's own shin share is under this value, the leg chain below the hip is re-weighted from the
     automatic (bone heat) weights that auto_provider() returns (AUTO_BLEND); 0 means the gate is off and `half` decides,
-    as before. An auto_provider that returns None leaves the weights unchanged."""
+    as before. An auto_provider that returns None leaves the weights unchanged.
+    co: (V, 3) positions. Given, the copies of a seam-split vertex are worked on as one and all get the same new weights:
+    smoothed apart, the seam would open when the leg bends."""
+    W = np.asarray(W, dtype=float)
+    if co is not None and len(W):
+        grp = seam_groups(co, W)
+        n = int(grp.max()) + 1
+        if n < len(W):
+            cnt = np.bincount(grp, minlength=n).astype(float)
+
+            def mean(a):
+                a = np.asarray(a, dtype=float)
+                out = np.zeros((n,) + a.shape[1:])
+                np.add.at(out, grp, a)
+                return out / cnt.reshape((-1,) + (1,) * (a.ndim - 1))
+
+            eg = grp[np.asarray(edges, dtype=int).reshape(-1, 2)]
+            eg = np.unique(np.sort(eg[eg[:, 0] != eg[:, 1]], axis=1), axis=0).reshape(-1, 2)
+            provider = None
+            if auto_provider is not None:
+                def provider():
+                    auto = auto_provider()
+                    return None if auto is None else mean(auto)
+            Wg = mean(W)
+            Wg2, report = run_numpy(Wg, eg, mean(z), names, knee_z, height, passes=passes, alpha=alpha, band=band,
+                                    half=half, keep_dominant=keep_dominant, max_change=max_change, gate=gate, hip_z=hip_z,
+                                    auto_provider=provider)
+            rows = (np.abs(Wg2 - Wg).sum(axis=1) > 1e-9)[grp]
+            out = W.copy()
+            out[rows] = Wg2[grp[rows]]
+            report["seam_copies"] = int(len(W) - n)
+            return out, report
     kinds = [leg_group_kind(n) for n in names]
     leg_cols = [i for i, k in enumerate(kinds) if k]
     zone = leg_zone(W, leg_cols)
@@ -366,7 +420,7 @@ def main():  # pragma: no cover - runs inside Blender
             hip_z = sum(thigh_z) / len(thigh_z) if thigh_z else None
             W2, rep = run_numpy(W, edges, co[:, 2], vg_names, knee_z, height, passes=passes, alpha=alpha, band=band, half=half,
                                  gate=gate, hip_z=hip_z, auto_provider=lambda o=o: automatic_weights(arm, o, vg_names),
-                                 keep_dominant=keep_dom, max_change=max_change)
+                                 keep_dominant=keep_dom, max_change=max_change, co=co)
             for gi, g in enumerate(o.vertex_groups):
                 g.remove([v.index for v in o.data.vertices])
             for gi, g in enumerate(o.vertex_groups):

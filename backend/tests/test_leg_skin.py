@@ -79,6 +79,29 @@ def test_run_numpy_end_to_end_normalised_and_four_max():
     assert np.allclose(out.sum(axis=1), 1.0)
 
 
+def _seam_strip():
+    """A strip of leg vertices cut by a texture seam at 10: vertex 40 is 10's copy, joined only to the vertices above."""
+    rng = np.random.default_rng(3)
+    V = 40
+    calf = np.clip(np.linspace(1.0, 0.0, V) + rng.normal(0, 0.08, V), 0, 1)
+    W = np.zeros((V, len(NAMES)))
+    W[:, 2], W[:, 1] = calf, 1 - calf                     # a noisy thigh-to-shin blend down one leg
+    W = np.vstack([W, W[10]])
+    z = np.r_[np.linspace(0.0, 0.9, V), np.linspace(0.0, 0.9, V)[10]]
+    co = np.c_[np.zeros(V + 1), np.zeros(V + 1), z]
+    edges = np.array([[i, i + 1] for i in range(V - 1) if i != 10] + [[40, 11]])
+    return W, edges, z, co
+
+
+def test_a_seam_split_vertex_keeps_one_set_of_weights():
+    W, edges, z, co = _seam_strip()
+    apart, _ = ls.run_numpy(W, edges, z, NAMES, knee_z=0.5, height=1.8)
+    assert not np.allclose(apart[10], apart[40])          # smoothed apart, the seam would open
+    out, rep = ls.run_numpy(W, edges, z, NAMES, knee_z=0.5, height=1.8, co=co)
+    assert np.allclose(out[10], out[40]) and rep["seam_copies"] == 1
+    assert np.allclose(out.sum(axis=1), 1.0) and rep["max_influences_after"] <= 4
+
+
 def test_run_numpy_without_a_leg_pair_only_smooths_and_caps():
     W = np.full((4, 2), 0.5)
     edges = np.array([[0, 1], [1, 2], [2, 3]])
