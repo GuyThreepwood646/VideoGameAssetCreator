@@ -26,9 +26,12 @@ def test_the_photo_feature_bar_applies_to_plain_photographic_close_ups_only():
 def test_a_lined_up_check_replaces_the_first_only_when_it_is_better():
     first = {"ok": False, "reason": "likeness", "likeness": 0.05, "feature_score_min": 0.3}
     assert fd.lined_up_better(first, {"ok": True, "likeness": 0.93, "feature_score_min": 0.86})
-    assert fd.lined_up_better(first, {"ok": False, "likeness": 0.88, "feature_score_min": 0.8})
+    assert fd.lined_up_better(first, {"ok": False, "reason": "likeness", "likeness": 0.88, "feature_score_min": 0.8})
     assert not fd.lined_up_better(first, {"ok": False, "likeness": 0.0, "feature_score_min": 0.2})
     assert not fd.lined_up_better(first, None)
+    # a failing line-up never turns a refusal a new seed could cure into one it could not: the retries still happen
+    assert not fd.lined_up_better(first, {"ok": False, "reason": "skin_colour", "likeness": 0.95, "feature_score_min": 0.9})
+    assert not fd.lined_up_better(first, {"ok": False, "reason": "moved", "likeness": 0.95, "feature_score_min": 0.9})
     assert not fd.lined_up_better({"ok": True, "likeness": 0.97, "feature_score_min": 0.9}, {"ok": False, "likeness": 0.99})
 
 

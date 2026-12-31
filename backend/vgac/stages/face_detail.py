@@ -725,11 +725,15 @@ def line_up_drawn(glb: Path, base_color: Path, crop: Path, drawn: Path, dest: Pa
 
 
 def lined_up_better(first: dict[str, Any], lined: dict[str, Any] | None) -> bool:
-    """Whether the lined-up check replaces the first: it passed, or neither did and it is nearer the painted face."""
+    """Whether the lined-up check replaces the first: it passed, or neither did and it is nearer the painted face. A
+    failing one never replaces a first refusal that a new seed could cure with one it could not (retry_wanted), so the
+    remaining draws are still made."""
     if lined is None:
         return False
     if lined.get("ok"):
         return True
+    if retry_wanted(first) and not retry_wanted(lined):
+        return False
     return not first.get("ok") and closeup_score(lined) > closeup_score(first)
 
 
