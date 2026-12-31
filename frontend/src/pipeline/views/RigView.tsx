@@ -11,6 +11,8 @@ import { isMultiPoint, pointTool } from '../../declaredPoints'
 import type { ViewerModel } from '../../viewerTool'
 import { DeclaredPointsPanel, SuggestionBlock, useDeclaredPoints } from './DeclaredPoints'
 import { SoftSpotsPanel } from './SoftSpotsPanel'
+import { modelHeight, softSpotTool } from './softSpotTool'
+import { useEditHistory } from '../../editHistory'
 import { askLabel, canAsk, isRunning, pendingSuggestion, suggestionPoints } from '../../suggestion'
 import { useRef } from 'react'
 import type { Vec3 } from '../../movingRegion'
@@ -170,7 +172,23 @@ export function RigView({ version, category }: { version: Version; category?: st
   const { setPoint, addStiffPoint, pending } = dp
   const [viewerModel, setViewerModel] = useState<ViewerModel | null>(null)
   const [markName, setMarkName] = useState<string | null>(null)
-  const [softSpots, setSoftSpots] = useState<SoftSpot[]>([])
+  const [softSpots, setSoftSpotsState] = useState<SoftSpot[]>([])
+  const softSpotsRef = useRef<SoftSpot[]>([])
+  const setSoftSpots = useCallback((next: SoftSpot[]) => {
+    softSpotsRef.current = next
+    setSoftSpotsState(next)
+  }, [])
+  // Undo and redo (Ctrl+Z, Ctrl+Y) for the soft spots: adding, moving, removing and changing them, until they are saved.
+  const { history: softHistory, activate: activateSoft } = useEditHistory()
+  useEffect(() => softHistory.clear(), [version.id, softHistory])
+  const editSoftSpots = useCallback(
+    (label: string, before: SoftSpot[], next: SoftSpot[], key?: string) => {
+      setSoftSpots(next)
+      softHistory.record({ label, key, undo: () => setSoftSpots(before), redo: () => setSoftSpots(next) })
+      activateSoft()
+    },
+    [setSoftSpots, softHistory, activateSoft],
+  )
   const [placingSoft, setPlacingSoft] = useState(false)
   // The bar on top of the 3D view, where the soft-spot controls go while spots are edited (BrushBar.tsx).
   const [softBar, setSoftBar] = useState<HTMLDivElement | null>(null)
@@ -180,12 +198,7 @@ export function RigView({ version, category }: { version: Version; category?: st
   const markTool = useMemo(
     () =>
       placingSoft && viewerModel
-        ? pointTool((p) => {
-            setSoftSpots((prev) => [
-              ...prev,
-              { name: `spot ${prev.length + 1}`, kind: 'flesh', at: [Number(p[0].toFixed(4)), Number(p[1].toFixed(4)), Number(p[2].toFixed(4))], size: 0.12, softness: 0.6 },
-            ])
-          })
+        ? softSpotTool({ height: modelHeight(viewerModel), spots: softSpotsRef, show: setSoftSpots, commit: editSoftSpots })
         : markName && viewerModel
           ? pointTool((p) => {
               if (markKind && isMultiPoint(markKind)) addStiffPoint(markName, p)
@@ -195,7 +208,7 @@ export function RigView({ version, category }: { version: Version; category?: st
               }
             })
           : null,
-    [placingSoft, markName, markKind, viewerModel, setPoint, addStiffPoint],
+    [placingSoft, markName, markKind, viewerModel, setPoint, addStiffPoint, setSoftSpots, editSoftSpots],
   )
   // The stiff regions (WP-69) grown from every stiff point, saved or still pending, drawn over the model before keeping.
   const pointsOf = useCallback(
@@ -287,6 +300,8 @@ export function RigView({ version, category }: { version: Version; category?: st
           version={version}
           spots={softSpots}
           onSpotsChange={setSoftSpots}
+          onSpotsEdit={(label, next, key) => editSoftSpots(label, softSpotsRef.current, next, key)}
+          history={softHistory}
           placing={placingSoft}
           onTogglePlacing={() => {
             setMarkName(null)
@@ -386,18 +401,7 @@ function highlightOf(model: ViewerModel | null, stiffPoints: number[][], groups:
 // Live spherical vertex-influence preview for soft-tissue spots on the 3D viewer.
 function softSpotHighlightOf(model: ViewerModel | null, spots: SoftSpot[]): RegionHighlight[] {
   if (!model || !spots.length) return []
-  let yMin = Infinity
-  let yMax = -Infinity
-  for (const m of model.meshes) {
-    const pos = m.geometry?.getAttribute('position') as THREE.BufferAttribute | undefined
-    if (!pos) continue
-    for (let i = 0; i < pos.count; i++) {
-      const y = pos.getY(i)
-      if (y < yMin) yMin = y
-      if (y > yMax) yMax = y
-    }
-  }
-  const height = Number.isFinite(yMin) && yMax > yMin ? yMax - yMin : 1.8
+  const height = modelHeight(model)
   const out: RegionHighlight[] = []
   for (const m of model.meshes) {
     const pos = m.geometry?.getAttribute('position') as THREE.BufferAttribute | undefined
@@ -413,7 +417,7 @@ function softSpotHighlightOf(model: ViewerModel | null, spots: SoftSpot[]): Regi
       const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3
       const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3
       for (const s of spots) {
-        const r = Math.max(0.02, s.size * height)
+        const r = s.size * height
         const dx = cx - s.at[0]
         const dy = cy - s.at[1]
         const dz = cz - s.at[2]

@@ -4,9 +4,13 @@
 import { useEffect, useState } from 'react'
 import { api, type SoftSpot, type Version } from '../../api'
 import { BrushBar } from './BrushBar'
+import { SIZE_MAX, SIZE_MIN, SIZE_STEP, stepSize } from './softSpotTool'
+import { UndoRedoButtons } from '../../components/UndoRedo'
+import type { EditHistory } from '../../editHistory'
 
 // The solver's own default (softbody/solver.py parse_spots) for a spot saved without one.
 const DEFAULT_SOFTNESS = 0.5
+const sizeText = (size: number) => `${(size * 100).toFixed(1)}%`
 
 function mirrorSpot(spot: SoftSpot): SoftSpot {
   const [x, y, z] = spot.at
@@ -22,6 +26,9 @@ type SoftSpotsProps = {
   version: Version
   spots: SoftSpot[]
   onSpotsChange: (next: SoftSpot[]) => void
+  // A change the person made: one undo step, named by label; changes with the same key in a row merge into one.
+  onSpotsEdit: (label: string, next: SoftSpot[], key?: string) => void
+  history: EditHistory
   placing: boolean
   onTogglePlacing: () => void
   showOverlay: boolean
@@ -31,7 +38,8 @@ type SoftSpotsProps = {
 
 type BarProps = {
   spots: SoftSpot[]
-  onSpotsChange: (next: SoftSpot[]) => void
+  onSpotsEdit: (label: string, next: SoftSpot[], key?: string) => void
+  history: EditHistory
   onDone: () => void
   onSuggest: () => void
   suggesting: boolean
@@ -41,44 +49,53 @@ type BarProps = {
 }
 
 // The editing controls in the bar on the 3D view: a click on the model adds a spot while this is open.
-function SoftBar({ spots, onSpotsChange, onDone, onSuggest, suggesting, busy, showOverlay, onToggleOverlay }: BarProps) {
-  const updateSpot = (idx: number, patch: Partial<SoftSpot>) => onSpotsChange(spots.map((s, i) => (i === idx ? { ...s, ...patch } : s)))
+function SoftBar({ spots, onSpotsEdit, history, onDone, onSuggest, suggesting, busy, showOverlay, onToggleOverlay }: BarProps) {
+  const updateSpot = (idx: number, what: string, patch: Partial<SoftSpot>) =>
+    onSpotsEdit(`change ${what} of ${spots[idx].name}`, spots.map((s, i) => (i === idx ? { ...s, ...patch } : s)), `${idx}:${what}`)
   return (
     <div className="brush-bar-inner" data-testid="soft-bar">
       <div className="brush-bar-row">
         <button type="button" className="btn" onClick={onDone}>
           Done editing
         </button>
+        <UndoRedoButtons history={history} />
         <button type="button" className="btn" disabled={busy} onClick={onSuggest}>
           {suggesting ? 'Scanning...' : 'Suggest spots'}
         </button>
         <label className="brush-check">
           <input type="checkbox" checked={showOverlay} onChange={onToggleOverlay} /> Highlight on the model
         </label>
-        <span className="small muted">Click the model to add a spot.</span>
+        <span className="small muted">Click the model to add a spot. Drag a spot's centre to move it.</span>
       </div>
       {spots.map((spot, idx) => {
         const softness = spot.softness ?? DEFAULT_SOFTNESS
         return (
           <div key={idx} className="brush-bar-row">
-            <input type="checkbox" checked={spot.applied !== false} onChange={(e) => updateSpot(idx, { applied: e.target.checked, reason: undefined })} aria-label={`Apply ${spot.name}`} />
-            <input type="text" value={spot.name} onChange={(e) => updateSpot(idx, { name: e.target.value })} style={{ width: 120 }} aria-label="Spot name" />
-            <select value={spot.kind} onChange={(e) => updateSpot(idx, { kind: e.target.value })} aria-label="Spot kind">
+            <input type="checkbox" checked={spot.applied !== false} onChange={(e) => updateSpot(idx, 'whether it is used', { applied: e.target.checked, reason: undefined })} aria-label={`Apply ${spot.name}`} />
+            <input type="text" value={spot.name} onChange={(e) => updateSpot(idx, 'the name', { name: e.target.value })} style={{ width: 120 }} aria-label="Spot name" />
+            <select value={spot.kind} onChange={(e) => updateSpot(idx, 'the kind', { kind: e.target.value })} aria-label="Spot kind">
               <option value="flesh">flesh</option>
               <option value="hanging">hanging</option>
             </select>
-            <label className="brush-range" title="How much of the model around the spot moves.">
-              Size {spot.size.toFixed(2)}
-              <input type="range" min={0.05} max={0.25} step={0.01} value={spot.size} onChange={(e) => updateSpot(idx, { size: Number(e.target.value) })} aria-label={`Size of ${spot.name}`} />
-            </label>
+            <span className="brush-size" role="group" aria-label={`Size of ${spot.name}`} title="How much of the model around the spot moves, as a share of the model's height.">
+              Size
+              <button type="button" className="btn brush-step" disabled={spot.size <= SIZE_MIN} onClick={() => updateSpot(idx, 'the size', { size: stepSize(spot.size, -1) })} aria-label="Smaller spot">
+                -
+              </button>
+              <input type="range" min={SIZE_MIN} max={SIZE_MAX} step={SIZE_STEP} value={spot.size} onChange={(e) => updateSpot(idx, 'the size', { size: Number(e.target.value) })} aria-label={`Size of ${spot.name}`} />
+              <button type="button" className="btn brush-step" disabled={spot.size >= SIZE_MAX} onClick={() => updateSpot(idx, 'the size', { size: stepSize(spot.size, 1) })} aria-label="Larger spot">
+                +
+              </button>
+              <output className="brush-size-value">{sizeText(spot.size)}</output>
+            </span>
             <label className="brush-range" title="How loose the spot is: low is firm and quick to settle, high swings slowly and freely.">
               Softness {Math.round(softness * 100)}%
-              <input type="range" min={0.1} max={1} step={0.05} value={softness} onChange={(e) => updateSpot(idx, { softness: Number(e.target.value) })} aria-label={`Softness of ${spot.name}`} />
+              <input type="range" min={0.1} max={1} step={0.05} value={softness} onChange={(e) => updateSpot(idx, 'the softness', { softness: Number(e.target.value) })} aria-label={`Softness of ${spot.name}`} />
             </label>
-            <button type="button" className="btn" title="Add a copy on the other side (left and right swapped)" onClick={() => onSpotsChange([...spots, mirrorSpot(spot)])}>
+            <button type="button" className="btn" title="Add a copy on the other side (left and right swapped)" onClick={() => onSpotsEdit(`mirror ${spot.name}`, [...spots, mirrorSpot(spot)])}>
               Mirror L/R
             </button>
-            <button type="button" className="btn" onClick={() => onSpotsChange(spots.filter((_, i) => i !== idx))}>
+            <button type="button" className="btn" onClick={() => onSpotsEdit(`remove ${spot.name}`, spots.filter((_, i) => i !== idx))}>
               Remove
             </button>
             {spot.applied === false && spot.reason && <span className="small muted">Left off: {spot.reason}</span>}
@@ -89,7 +106,7 @@ function SoftBar({ spots, onSpotsChange, onDone, onSuggest, suggesting, busy, sh
   )
 }
 
-export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onTogglePlacing, showOverlay, onToggleOverlay, bar }: SoftSpotsProps) {
+export function SoftSpotsPanel({ version, spots, onSpotsChange, onSpotsEdit, history, placing, onTogglePlacing, showOverlay, onToggleOverlay, bar }: SoftSpotsProps) {
   const [preset, setPreset] = useState<'subtle' | 'bouncy'>('subtle')
   const [solverAvailable, setSolverAvailable] = useState<boolean>(true)
   const [enabled, setEnabled] = useState<boolean>(true)
@@ -120,7 +137,7 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
     setStatus('')
     try {
       const res = await api.suggestSoftSpots(version.id)
-      onSpotsChange(res.spots ?? [])
+      onSpotsEdit('suggest spots', res.spots ?? [])
       setSolverAvailable(res.solver_available)
       setStatus(res.count > 0 ? `Suggested ${res.count} soft spot${res.count === 1 ? '' : 's'}. Adjust them in the bar on the model, then save.` : 'No likely soft spots were found. Click the model to add your own.')
     } catch (e) {
@@ -196,7 +213,8 @@ export function SoftSpotsPanel({ version, spots, onSpotsChange, placing, onToggl
         <BrushBar el={bar}>
           <SoftBar
             spots={spots}
-            onSpotsChange={onSpotsChange}
+            onSpotsEdit={onSpotsEdit}
+            history={history}
             onDone={onTogglePlacing}
             onSuggest={() => void suggest()}
             suggesting={busy === 'suggest'}
