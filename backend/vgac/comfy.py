@@ -129,6 +129,9 @@ def time_limit_for(graph: dict[str, Any], default: float | None) -> float | None
 # starts (jobs.JobQueue._execute) and ComfyClient.queue_prompt adds each prompt to it, so a stop withdraws the job's own
 # prompts and no one else's. None outside a job.
 JOB_PROMPTS: ContextVar[list[tuple["ComfyClient", str]] | None] = ContextVar("vgac_job_prompts", default=None)
+# True once the running job is stopped or moved, for work in a worker thread, which a task cancel does not reach
+# (facemarks). Set by the job queue beside JOB_PROMPTS.
+JOB_STOPPED: ContextVar[Callable[[], bool] | None] = ContextVar("vgac_job_stopped", default=None)
 # Interrupted prompt ids are remembered (bounded) so a second withdraw of the same prompt never sends a second
 # interrupt: by then the prompt may have ended and another client's prompt may be the one running.
 _INTERRUPTED_KEEP = 1000

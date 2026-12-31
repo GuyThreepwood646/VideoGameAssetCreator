@@ -1,6 +1,8 @@
 """Standalone own-hair route for characters whose hair covers the face or hangs past the head.
 
-UNTESTED ON A CARD: wired into stages/prep.py behind clean-up option own_hair_piece (default False), not yet run on a graphics card.
+Wired into stages/prep.py behind clean-up option own_hair_piece (on for humanoids). First card results (PL-434): on hair
+past the shoulders the piece came out cut short, smoothed into a shell, with holes; metrics.own_hair.reach_kept
+records the share of the haired build's hair length a piece keeps.
 
 When hair crosses the face or falls below the head, the bald route paints a clean face without obstructions while the
 character's own hair is split off the haired build, placed on the bald build, refined in colour and shape, and mounted
@@ -2486,6 +2488,21 @@ def _write_hair_glbs(
     scene.add_geometry(hair_tm, node_name="VGAC_Hair", geom_name="VGAC_Hair")
     scene.export(str(with_hair_glb_path))
     _patch_hair_cutout_glb(with_hair_glb_path)
+
+
+def piece_reach(hair_verts: np.ndarray, hair_tris: np.ndarray, body_verts: np.ndarray) -> float | None:
+    """How far down the hair piece reaches as a share of the figure's height from the top, measured like the hair
+    finder's reach (hair.py: the 2nd percentile of the hair triangles' centres), so the two can be compared: the piece is
+    split off the haired build and must keep its length (hair lying on the back and chest cannot be split off)."""
+    hv, bv = np.asarray(hair_verts, dtype=np.float64), np.asarray(body_verts, dtype=np.float64)
+    if len(hair_tris) == 0 or len(bv) == 0:
+        return None
+    ys = np.concatenate([hv[:, 1], bv[:, 1]])
+    top, height = float(ys.max()), float(np.ptp(ys))
+    if height <= 0:
+        return None
+    centres_y = hv[np.asarray(hair_tris, dtype=np.int64)][:, :, 1].mean(axis=1)
+    return (top - float(np.percentile(centres_y, 2))) / height
 
 
 def run_own_hair(

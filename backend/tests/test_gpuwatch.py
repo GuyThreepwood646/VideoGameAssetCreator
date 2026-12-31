@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -98,6 +99,7 @@ def quick(monkeypatch):
     monkeypatch.setattr(gpuwatch, "SAMPLE_SECONDS", 0.01)
     monkeypatch.setattr(jobs, "RELEASE_ESCALATE_SECONDS", 0.05)
     monkeypatch.setattr(jobs, "RELEASE_STOP_SECONDS", 0.05)
+    monkeypatch.setattr(jobs, "RELEASE_UNANSWERED_SECONDS", 0.2)
 
 
 def release(q, after=None):
@@ -327,3 +329,90 @@ def test_the_apps_window_and_the_desktop_are_not_other_programs(monkeypatch, nam
     sampler = object.__new__(gpuwatch.Sampler)
     sampler._engines = {}
     assert sampler.outsider(4) == (None if own else name)
+
+
+class Slow(Engine):
+    """Fails the first `queue_fails` queue reads and `free_fails` unload requests."""
+
+    def __init__(self, name, queue_fails=0, free_fails=0):
+        super().__init__(name)
+        self.queue_fails, self.free_fails = queue_fails, free_fails
+
+    async def queue_state(self):
+        if self.queue_fails:
+            self.queue_fails -= 1
+            raise TimeoutError
+        return await super().queue_state()
+
+    async def free(self, keep_ram: bool = False) -> bool:
+        self.asked.append(keep_ram)
+        if self.free_fails:
+            self.free_fails -= 1
+            return False
+        return True
+
+
+def said(caplog):
+    return " | ".join(r.getMessage() for r in caplog.records)
+
+
+def test_a_slow_engine_is_still_asked_and_asked_again(settings, quick, caplog):
+    caplog.set_level("INFO")
+    class Freeing(Slow):
+        async def free(self, keep_ram: bool = False) -> bool:
+            ok = await super().free(keep_ram)
+            if ok:
+                q._engine_bytes["b"] = 200 * M
+            return ok
+
+    b = Freeing("b", queue_fails=3, free_fails=2)
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    release(q)
+    assert b.asked == [True, True, True] and "released in" in said(caplog)
+
+
+def test_an_engine_that_never_answers_is_given_up_on_aloud_and_not_stopped(settings, quick, caplog):
+    b = Slow("b", queue_fails=10**6, free_fails=10**6)
+    q = make_queue(settings, b=b)
+    q.supervisor = Owner()
+    q._engine_bytes["b"] = 8000 * M
+    release(q)
+    assert len(b.asked) > 2 and q.supervisor.stopped == [] and "does not answer" in said(caplog)
+
+
+def test_a_gone_engine_ends_the_release_aloud(settings, quick, caplog, monkeypatch):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(jobs.psutil, "pid_exists", lambda pid: False)
+    b = Slow("b", queue_fails=10**6, free_fails=10**6)
+    q = make_queue(settings, b=b)
+    q._engine_pids["b"] = {ENGINE}
+    q._engine_bytes["b"] = 8000 * M
+    release(q)
+    assert "engine is gone" in said(caplog)
+
+
+def test_a_first_read_that_failed_still_sees_the_change_of_graph(settings, quick, caplog):
+    caplog.set_level("INFO")
+    b = Slow("b", queue_fails=1)
+    b.queue["queue_running"] = [[0, "drawing"]]
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    release(q, lambda: b.queue.update(queue_running=[[1, "next"]]))
+    assert "released between graphs" in said(caplog)
+
+
+def test_a_refused_cache_drop_is_not_repeated_every_sample(settings, quick):
+    class Refusing(Slow):
+        async def free(self, keep_ram: bool = False) -> bool:
+            self.asked.append(keep_ram)
+            if len(self.asked) > 4:
+                q._engine_bytes["b"] = 200 * M
+            return keep_ram
+
+    b = Refusing("b")
+    q = make_queue(settings, b=b)
+    q._engine_bytes["b"] = 8000 * M
+    start = time.monotonic()
+    release(q)
+    assert b.asked[1:] == [False] * 4 and time.monotonic() - start >= 0.2
