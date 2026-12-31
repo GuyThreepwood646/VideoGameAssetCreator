@@ -239,13 +239,14 @@ def front_paint(atlas: Any, views: list[Any], images: list[np.ndarray]) -> tuple
 # --- 2: the redraws --------------------------------------------------------------------------------------------------
 
 
-def front_camera(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float) -> face.Camera:
+def front_camera(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float,
+                 size: int = modelviews.SIZE) -> face.Camera:
     """The front picture's own camera as the painter placed it, at the redraw's size; else a level camera on the face."""
     for name in FRONT_NAMES:
         for v in views:
             if v.name == name and abs((v.cam.yaw_deg - head_yaw + 180.0) % 360.0 - 180.0) <= FRONT_WITHIN_DEG:
-                return dataclasses.replace(v.cam, size=modelviews.SIZE)
-    return modelviews.figure_camera(mesh, head_yaw)
+                return dataclasses.replace(v.cam, size=size)
+    return modelviews.figure_camera(mesh, head_yaw, size=size)
 
 
 def up_down_wanted(sc: Any) -> bool:
@@ -260,15 +261,17 @@ def up_down_wanted(sc: Any) -> bool:
     return params.get(UP_DOWN_PARAM) is not False
 
 
-def view_cameras(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float) -> list[list[tuple[str, face.Camera]]]:
+def view_cameras(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float,
+                 size: int = modelviews.SIZE) -> list[list[tuple[str, face.Camera]]]:
     """The six redraw cameras in the order they are drawn, by group."""
-    return [[(name, front_camera(mesh, views, head_yaw) if name == "front" else
-              modelviews.figure_camera(mesh, head_yaw + turn)) for name, turn in group] for group in VIEW_GROUPS]
+    return [[(name, front_camera(mesh, views, head_yaw, size) if name == "front" else
+              modelviews.figure_camera(mesh, head_yaw + turn, size=size)) for name, turn in group] for group in VIEW_GROUPS]
 
 
-def up_down_cameras(mesh: dict[str, np.ndarray], head_yaw: float) -> list[tuple[str, face.Camera, bool]]:
+def up_down_cameras(mesh: dict[str, np.ndarray], head_yaw: float,
+                    size: int = modelviews.SIZE) -> list[tuple[str, face.Camera, bool]]:
     """The four 50-degree tilted cameras (above-front, above-back, below-front, below-back) with is_up flag."""
-    return [(name, modelviews.figure_camera(mesh, head_yaw + turn, tilt=tilt), is_up)
+    return [(name, modelviews.figure_camera(mesh, head_yaw + turn, tilt=tilt, size=size), is_up)
             for name, turn, tilt, is_up in UP_DOWN_VIEWS]
 
 
@@ -296,9 +299,14 @@ def keep(render: modelviews.Render, redrawn: np.ndarray, metal_map: np.ndarray,
     return Redraw(render, img, modelviews.cutout(redrawn, render.mask))
 
 
+def _edge_px(at_base: int, redraws: list[Redraw]) -> int:
+    """Laydown's edge margin at the redraws' own size."""
+    return modelviews.px(at_base, redraws[0].render.camera.size) if redraws else at_base
+
+
 def lay(atlas: Any, base: np.ndarray, redraws: list[Redraw], head: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """B: the redraws laid straight on base, off the head (head: per texel, 1 on it). Returns (texture, cover)."""
-    down = modelviews.Laydown(atlas)
+    down = modelviews.Laydown(atlas, edge_px=_edge_px(2, redraws))
     for r in redraws:
         down.add(r.render, r.picture, r.mask)
     return down.apply(base, region=1.0 - head)
@@ -312,7 +320,8 @@ def lay_up_down(atlas: Any, base: np.ndarray, up_redraws: list[Redraw], down_red
     covs: list[np.ndarray] = []
     for views_side, is_up in ((up_redraws, True), (down_redraws, False)):
         if views_side:
-            down = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN, edge_px=UP_DOWN_EDGE_PX)
+            down = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                      edge_px=_edge_px(UP_DOWN_EDGE_PX, views_side))
             for r in views_side:
                 down.add(r.render, r.picture, r.mask)
             work, cov = down.apply(work, region=modelviews.facing(atlas.nrm, up=is_up) * off_head, full_at=UP_DOWN_FULL_AT)
@@ -623,6 +632,8 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     out_dir = sc.dir / "bodybake"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    size = modelviews.HIRES_BODY_SIZE if modelviews.wants_hires(sc) else modelviews.SIZE
+
     def prepare() -> dict[str, Any] | str:
         mesh = face.load_mesh(glb)
         if mesh is None:
@@ -647,7 +658,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
         face.save_rgb(head_pic, head_png)
         return {"mesh": mesh, "frame": frame, "a": a, "atlas": atlas, "head": head, "toned": flat.reshape(base.shape),
                 "metal": metal_map, "tone": tone, "head_png": head_png,
-                "cameras": view_cameras(mesh, kept["views"], head_yaw)}
+                "cameras": view_cameras(mesh, kept["views"], head_yaw, size)}
 
     sc.progress(None, "Toning the model's colour")
     # The eyes of the head picture are found as the painter found them (its finders are only set while it runs).
@@ -680,7 +691,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     up_down_seconds = 0.0
     card = 0.0
     off_head = 1.0 - head
-    level_down: modelviews.Laydown | None = modelviews.Laydown(atlas)
+    level_down: modelviews.Laydown | None = modelviews.Laydown(atlas, edge_px=modelviews.px(2, size))
     level_dirty = False
     b_level = s["toned"]
     b = s["toned"]
@@ -721,12 +732,14 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
 
         if redraws and up_down_ran:
             up_down_started = time.monotonic()
-            up_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN, edge_px=UP_DOWN_EDGE_PX)
-            down_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN, edge_px=UP_DOWN_EDGE_PX)
+            up_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                             edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
+            down_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                               edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
             up_mask = modelviews.facing(atlas.nrm, up=True) * off_head
             down_mask = modelviews.facing(atlas.nrm, up=False) * off_head
             b_after_up = b_level
-            for name, cam, is_up in up_down_cameras(mesh, head_yaw):
+            for name, cam, is_up in up_down_cameras(mesh, head_yaw, size):
                 sc.ctx.check_cancelled()
                 sc.progress(None, f"Redrawing the model, {name}")
                 render = await heavywork.to_thread(modelviews.render_view, mesh, b, cam)
@@ -795,7 +808,8 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=path)
     sc.register("base_color", path)
     kept["body"] = Body(redraws, s["frame"], up_redraws, down_redraws)
-    sc.set_metrics(**{PARAM: {"applied": True, "views": views, "tone": s["tone"], **info, "card_seconds": round(card, 1),
+    sc.set_metrics(**{PARAM: {"applied": True, "views": views, "tone": s["tone"], **info, "redraw_size": size,
+                              "card_seconds": round(card, 1),
                               "seconds": round(time.monotonic() - started, 1)}})
     return {**current, "base_color": path}
 

@@ -344,3 +344,29 @@ def test_redraw_caches_head_png_upload_across_views(tmp_path):
     asyncio.run(mv.redraw(client, guide, tmp_path / "out_right.png", prompt="p", seed=11,
                           prefix="x/right", staged="vgac_v_right", head_png=head, size=16))
     assert len([c for c in client.staged_calls if c[0] == head]) == 2
+
+
+def test_full_size_references_keep_order_and_leave_1024_alone():
+    from vgac.graphs.qwen_edit import compose_graph
+
+    plain = compose_graph(["a.png", "b.png"], "p", 1, "x", 1024, 1024, zero_negative=True)
+    assert compose_graph(["a.png", "b.png"], "p", 1, "x", 1024, 1024, zero_negative=True, ref_size=1024) == plain
+    g = compose_graph(["a.png", "b.png"], "p", 1, "x", 1536, 1536, zero_negative=True, ref_size=1536)
+    assert g["sc"]["inputs"]["megapixels"] == 2.25 and g["sc2"]["inputs"]["megapixels"] == 1.0
+    assert "vae" not in g["pos"]["inputs"]
+    assert g["enc1"]["inputs"]["pixels"] == ["sc", 0] and g["enc2"]["inputs"]["pixels"] == ["sc2", 0]
+    assert g["ref1"]["inputs"]["conditioning"] == ["pos", 0] and g["ref2"]["inputs"]["conditioning"] == ["ref1", 0]
+    assert g["posr"]["inputs"]["conditioning"] == ["ref2", 0]
+
+
+def test_larger_redraw_is_checked_at_1024():
+    import numpy as np
+
+    from vgac import modelviews as mv
+
+    mask = np.zeros((1536, 1536), bool)
+    mask[300:1200, 450:1050] = True
+    pic = np.where(mask[..., None], np.array([0.3, 0.3, 0.3]), mv.GREY)
+    result = mv.check_redraw(pic, pic, mask, 1.0)
+    assert result["ok"] and result["outline"] > 0.99
+    assert mv.px(6, 1536) == 9 and mv.px(6, 1024) == 6
