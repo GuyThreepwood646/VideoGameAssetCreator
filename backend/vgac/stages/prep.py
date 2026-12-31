@@ -72,7 +72,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .. import bodybake, cheekfill, creaturemetal, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, headframe, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, ownhair, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
+from .. import bodybake, cheekfill, creaturemetal, d3d_albedo, evenfinish, eyefold, eyehair, eyes, face, facedrift, facing, guidance, hairlib, headbake, headframe, heavywork, hairmat, hairpic, headtris, imaging, layoutspread, library, lidfins, lightfix, meshchecks, normalfix, ownhair, quality, redo, reference, skinmetal, srcproject, steptime, surface_calm, texcolour, tint, trifloor, ultra_detail, winding
 from .. import hair as hairfind
 from ..blender import gridfit
 from . import face_detail, hair_detail
@@ -738,6 +738,10 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
                 final = await remove_light(sc, out, final, hf)
         if (rec.get("surface") or {}).get("colour_per_face") and final.get("base_color"):
             final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)
+        if _switch(params, "d3d_albedo", sc.platform, sc.asset.category):
+            # Direct3D-V3 base colour (vgac/d3d_albedo.py, trial, off by default): the finished colour repainted from the
+            # front picture on the same layout, after the colour passes and the light evening, before the shrink.
+            final = await steptime.run(sc, "d3d_albedo", albedo_base_colour(sc, out, final, rec))
         if late_cap:
             final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)
         if sc.asset.category == "humanoid" and final.get("base_color"):
@@ -811,6 +815,21 @@ async def fill_cheeks(sc: StageContext, glb: Path, maps: dict[str, Path], cheek:
             maps = {**maps, "base_color": out_png}
     sc.set_metrics(cheek_fill=record)
     return maps
+
+
+async def albedo_base_colour(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any]) -> dict[str, Path]:
+    """The Direct3D-V3 base colour put in place of the finished one (kept as base_color_before_albedo), or the maps as
+    they were when the pass skipped (metrics.d3d_albedo says why)."""
+    flat = bool((rec.get("surface") or {}).get("colour_per_face"))
+    new = await d3d_albedo.bake_for_prep(sc, glb, maps.get("base_color"), flat_look=flat)
+    if new is None:
+        return maps
+    before = sc.dir / "d3d_albedo" / "base_color_before.png"
+    await asyncio.to_thread(shutil.copyfile, maps["base_color"], before)
+    sc.register("base_color_before_albedo", before)
+    await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=new)
+    sc.register("base_color", new)
+    return {**maps, "base_color": new}
 
 
 async def fold_eye_tags(sc: StageContext, glb: Path, maps: dict[str, Path], head_yaw: float) -> dict[str, Path]:
@@ -2435,6 +2454,7 @@ async def judge(sc: StageContext) -> None:
     checks += hair_detail.hair_checks(m)
     checks += evenfinish.checks(m)
     checks += ultra_detail.checks(m)
+    checks += d3d_albedo.checks(m)
     checks += facedrift.check(m.get("face_after_light"))
     from .mesh import fidelity_checks
 

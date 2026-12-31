@@ -67,6 +67,7 @@ SAMPLES = {
     "see_through": ((0.0001, 0.0004), (0.001, 0.0004)),  # step 3, buildings: share of the outside view that is the inside
     "wheels_left": ((0, 0), (4, 0)),  # step 3 note: wheels found on a vehicle that should only float
     "ultra_detail": (("ran", None), ("no_card", None)),  # step 4 note: Ultra Detail asked for and not run (no 10 GB card)
+    "d3d_albedo": (("ran", None), ("no_card", None)),  # step 4 note: the Direct3D-V3 base colour asked for and not made
     "paint_even": (("used", None), ("card", None)),  # step 4 note: the light could not be evened out in the colours
     "bake_matches": ((1.0, 0.99), (0.45, 0.99)),
     "normal_map_upright": ((0.57, 1.25), (1.77, 1.25)),  # normal map green channel: seam disagreement as is over flipped

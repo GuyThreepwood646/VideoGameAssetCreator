@@ -133,10 +133,10 @@ def available(mode: str = MODE) -> bool:
     return not missing_d3d(mode) and dino_variant() is not None
 
 
-async def node_on(client: Any) -> bool:
-    """Whether the card's ComfyUI has loaded VGACUltraDetailRefine (False when it does not answer)."""
+async def node_on(client: Any, node: str = NODE_CLASS) -> bool:
+    """Whether the card's ComfyUI has loaded `node` (VGACUltraDetailRefine by default; False when it does not answer)."""
     try:
-        return bool(await client.object_info(NODE_CLASS))
+        return bool(await client.object_info(node))
     except Exception:  # noqa: BLE001  (an engine that cannot be asked is treated as lacking the node)
         return False
 
@@ -163,9 +163,9 @@ async def _big_enough(sc: Any, card: str) -> bool:
     return bool((summary or {}).get("reachable")) and total is not None and total >= MIN_CARD_GB
 
 
-async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
+async def hold_card(sc: Any, kind: str = CARD_KIND, label: str = "Ultra Detail") -> tuple[str | None, Any, str]:
     """(the card to run on, the queue's lease on it, "") or (None, None, why not). Only a card with at least MIN_CARD_GB
-    of memory is used (a 10 GB card is never offered the sculpt). The clean-up runs on the host, so it waits for one of
+    of memory is used (an 8 GB card is never offered the pass). The clean-up runs on the host, so it waits for one of
     those cards to be free and holds it for the whole pass (jobs.JobQueue.wait_for_card): nothing else starts there
     meanwhile, so the sculpt never meets a 3D build on the card. A wait that runs out skips the pass rather than running
     beside other work. A step without a queue (tests) runs on the first card that qualifies."""
@@ -177,10 +177,10 @@ async def hold_card(sc: Any) -> tuple[str | None, Any, str]:
         return cards[0], None, ""
 
     def tick(seconds: float) -> None:
-        sc.ctx.progress(None, f"Ultra Detail: waiting for a free graphics card, {int(seconds)} s")
+        sc.ctx.progress(None, f"{label}: waiting for a free graphics card, {int(seconds)} s")
         sc.ctx.check_cancelled()
 
-    lease, why = await wait(kind=CARD_KIND, cards=cards, step="ultra detail", on_tick=tick)
+    lease, why = await wait(kind=kind, cards=cards, step=label.lower(), on_tick=tick)
     if lease is None:
         return None, None, why or "every card it may use stayed busy"
     return lease.instance, lease, ""
@@ -192,15 +192,15 @@ def front_picture(sc: Any) -> Path | None:
     picture = sc.lineage_file("input", ("mesh",))
     cutout = sc.lineage_file("cutout", ("concept",))
     if picture is not None:
-        if _has_alpha(picture):
+        if has_alpha(picture):
             return picture
         beside = picture.with_name("input_image.png")
-        if beside.is_file() and _has_alpha(beside):
+        if beside.is_file() and has_alpha(beside):
             return beside
     return cutout or picture
 
 
-def _has_alpha(path: Path) -> bool:
+def has_alpha(path: Path) -> bool:
     from PIL import Image
 
     try:

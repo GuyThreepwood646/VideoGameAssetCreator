@@ -444,7 +444,23 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
             <div className="texture-row before-after">
               {[
                 [evened ? 'base_color_lit' : 'base_color_original', 'Before: shadows painted in'],
-                ['base_color', evened ? 'After: light evened out' : 'After: shadows removed'],
+                [version.files.base_color_before_albedo ? 'base_color_before_albedo' : 'base_color', evened ? 'After: light evened out' : 'After: shadows removed'],
+              ].map(([k, label]) => (
+                <a key={k} href={libraryUrl(version.files[k])} target="_blank" rel="noreferrer" className="texture-thumb" title={label}>
+                  <img src={libraryUrl(version.files[k])} alt={label} />
+                  <span className="small">{label}</span>
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+        {version.stage === 'prep' && version.files.base_color && version.files.base_color_before_albedo && (
+          <div className="shadows-compare">
+            <div className="field-label">Base colour from Direct3D-V3</div>
+            <div className="texture-row before-after">
+              {[
+                ['base_color_before_albedo', "Before: the clean-up's own colour"],
+                ['base_color', 'After: Direct3D-V3 base colour'],
               ].map(([k, label]) => (
                 <a key={k} href={libraryUrl(version.files[k])} target="_blank" rel="noreferrer" className="texture-thumb" title={label}>
                   <img src={libraryUrl(version.files[k])} alt={label} />

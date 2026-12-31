@@ -630,6 +630,27 @@ def ultra_detail_skipped(reason: str) -> str:
     return ULTRA_DETAIL_SKIPPED.get(reason, ULTRA_DETAIL_SKIPPED_OTHER)
 
 
+# Why the Direct3D-V3 base colour did not run (vgac/d3d_albedo.py skip): the note the person reads, from metrics.d3d_albedo.
+D3D_ALBEDO_SKIPPED = {
+    "not_installed": "The Direct3D-V3 base colour was not made: its model files are not installed (System, extra downloads). "
+                     "The colours are the clean-up's own.",
+    "no_base_colour": "The Direct3D-V3 base colour was not made: the model has no colour map to replace.",
+    "flat_look": "The Direct3D-V3 base colour was not made: this look paints one flat colour per face.",
+    "no_picture": "The Direct3D-V3 base colour was not made: there is no cut-out front picture to guide it.",
+    "no_card": "The Direct3D-V3 base colour was not made: no graphics card with 10 GB or more was free to run it. The colours "
+               "are the clean-up's own.",
+    "no_node": "The Direct3D-V3 base colour was not made: the graphics card's ComfyUI has not loaded its node. Update the node "
+               "pack (System) and restart ComfyUI.",
+    "failed": "The Direct3D-V3 base colour failed, so the colours are the clean-up's own.",
+    "no_output": "The Direct3D-V3 base colour finished without a picture, so the colours are the clean-up's own.",
+}
+D3D_ALBEDO_SKIPPED_OTHER = "The Direct3D-V3 base colour was not made, so the colours are the clean-up's own."
+
+
+def d3d_albedo_skipped(reason: str) -> str:
+    return D3D_ALBEDO_SKIPPED.get(reason, D3D_ALBEDO_SKIPPED_OTHER)
+
+
 
 def _avatar_ok(c: dict[str, Any]) -> str:
     """The humanoid check's sentence: the moves on the character in Unity, its own and the shared clip file's."""
@@ -1631,6 +1652,13 @@ CHECK_GUIDE.update({
         "ok": "Ultra Detail ran: the normal map carries its extra detail.",
         "fail": "{why}",
         "vars": lambda c: {"why": _var(c, "why") or ULTRA_DETAIL_SKIPPED_OTHER},
+    },
+    # A note, never a fault (quality.NOTE_CHECKS): the Direct3D-V3 base colour was asked for and not made (vgac/d3d_albedo.py).
+    "d3d_albedo": {
+        "severity": "warn",
+        "ok": "The base colour comes from Direct3D-V3.",
+        "fail": "{why}",
+        "vars": lambda c: {"why": _var(c, "why") or D3D_ALBEDO_SKIPPED_OTHER},
     },
     "uv_transfer_offset": {
         "severity": "warn",

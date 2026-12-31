@@ -77,6 +77,10 @@ NOTES: dict[str, tuple[str, str]] = {
     # step 4 note: Ultra Detail was asked for and did not run (vgac/ultra_detail.py)
     "ultra_detail": ("by_hand", "Ultra Detail needs a graphics card with 10 GB or more and its model files (System, extra downloads). "
                                 "Check those and clean the model up again, or turn Ultra Detail off: the normal map then comes from the 3D model."),
+    # step 4 note: the Direct3D-V3 base colour was asked for and not made (vgac/d3d_albedo.py)
+    "d3d_albedo": ("by_hand", "The Direct3D-V3 base colour needs a graphics card with 10 GB or more, its model files (System, extra "
+                              "downloads) and a cut-out front picture. Check those and clean the model up again, or turn it off: the "
+                              "colours then stay the clean-up's own."),
     "wheels_left": ("by_hand", "Look at the model. If it has wheels, draw step 1 again, or change the picture there in words, then build the "
                                "3D model again. If it has none, leave it: round lamps and engines can be counted too."),
     "texture_sharp": ("by_hand", "Build the 3D model again with a larger texture size under Fine tune in the 3D model step, "
