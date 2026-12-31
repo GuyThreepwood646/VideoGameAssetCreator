@@ -20,9 +20,13 @@ def _pic(colour) -> str:
 
 def test_compose_graph_wires_each_picture_into_both_encoders():
     g = compose_graph(["a.png", "b.png", "c.png"], "draw", 7, "p", width=896, height=1152)
+    assert g["pos"]["inputs"]["image1"] == ["sc", 0]
+    assert g["pos"]["inputs"]["image2"] == ["sc2", 0] and g["pos"]["inputs"]["image3"] == ["sc3", 0]
+    assert g["negr"]["class_type"] == "ConditioningZeroOut" and "neg" not in g
+    g_neg = compose_graph(["a.png", "b.png", "c.png"], "draw", 7, "p", width=896, height=1152, zero_negative=False)
     for n in ("pos", "neg"):
-        assert g[n]["inputs"]["image1"] == ["sc", 0]
-        assert g[n]["inputs"]["image2"] == ["sc2", 0] and g[n]["inputs"]["image3"] == ["sc3", 0]
+        assert g_neg[n]["inputs"]["image1"] == ["sc", 0]
+        assert g_neg[n]["inputs"]["image2"] == ["sc2", 0] and g_neg[n]["inputs"]["image3"] == ["sc3", 0]
     assert g["img3"]["inputs"]["image"] == "c.png"
     assert "l2" not in g and g["lat"]["inputs"]["width"] == 896 and g["ks"]["inputs"]["seed"] == 7
     assert "image2" not in compose_graph(["a.png"], "draw", 1, "p")["pos"]["inputs"]

@@ -434,3 +434,21 @@ def test_evening_out_fades_into_what_is_held_and_carries_a_trim_along():
     assert z[len(line)] == pytest.approx(z[3], abs=0.01)        # the trim
     assert z[len(line) + 1] == 0                                # the hand beside it
     assert z[len(line) - 1] == 0                                # far from the area
+
+
+def test_a_held_pose_beside_a_move_stays_still():
+    """A one-key clip (the neutral pose humanoids get) is left still; the move beside it still wobbles."""
+    out, report = sm.add_soft_motion(animated_glb(held_pose=True), [HAT])
+    document, binary = parse_glb(out)
+    assert [a["name"] for a in document["animations"]] == ["move", "neutral_pose"]
+    assert report["spots"][0]["moves"][0]["peak_percent_of_height"] > 0
+    held = [c for c in document["animations"][1]["channels"] if c["target"]["path"] == "weights"]
+    assert held, "the held pose needs its shape keys set too"
+    for channel in held:
+        values = gs.read_accessor(document, binary, document["animations"][1]["samplers"][channel["sampler"]]["output"])
+        assert np.allclose(values, 0)
+
+
+def test_only_held_poses_is_refused():
+    with pytest.raises(ValueError, match="no move to follow"):
+        sm.add_soft_motion(animated_glb(np.zeros((2, 3))), [HAT])

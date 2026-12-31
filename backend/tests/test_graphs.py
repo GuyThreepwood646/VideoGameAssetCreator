@@ -92,3 +92,20 @@ def test_trellis_memory_settings_of_the_later_stages():
     assert g["remesh"]["inputs"]["precluster_max_verts"] == trellis.PRECLUSTER_MAX_VERTS < 20_000_000
     assert g["bake"]["inputs"]["reference_mesh"] == ["refdec", 0] and g["refdec"]["class_type"] == "VGACThinMesh"
     assert g["refdec"]["inputs"]["mesh"] == ["info", 0]
+
+
+def test_edit_and_compose_zero_negative_follows_cfg():
+    for builder, args in (
+        (qwen_edit.edit_graph, ("img.png", "edit", 1, "p")),
+        (qwen_edit.compose_graph, (["a.png", "b.png"], "compose", 1, "p")),
+    ):
+        g_zero = builder(*args, cfg=1.0)
+        enc_zero = [n for n in g_zero.values() if n["class_type"] == "TextEncodeQwenImageEditPlus"]
+        assert len(enc_zero) == 1 and "neg" not in g_zero
+        assert g_zero["negr"] == {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["posr", 0]}}
+
+        for g_keep in (builder(*args, cfg=1.5), builder(*args, cfg=1.0, zero_negative=False),
+                       builder(*args, cfg=1.5, zero_negative=True)):
+            enc_keep = [n for n in g_keep.values() if n["class_type"] == "TextEncodeQwenImageEditPlus"]
+            assert len(enc_keep) == 2 and "neg" in g_keep
+            assert g_keep["negr"]["class_type"] == "FluxKontextMultiReferenceLatentMethod"

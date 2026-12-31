@@ -267,3 +267,106 @@ def test_a_stopped_draw_takes_its_prompt_off_the_card(tmp_path):
     with pytest.raises(RuntimeError):
         draw(client, tmp_path, render)
     assert client.withdrawn == ["p1"]
+
+
+def test_laydown_add_filters_zero_weight_texels_with_identical_output(monkeypatch):
+    from vgac import srcproject as sp
+
+    rng = np.random.default_rng(7)
+    r = render_of(20.0)
+    pic = rng.random((64, 64, 3))
+    # Mix front-facing seen texels, back-facing texels, and out-of-frame texels so most weights are zero.
+    pos = np.vstack([texels().pos, texels(z=-0.5).pos, texels().pos + np.array([2.0, 0.0, 0.0])])
+    nrm = np.vstack([texels().nrm, texels(nrm=(0.0, 0.0, -1.0)).nrm, texels().nrm])
+    atlas = SimpleNamespace(idx=np.arange(len(pos)), pos=pos, nrm=nrm)
+    mask = np.zeros((64, 64), bool)
+    mask[10:45, 12:48] = True
+
+    sampled_lengths: list[int] = []
+    orig_sample = sp._sample
+
+    def tracked_sample(img, x, y):
+        sampled_lengths.append(len(x))
+        return orig_sample(img, x, y)
+
+    monkeypatch.setattr(sp, "_sample", tracked_sample)
+    lay = mv.Laydown(atlas)
+    share = lay.add(r, pic, mask=mask)
+    assert len(sampled_lengths) == 1 and 0 < sampled_lengths[0] < len(pos) // 2
+
+    # Unfiltered reference computation across all texels.
+    cam, n = r.camera, r.camera.size
+    p, depth = cam.project(atlas.pos)
+    xi, yi = np.clip(p[:, 0].astype(int), 0, n - 1), np.clip(p[:, 1].astype(int), 0, n - 1)
+    cos = cam.cos_to_camera(atlas.nrm, atlas.pos)
+    tol = 2.5 * (cam.scale / n) / np.maximum(np.abs(cos), 0.15)
+    seen = ((p[:, 0] >= 0) & (p[:, 0] < n) & (p[:, 1] >= 0) & (p[:, 1] < n)
+            & (depth <= r.raster.z[yi, xi] + tol) & (cos > lay.cos_min))
+    inside = face.erode(mask, lay.edge_px)
+    w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** lay.power, 0.0)
+    ref_acc = orig_sample(pic, p[:, 0], p[:, 1]) * w[:, None]
+    assert np.allclose(lay.acc, ref_acc, atol=1e-12)
+    assert np.allclose(lay.wsum, w, atol=1e-12)
+    assert share == pytest.approx(float((w > 0.05).mean()))
+
+    # Zero seen texels skips _sample entirely.
+    empty = mv.Laydown(texels(nrm=(0.0, 0.0, -1.0)))
+    assert empty.add(r, pic, mask=mask) == 0.0 and len(sampled_lengths) == 1
+
+
+def test_redraw_caches_head_png_upload_across_views(tmp_path):
+    guide = face.save_rgb(np.full((16, 16, 3), 0.5), tmp_path / "guide.png")
+    head = face.save_rgb(np.full((16, 16, 3), 0.7), tmp_path / "head.png")
+
+    class RecordingClient(FakeClient):
+        def __init__(self):
+            super().__init__([np.full((16, 16, 3), 0.6)] * 5)
+            self.base_url = "http://127.0.0.1:8188"
+            self.staged_calls: list[tuple[object, str]] = []
+
+        async def stage_input(self, src, name):
+            self.staged_calls.append((src, name))
+            return name
+
+    client = RecordingClient()
+    for view in ("front", "quarter", "left"):
+        asyncio.run(mv.redraw(client, guide, tmp_path / f"out_{view}.png", prompt="p", seed=11,
+                              prefix=f"x/{view}", staged=f"vgac_v_{view}", head_png=head, size=16))
+
+    head_uploads = [c for c in client.staged_calls if c[0] == head]
+    assert len(head_uploads) == 1
+    assert [g["pos"]["inputs"]["image2"] for g in client.graphs] == [["sc2", 0]] * 3
+    assert all(g["img2"]["inputs"]["image"] == "vgac_v_front_head.png" for g in client.graphs)
+    assert all(g["negr"]["class_type"] == "ConditioningZeroOut" and "neg" not in g for g in client.graphs)
+
+    # Switching server URL invalidates the cache so the new card gets the head image.
+    client.base_url = "http://127.0.0.1:8189"
+    asyncio.run(mv.redraw(client, guide, tmp_path / "out_right.png", prompt="p", seed=11,
+                          prefix="x/right", staged="vgac_v_right", head_png=head, size=16))
+    assert len([c for c in client.staged_calls if c[0] == head]) == 2
+
+
+def test_full_size_references_keep_order_and_leave_1024_alone():
+    from vgac.graphs.qwen_edit import compose_graph
+
+    plain = compose_graph(["a.png", "b.png"], "p", 1, "x", 1024, 1024, zero_negative=True)
+    assert compose_graph(["a.png", "b.png"], "p", 1, "x", 1024, 1024, zero_negative=True, ref_size=1024) == plain
+    g = compose_graph(["a.png", "b.png"], "p", 1, "x", 1536, 1536, zero_negative=True, ref_size=1536)
+    assert g["sc"]["inputs"]["megapixels"] == 2.25 and g["sc2"]["inputs"]["megapixels"] == 1.0
+    assert "vae" not in g["pos"]["inputs"]
+    assert g["enc1"]["inputs"]["pixels"] == ["sc", 0] and g["enc2"]["inputs"]["pixels"] == ["sc2", 0]
+    assert g["ref1"]["inputs"]["conditioning"] == ["pos", 0] and g["ref2"]["inputs"]["conditioning"] == ["ref1", 0]
+    assert g["posr"]["inputs"]["conditioning"] == ["ref2", 0]
+
+
+def test_larger_redraw_is_checked_at_1024():
+    import numpy as np
+
+    from vgac import modelviews as mv
+
+    mask = np.zeros((1536, 1536), bool)
+    mask[300:1200, 450:1050] = True
+    pic = np.where(mask[..., None], np.array([0.3, 0.3, 0.3]), mv.GREY)
+    result = mv.check_redraw(pic, pic, mask, 1.0)
+    assert result["ok"] and result["outline"] > 0.99
+    assert mv.px(6, 1536) == 9 and mv.px(6, 1024) == 6

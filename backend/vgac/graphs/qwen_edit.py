@@ -66,16 +66,18 @@ def add_personal_loras(g: dict[str, Any], loras: list[dict[str, Any]] | None) ->
 
 def angle_graph(image_name: str, prompt: str, seed: int, prefix: str, lora_strength: float = 0.9,
                 zero_negative: bool = False, references: list[str] | None = None,
-                loras: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                loras: list[dict[str, Any]] | None = None, cfg: float = 1.0) -> dict[str, Any]:
     """The view graph. zero_negative (UNTESTED ON A CARD, docs/SPEED-AUDIT.md O7): the negative is the positive with its
     values zeroed (ConditioningZeroOut) instead of a second pass of the picture through the 7B text encoder. The sampler
     here runs at cfg 1.0, and at cfg 1.0 ComfyUI 0.45.3 never evaluates the negative: comfy/samplers.py
     sampling_function sets uncond_ = None when math.isclose(cond_scale, 1.0) and the model options do not carry
     disable_cfg1_optimization (only the cfg++ samplers set it, comfy/k_diffusion/sampling.py; this graph uses euler), and
     _calc_cond_batch then returns zeros for the missing cond. CFGNorm's default (pre_cfg false) post function reads only
-    args["cond_denoised"] and args["denoised"] (comfy_extras/nodes_cfg.py). So the picture cannot depend on the negative."""
+    args["cond_denoised"] and args["denoised"] (comfy_extras/nodes_cfg.py). So the picture cannot depend on the negative.
+    Zeroing is only enabled when cfg <= 1.0."""
     g = _angle_graph(image_name, prompt, seed, prefix, lora_strength)
-    if zero_negative:
+    g["ks"]["inputs"]["cfg"] = float(cfg)
+    if zero_negative and cfg <= 1.0:
         del g["neg"]
         g["negr"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["posr", 0]}}
     if references:
@@ -173,14 +175,19 @@ def camera_graph(image_name: str, view: str, seed: int, prefix: str, strength: f
 
 
 def edit_graph(image_name: str, instruction: str, seed: int, prefix: str, width: int = 1024, height: int = 1024,
-               reference_name: str | None = None, loras: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+               reference_name: str | None = None, loras: list[dict[str, Any]] | None = None,
+               cfg: float = 1.0, zero_negative: bool | None = None) -> dict[str, Any]:
     """Instruction edit of one image: the angle graph without the angles LoRA.
+
+    When cfg <= 1.0 and zero_negative is not explicitly False, uses ConditioningZeroOut instead of a second text-encoder
+    pass for the unused negative prompt.
 
     EXPERIMENTAL, reference_name: a second picture wired into image2 of both TextEncodeQwenImageEditPlus nodes (the
     node takes image1 to image3 and adds each as "Picture N" plus a reference latent). The prompt then names the
     pictures. The wiring matches the node's inputs; how well the model follows a reference is not yet measured."""
     prompt = reference_prompt(instruction) if reference_name else instruction
-    g = angle_graph(image_name, prompt, seed, prefix)
+    use_zero = (cfg <= 1.0) if zero_negative is None else (bool(zero_negative) and cfg <= 1.0)
+    g = angle_graph(image_name, prompt, seed, prefix, zero_negative=use_zero, cfg=cfg)
     del g["l2"]
     g["ms"]["inputs"]["model"] = ["l1", 0]
     g["lat"]["inputs"]["width"] = width
@@ -189,26 +196,50 @@ def edit_graph(image_name: str, instruction: str, seed: int, prefix: str, width:
         g["img2"] = {"class_type": "LoadImage", "inputs": {"image": reference_name}}
         g["sc2"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["img2", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 8}}
         g["pos"]["inputs"]["image2"] = ["sc2", 0]
-        g["neg"]["inputs"]["image2"] = ["sc2", 0]
+        if "neg" in g:
+            g["neg"]["inputs"]["image2"] = ["sc2", 0]
     return add_personal_loras(g, loras)
 
 
 COMPOSE_MAX = 3  # TextEncodeQwenImageEditPlus takes image1 to image3
 
 
+def _full_size_reference(g: dict[str, Any], size: int, count: int) -> None:
+    """TextEncodeQwenImageEditPlus shrinks every reference latent to 1024 x 1024 itself, so scaling Picture 1 up before it
+    does nothing. Here the encoder gets no VAE (it still shows the pictures to the text model), and each picture is encoded
+    and attached with ReferenceLatent in the same order: Picture 1 at size, the others at 1 MP as before."""
+    if "neg" in g:
+        raise ValueError("full size references need the zeroed negative")
+    g["sc"]["inputs"]["megapixels"] = round((size / 1024) ** 2, 4)
+    del g["pos"]["inputs"]["vae"]
+    cond: list[Any] = ["pos", 0]
+    for i in range(1, count + 1):
+        g[f"enc{i}"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["sc" if i == 1 else f"sc{i}", 0], "vae": ["vae", 0]}}
+        g[f"ref{i}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": cond, "latent": [f"enc{i}", 0]}}
+        cond = [f"ref{i}", 0]
+    g["posr"]["inputs"]["conditioning"] = cond
+
+
 def compose_graph(image_names: list[str], prompt: str, seed: int, prefix: str, width: int = 1024,
-                  height: int = 1024, loras: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                  height: int = 1024, loras: list[dict[str, Any]] | None = None,
+                  cfg: float = 1.0, zero_negative: bool | None = None,
+                  ref_size: int | None = None) -> dict[str, Any]:
     """One new picture from up to three source pictures (feature photos, vgac/compose.py): the edit graph with each
-    picture wired into image1..image3 of both TextEncodeQwenImageEditPlus nodes, so the prompt can name them as
-    Picture 1 to Picture 3. The output size is the latent's, not the first picture's."""
+    picture wired into image1..image3 of the text encoder, so the prompt can name them as Picture 1 to Picture 3. The
+    output size is the latent's, not the first picture's. Uses ConditioningZeroOut when cfg <= 1.0 unless
+    zero_negative=False. ref_size over 1024 lets Picture 1 be read at that side (see _full_size_reference)."""
     if not 1 <= len(image_names) <= COMPOSE_MAX:
         raise ValueError(f"compose takes 1 to {COMPOSE_MAX} pictures, got {len(image_names)}")
-    g = edit_graph(image_names[0], prompt, seed, prefix, width=width, height=height, loras=loras)
+    g = edit_graph(image_names[0], prompt, seed, prefix, width=width, height=height, loras=loras,
+                   cfg=cfg, zero_negative=zero_negative)
     for i, name in enumerate(image_names[1:], start=2):
         g[f"img{i}"] = {"class_type": "LoadImage", "inputs": {"image": name}}
         g[f"sc{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"img{i}", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 8}}
         g["pos"]["inputs"][f"image{i}"] = [f"sc{i}", 0]
-        g["neg"]["inputs"][f"image{i}"] = [f"sc{i}", 0]
+        if "neg" in g:
+            g["neg"]["inputs"][f"image{i}"] = [f"sc{i}", 0]
+    if ref_size and ref_size > 1024:
+        _full_size_reference(g, ref_size, len(image_names))
     return g
 
 
@@ -220,6 +251,8 @@ def meaning_graph(image_name: str, shown_name: str, prompt: str, seed: int, pref
     g = compose_graph([image_name, shown_name], prompt, seed, prefix, width=width, height=height, loras=loras)
     g["e1"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["sc", 0], "vae": ["vae", 0]}}
     for enc in ("pos", "neg"):
+        if enc not in g:
+            continue
         del g[enc]["inputs"]["vae"]
         g[f"rl_{enc}"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": [enc, 0], "latent": ["e1", 0]}}
         g[f"{enc}r"]["inputs"]["conditioning"] = [f"rl_{enc}", 0]
@@ -234,6 +267,8 @@ def understood_graph(image_names: list[str], shown_names: list[str], prompt: str
     names = [*image_names, *shown_names]
     g = compose_graph(names, prompt, seed, prefix, width=width, height=height, loras=loras)
     for enc in ("pos", "neg"):
+        if enc not in g:
+            continue
         del g[enc]["inputs"]["vae"]
         last = [enc, 0]
         for i in range(1, len(image_names) + 1):

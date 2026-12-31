@@ -48,16 +48,16 @@ def test_meaning_graph_differs_from_compose_graph_in_exactly_the_reference_laten
     g = meaning_graph("a.png", "demo.png", "words", 7, "p")
     fb, fg = _flat(base), _flat(g)
     changed = {k for k in fb.keys() | fg.keys() if fb.get(k, "absent") != fg.get(k, "absent")}
-    new_nodes = {k for k in fg if k[0] in ("e1", "rl_pos", "rl_neg")}
-    assert changed == {("pos", "vae"), ("neg", "vae"), ("posr", "conditioning"), ("negr", "conditioning")} | new_nodes
-    # Picture 1 alone is encoded, and both conditionings carry it.
+    new_nodes = {k for k in fg if k[0] in ("e1", "rl_pos")}
+    assert changed == {("pos", "vae"), ("posr", "conditioning")} | new_nodes
+    # Picture 1 alone is encoded, and the positive conditioning carries it while negative zeros it.
     assert g["img"]["inputs"]["image"] == "a.png" and g["img2"]["inputs"]["image"] == "demo.png"
     assert g["e1"] == {"class_type": "VAEEncode", "inputs": {"pixels": ["sc", 0], "vae": ["vae", 0]}}
-    for enc in ("pos", "neg"):
-        assert "vae" not in g[enc]["inputs"]
-        assert g[enc]["inputs"]["image1"] == ["sc", 0] and g[enc]["inputs"]["image2"] == ["sc2", 0]
-        assert g[f"rl_{enc}"] == {"class_type": "ReferenceLatent", "inputs": {"conditioning": [enc, 0], "latent": ["e1", 0]}}
-        assert g[f"{enc}r"]["inputs"]["conditioning"] == [f"rl_{enc}", 0]
+    assert "vae" not in g["pos"]["inputs"] and "neg" not in g
+    assert g["pos"]["inputs"]["image1"] == ["sc", 0] and g["pos"]["inputs"]["image2"] == ["sc2", 0]
+    assert g["rl_pos"] == {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["pos", 0], "latent": ["e1", 0]}}
+    assert g["posr"]["inputs"]["conditioning"] == ["rl_pos", 0]
+    assert g["negr"] == {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["posr", 0]}}
     # The demo picture never reaches an encoder of pixels.
     assert not any(n["class_type"] == "VAEEncode" and n["inputs"]["pixels"] == ["sc2", 0] for n in g.values())
 
@@ -341,7 +341,7 @@ def test_the_edit_is_sent_alone_without_the_projects_rules_or_look_words(client,
     painter, edit = _calls(engine)
     assert "chrome trim everywhere" in painter["graph"].__repr__()  # the painter is told the rule, as today
     assert edit["graph"]["pos"]["inputs"]["prompt"] == compose.HOVER.format(n="car")
-    assert edit["graph"]["neg"]["inputs"]["prompt"] == ""
+    assert edit["graph"]["negr"]["class_type"] == "ConditioningZeroOut" and "neg" not in edit["graph"]
 
 
 def test_the_shipped_list_is_empty_so_no_look_gets_the_edit_yet():

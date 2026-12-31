@@ -57,7 +57,9 @@ def test_edit_chain_goes_after_lightning_with_strengths_and_triggers_on_positive
     assert g["my2"]["inputs"] == {"model": ["my1", 0], "lora_name": lora_name("VGAC/mine/b.safetensors"), "strength_model": 1.0}
     assert g["ms"]["inputs"]["model"] == ["my2", 0]
     assert g["pos"]["inputs"]["prompt"] == "make the coat red mystyle"
-    assert g["neg"]["inputs"]["prompt"] == ""  # the negative keeps no trigger words
+    assert g["negr"]["class_type"] == "ConditioningZeroOut" and "neg" not in g
+    g_neg = q.edit_graph("img.png", "make the coat red", 9, "e", loras=TWO, zero_negative=False)
+    assert g_neg["neg"]["inputs"]["prompt"] == ""  # the negative keeps no trigger words
 
 
 def test_each_view_route_chains_after_the_views_lora_and_keeps_it():

@@ -585,3 +585,53 @@ def test_surface_correction_reach_is_wider_on_rigid_props_only(monkeypatch: pyte
     used.clear()
     srcproject.surface_correction(layout, np.zeros((200, 3)), np.ones(200))
     assert used[-1] == srcproject.SURFACE_REACH
+
+
+def test_paint_releases_transient_buffers_while_preserving_repaint() -> None:
+    """paint() frees per-view transient buffers after ready()/front_measures(), while keeping everything repaint() needs."""
+    mesh, tex = model(), soft_base()
+    kept: dict = {}
+    r = srcproject.paint(mesh, tex, picture(), mode="off", size=SIZE, picture_yaws=[0.0],
+                         category="humanoid", keep=kept)
+    assert r["applied"], r["reason"]
+    assert len(kept["views"]) == 1
+    v = kept["views"][0]
+    for attr in ("render", "disc", "pic_affine", "valid", "flow_u", "pic_uv", "alpha_img"):
+        assert getattr(v, attr) is None, attr
+    assert v.raster is not None
+    assert v.raster.cos is None and v.raster.uv is None and v.raster.mask is None
+    assert v.raster.z is not None and v.raster.fcos is not None
+    assert v.feather is not None and v.feather0 is not None
+    assert v.gate_ag is not None and v.gate_fs is not None
+
+    again = srcproject.repaint(mesh, tex, kept)
+    assert again["applied"], again["reason"]
+    assert np.allclose(again["base_color"], r["base_color"], atol=1e-12)
+
+
+def test_trim_kept_views_releases_dropped_views() -> None:
+    """trim_kept_views retains requested views and releases large arrays on dropped views."""
+    mesh = model()
+    head_v = view_of(mesh, 0.0)
+    head_v.name = "head"
+    body_v = view_of(mesh, 0.0)
+    body_v.name = "picture"
+    side_v = view_of(mesh, 90.0)
+    side_v.name = "left"
+    kept = {
+        "views": [head_v, body_v, side_v],
+        "images": [np.zeros((SIZE, SIZE, 3)), np.ones((SIZE, SIZE, 3)), np.full((SIZE, SIZE, 3), 0.5)],
+        "n_primary": 2,
+        "zone": {"found": True},
+        "cheek": {"gap_share": 0.1},
+    }
+    srcproject.trim_kept_views(kept, keep_head=True, keep_front=False)
+    assert kept["views"] == [head_v]
+    assert len(kept["images"]) == 1
+    assert kept["n_primary"] == 1
+    assert "zone" not in kept and "cheek" not in kept
+    assert head_v.raster is not None and head_v.feather is not None
+    for dropped in (body_v, side_v):
+        assert dropped.raster is None
+        assert dropped.feather is None and dropped.feather0 is None
+        assert dropped.gate_ag is None and dropped.gate_fs is None

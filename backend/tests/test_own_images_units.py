@@ -221,7 +221,9 @@ def test_edit_graph_wires_a_reference_as_picture_two():
     assert "img2" not in plain and "image2" not in plain["pos"]["inputs"] and plain["pos"]["inputs"]["prompt"] == "red cloak"
     g = edit_graph("src.png", "make the cloak like this", 1, "p", reference_name="ref.png")
     assert g["img2"]["inputs"]["image"] == "ref.png"
-    assert g["pos"]["inputs"]["image2"] == ["sc2", 0] and g["neg"]["inputs"]["image2"] == ["sc2", 0]
+    assert g["pos"]["inputs"]["image2"] == ["sc2", 0] and g["negr"]["class_type"] == "ConditioningZeroOut"
+    g_neg = edit_graph("src.png", "make the cloak like this", 1, "p", reference_name="ref.png", zero_negative=False)
+    assert g_neg["pos"]["inputs"]["image2"] == ["sc2", 0] and g_neg["neg"]["inputs"]["image2"] == ["sc2", 0]
     assert g["pos"]["inputs"]["image1"] == ["sc", 0]
     assert "Picture 2" in g["pos"]["inputs"]["prompt"] and "make the cloak like this" in g["pos"]["inputs"]["prompt"]
 

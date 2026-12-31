@@ -80,7 +80,8 @@ def real_scale(mesh: dict[str, np.ndarray]) -> float:
     return mv.FIGURE_HEIGHT_M / float(np.ptp(mesh["verts"][:, 1]))
 
 
-def placed_pictures(mesh: dict[str, np.ndarray], views: list[Any]) -> tuple[headframe.HeadFrame, dict[str, HeadPicture]]:
+def placed_pictures(mesh: dict[str, np.ndarray], views: list[Any],
+                    size: int = mv.SIZE) -> tuple[headframe.HeadFrame, dict[str, HeadPicture]]:
     """The painter's head views (srcproject keep["views"]) as cameras of the redraws' size, and the head's frame from the
     front one's eyes. Raises Skip without them."""
     by_name = {v.name: v for v in views if v.name.startswith(sp.HEAD_VIEW)}
@@ -93,9 +94,9 @@ def placed_pictures(mesh: dict[str, np.ndarray], views: list[Any]) -> tuple[head
     out = {}
     for name, v in by_name.items():
         c = v.cam
-        camera = face.Camera(target=c.target, yaw_deg=c.yaw_deg, scale=c.scale, size=mv.SIZE, tilt_deg=c.tilt_deg, lens_mm=c.lens_mm)
-        out[name] = HeadPicture(camera, face.resize(np.clip(v.pic_aligned, 0, 1), mv.SIZE, Image.LANCZOS),
-                                face.resize(np.asarray(v.alpha_img, dtype=np.float64), mv.SIZE, Image.BILINEAR) > 0.5)
+        camera = face.Camera(target=c.target, yaw_deg=c.yaw_deg, scale=c.scale, size=size, tilt_deg=c.tilt_deg, lens_mm=c.lens_mm)
+        out[name] = HeadPicture(camera, face.resize(np.clip(v.pic_aligned, 0, 1), size, Image.LANCZOS),
+                                face.resize(np.asarray(v.alpha_img, dtype=np.float64), size, Image.BILINEAR) > 0.5)
     return frame, out
 
 
@@ -254,7 +255,7 @@ def clean_guide(mesh: dict[str, np.ndarray], atlas: Any, painted: np.ndarray, bu
     for name in sorted(pictures, key=lambda k: (k != sp.HEAD_VIEW, k)):
         p_ = pictures[name]
         cam, pic, n = p_.camera, p_.picture, p_.camera.size
-        subject = face.erode(p_.subject, 3)
+        subject = face.erode(p_.subject, mv.px(3, n))
         pl = _lab(pic)
         hair_p = subject & ((pl[..., 0] < HAIR_L_DARK) | (np.linalg.norm(pl - want, axis=2) < HAIR_NEAR))
         m = marks(pic)
@@ -297,17 +298,19 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
     """The seven close-ups in the order they are drawn. A three-quarter with no head picture is drawn at 45 degrees."""
     yaw = frame.yaw_deg
     front = pictures[sp.HEAD_VIEW]
+    size = front.camera.size
     quarters = [(n, p) for n, p in sorted(pictures.items()) if n != sp.HEAD_VIEW][:2]
     specs = [ViewSpec("front", front.camera, "face", placed=front, front=True)]
     turns = [float((p.camera.yaw_deg - yaw + 180) % 360 - 180) for _, p in quarters]
     specs += [ViewSpec(n, p.camera, "face", placed=p) for n, p in quarters]
     for name, turn in (("quarter_left", 45.0), ("quarter_right", -45.0)):
         if not any(t * turn > 0 for t in turns):
-            specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn), "face"))
-    specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90), "side"),
-              ViewSpec("side_right", mv.head_camera(frame, yaw - 90), "side"),
-              ViewSpec("back", mv.head_camera(frame, yaw + 180), "back", ", seen from directly behind"),
-              ViewSpec("above", mv.head_camera(frame, yaw + 180, tilt=62.0, above_eyes=0.6), "back", ", seen from above and behind")]
+            specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn, size=size), "face"))
+    specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90, size=size), "side"),
+              ViewSpec("side_right", mv.head_camera(frame, yaw - 90, size=size), "side"),
+              ViewSpec("back", mv.head_camera(frame, yaw + 180, size=size), "back", ", seen from directly behind"),
+              ViewSpec("above", mv.head_camera(frame, yaw + 180, tilt=62.0, size=size, above_eyes=0.6), "back",
+                       ", seen from above and behind")]
     return specs
 
 
@@ -320,6 +323,7 @@ def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> di
 
 
 def check_outline(picture: np.ndarray, guide_mask: np.ndarray) -> dict[str, Any]:
+    picture, guide_mask = mv.at_check_size(picture), mv.at_check_size(guide_mask)
     outline = round(sp.iou(mv.redraw_mask(picture, guide_mask), guide_mask), 4)
     return {"outline": outline, "ok": bool(outline >= mv.MIN_OUTLINE)}
 
@@ -354,12 +358,22 @@ def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, cover
 
     lr, lg = _lab(redraw), _lab(guide)
     sel = hair_px & (covered > 0.8)
-    if sel.sum() < 800:
+    n = hair_px.shape[0]
+    if sel.sum() < 800 * (max(n, mv.SIZE) / mv.SIZE) ** 2:
         return redraw
     off = np.median(lg[sel] - lr[sel], 0)
     off *= min(1.0, 20.0 / max(float(np.linalg.norm(off)), 1e-6))
-    soft = cv2.GaussianBlur(hair_px.astype(np.float32), (0, 0), 2.0)[..., None]
+    soft = cv2.GaussianBlur(hair_px.astype(np.float32), (0, 0), 2.0 * max(n, mv.SIZE) / mv.SIZE)[..., None]
     return _from_lab(lr + off * soft)
+
+
+def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
+    """Render a 1-channel (H, W) texture onto `ras` with background 0.0."""
+    img = np.zeros(ras.mask.shape, dtype=np.float64)
+    if np.any(ras.mask):
+        uv = ras.uv[ras.mask] * tex.shape[0]
+        img[ras.mask] = sp._sample(tex, uv[:, 0], uv[:, 1])[:, 0]
+    return img
 
 
 async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: np.ndarray, frame: headframe.HeadFrame,
@@ -369,11 +383,17 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
     what none sees. Returns the texture and the record; raises Skip when the front fails twice."""
     side = base.shape[0]
     on_head = headframe.head_region(frame, atlas.pos) if region is None else region
-    down = mv.Laydown(atlas, power=POWER)
-    hair_tex = np.zeros((side * side, 3))
-    hair_tex[atlas.idx] = hair[:, None]
-    hair_tex = hair_tex.reshape(side, side, 3)
-    work, cover = base, np.zeros(len(atlas.idx))
+    down = mv.Laydown(atlas, power=POWER, edge_px=mv.px(2, specs[0].camera.size))
+    hair_tex = np.zeros((side, side), dtype=np.float64)
+    hair_tex.ravel()[atlas.idx] = hair
+    work = base.copy()
+    work_flat = work.reshape(-1, 3)
+    head_idx = np.flatnonzero(on_head > 0)
+    head_atlas_idx = atlas.idx[head_idx]
+    head_base = work_flat[head_atlas_idx].copy()
+    head_region = on_head[head_idx]
+    cov_tex = np.zeros((side, side), dtype=np.float64)
+    cov_flat = cov_tex.ravel()
     record: dict[str, Any] = {}
     for spec in specs:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
@@ -386,37 +406,39 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         if folder is not None:
             await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
 
-        def lay() -> tuple[np.ndarray, np.ndarray]:
+        def lay() -> None:
             nonlocal picture
             if not spec.front:
-                cov = np.zeros((side * side, 3))
-                cov[atlas.idx] = cover[:, None]
-                cov_px = sp.render_colour(render.raster, cov.reshape(side, side, 3), bg=0.0)[..., 0]
-                hair_px = render.mask & (sp.render_colour(render.raster, hair_tex, bg=0.0)[..., 0] > 0.5)
+                cov_px = _render_scalar(render.raster, cov_tex)
+                hair_px = render.mask & (_render_scalar(render.raster, hair_tex) > 0.5)
                 picture = match_hair(picture, render.image, hair_px, cov_px)
             down.add(render, picture, mv.cutout(picture, render.mask))
-            return down.apply(base, region=on_head, full_at=FULL_AT)
+            head_w = down.wsum[head_idx]
+            head_cov = np.clip(head_w / FULL_AT, 0, 1) * head_region
+            colour = down.acc[head_idx] / np.maximum(head_w, 1e-12)[:, None]
+            work_flat[head_atlas_idx] = head_base * (1.0 - head_cov[:, None]) + colour * head_cov[:, None]
+            cov_flat[head_atlas_idx] = head_cov
 
-        work, cover = await asyncio.to_thread(lay)
+        await asyncio.to_thread(lay)
 
-    def fill() -> tuple[np.ndarray, int]:
-        flat = work.reshape(-1, 3).copy()
-        col = flat[atlas.idx]
+    def fill() -> tuple[np.ndarray, int, int]:
+        col = work_flat[atlas.idx]
         seen = np.clip(down.wsum / FULL_AT, 0, 1)
         need = np.nonzero((on_head > 0.5) & (seen < 0.5))[0]
         have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
         n = _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
         parting = darken_parting(col, atlas, hair & (on_head > 0.5), frame, FILL_REACH_M / real_scale(mesh))
-        flat[atlas.idx] = col
-        return flat.reshape(work.shape), n, parting
+        work_flat[head_atlas_idx] = col[head_idx]
+        return work, n, parting
 
     out, filled, parting = await asyncio.to_thread(fill)
     return out, {"views": record, "texels_filled": filled, "parting_texels": parting}
 
 
-def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarray, views: list[Any]) -> dict[str, Any]:
+def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarray, views: list[Any],
+            size: int = mv.SIZE) -> dict[str, Any]:
     """Everything before the first redraw: the frame, the hair map, the skip rule and the clean guide."""
-    frame, pictures = placed_pictures(mesh, views)
+    frame, pictures = placed_pictures(mesh, views, size)
     atlas = sp.Atlas(mesh, painted.shape[0])
     real = real_scale(mesh)
     on_head = headframe.head_region(frame, atlas.pos)
@@ -455,6 +477,8 @@ async def run(sc: Any, glb: Path, current: dict[str, Path], builder: Path | None
         return done("no step 1 picture")
     folder = sc.dir / "headbake"
     folder.mkdir(parents=True, exist_ok=True)
+    size = mv.HIRES_HEAD_SIZE if mv.wants_hires(sc) else mv.SIZE
+    record["redraw_size"] = size
     token = facemarks.use_local()       # the eyes and mouth are read on the processor, as the paint reads them
     try:
         def load() -> tuple[Any, ...]:
@@ -464,7 +488,7 @@ async def run(sc: Any, glb: Path, current: dict[str, Path], builder: Path | None
             with Image.open(cut) as im:
                 head = mv.head_picture(im)
             face.save_rgb(head, folder / "head.png")
-            return mesh, prepare(mesh, face.read_rgb(base), face.read_rgb(builder, Image.open(base).width), kept["views"])
+            return mesh, prepare(mesh, face.read_rgb(base), face.read_rgb(builder, Image.open(base).width), kept["views"], size)
 
         mesh, p = await asyncio.to_thread(load)
         record["face_hair_share"] = round(p["share"], 3)

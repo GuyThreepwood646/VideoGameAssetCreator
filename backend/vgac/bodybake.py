@@ -114,6 +114,22 @@ def _blur(x: np.ndarray, sigma: float) -> np.ndarray:
     return cv2.GaussianBlur(x.astype(np.float32), (0, 0), sigma).astype(np.float64)
 
 
+def _lab_texels(tex: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Extract valid atlas texels from `tex` and convert only those texels to Lab."""
+    rgb = tex.reshape(-1, 3)[idx]
+    lab = _lab(rgb[None])[0] if len(idx) else np.empty((0, 3), dtype=np.float64)
+    return rgb, lab
+
+
+def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
+    """Render a 1-channel (H, W) texture onto `ras` with background 0.0."""
+    img = np.zeros(ras.mask.shape, dtype=np.float64)
+    if np.any(ras.mask):
+        uv = ras.uv[ras.mask] * tex.shape[0]
+        img[ras.mask] = sp._sample(tex, uv[:, 0], uv[:, 1])[:, 0]
+    return img
+
+
 # --- 1: tone ---------------------------------------------------------------------------------------------------------
 
 
@@ -223,13 +239,14 @@ def front_paint(atlas: Any, views: list[Any], images: list[np.ndarray]) -> tuple
 # --- 2: the redraws --------------------------------------------------------------------------------------------------
 
 
-def front_camera(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float) -> face.Camera:
+def front_camera(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float,
+                 size: int = modelviews.SIZE) -> face.Camera:
     """The front picture's own camera as the painter placed it, at the redraw's size; else a level camera on the face."""
     for name in FRONT_NAMES:
         for v in views:
             if v.name == name and abs((v.cam.yaw_deg - head_yaw + 180.0) % 360.0 - 180.0) <= FRONT_WITHIN_DEG:
-                return dataclasses.replace(v.cam, size=modelviews.SIZE)
-    return modelviews.figure_camera(mesh, head_yaw)
+                return dataclasses.replace(v.cam, size=size)
+    return modelviews.figure_camera(mesh, head_yaw, size=size)
 
 
 def up_down_wanted(sc: Any) -> bool:
@@ -244,15 +261,17 @@ def up_down_wanted(sc: Any) -> bool:
     return params.get(UP_DOWN_PARAM) is not False
 
 
-def view_cameras(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float) -> list[list[tuple[str, face.Camera]]]:
+def view_cameras(mesh: dict[str, np.ndarray], views: list[Any], head_yaw: float,
+                 size: int = modelviews.SIZE) -> list[list[tuple[str, face.Camera]]]:
     """The six redraw cameras in the order they are drawn, by group."""
-    return [[(name, front_camera(mesh, views, head_yaw) if name == "front" else
-              modelviews.figure_camera(mesh, head_yaw + turn)) for name, turn in group] for group in VIEW_GROUPS]
+    return [[(name, front_camera(mesh, views, head_yaw, size) if name == "front" else
+              modelviews.figure_camera(mesh, head_yaw + turn, size=size)) for name, turn in group] for group in VIEW_GROUPS]
 
 
-def up_down_cameras(mesh: dict[str, np.ndarray], head_yaw: float) -> list[tuple[str, face.Camera, bool]]:
+def up_down_cameras(mesh: dict[str, np.ndarray], head_yaw: float,
+                    size: int = modelviews.SIZE) -> list[tuple[str, face.Camera, bool]]:
     """The four 50-degree tilted cameras (above-front, above-back, below-front, below-back) with is_up flag."""
-    return [(name, modelviews.figure_camera(mesh, head_yaw + turn, tilt=tilt), is_up)
+    return [(name, modelviews.figure_camera(mesh, head_yaw + turn, tilt=tilt, size=size), is_up)
             for name, turn, tilt, is_up in UP_DOWN_VIEWS]
 
 
@@ -280,9 +299,14 @@ def keep(render: modelviews.Render, redrawn: np.ndarray, metal_map: np.ndarray,
     return Redraw(render, img, modelviews.cutout(redrawn, render.mask))
 
 
+def _edge_px(at_base: int, redraws: list[Redraw]) -> int:
+    """Laydown's edge margin at the redraws' own size."""
+    return modelviews.px(at_base, redraws[0].render.camera.size) if redraws else at_base
+
+
 def lay(atlas: Any, base: np.ndarray, redraws: list[Redraw], head: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """B: the redraws laid straight on base, off the head (head: per texel, 1 on it). Returns (texture, cover)."""
-    down = modelviews.Laydown(atlas)
+    down = modelviews.Laydown(atlas, edge_px=_edge_px(2, redraws))
     for r in redraws:
         down.add(r.render, r.picture, r.mask)
     return down.apply(base, region=1.0 - head)
@@ -296,7 +320,8 @@ def lay_up_down(atlas: Any, base: np.ndarray, up_redraws: list[Redraw], down_red
     covs: list[np.ndarray] = []
     for views_side, is_up in ((up_redraws, True), (down_redraws, False)):
         if views_side:
-            down = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN, edge_px=UP_DOWN_EDGE_PX)
+            down = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                      edge_px=_edge_px(UP_DOWN_EDGE_PX, views_side))
             for r in views_side:
                 down.add(r.render, r.picture, r.mask)
             work, cov = down.apply(work, region=modelviews.facing(atlas.nrm, up=is_up) * off_head, full_at=UP_DOWN_FULL_AT)
@@ -375,12 +400,16 @@ def _gather_trust(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.
         seen1 = ((p[:, 0] >= 0) & (p[:, 0] < sz) & (p[:, 1] >= 0) & (p[:, 1] < sz)
                  & (depth <= r1.z[yi, xi] + tol) & (cos > COMBINE_COS_MIN))
         inside = face.erode(r1.mask, 2)
-        w1 = np.where(seen1 & inside[yi, xi], np.clip(cos, 0, 1) ** 8.0, 0.0)
-        samp = sp._sample(np.dstack([dis1, wmat1, np.zeros_like(dis1)]), p[:, 0], p[:, 1])
-        dis_sum += samp[:, 0] * w1
-        wmat_sum += samp[:, 1] * w1
-        w_sum += w1
-        hit = seen1 & inside[yi, xi] & (cos > VIEW_HIT_COS)
+        vis = seen1 & inside[yi, xi]
+        w1 = np.where(vis, np.clip(cos, 0, 1) ** 8.0, 0.0)
+        nz = w1 > 0
+        if np.any(nz):
+            w_nz = w1[nz]
+            samp = sp._sample(np.stack([dis1, wmat1], axis=-1), p[nz, 0], p[nz, 1])
+            dis_sum[nz] += samp[:, 0] * w_nz
+            wmat_sum[nz] += samp[:, 1] * w_nz
+            w_sum[nz] += w_nz
+        hit = vis & (cos > VIEW_HIT_COS)
         view_hits += hit.astype(np.int32)
         view_samples.append((hit, np.round(np.clip(a1[yi[hit], xi[hit]], 0, 1) * 255).astype(np.uint8)))
         view_dirs.append(cam1.basis[2])
@@ -495,8 +524,8 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
     a and b are textures of the same size, head per texel (1 on it)."""
     centre, scale = sp.model_frame(mesh)
     dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, trust_maps = _gather_trust(mesh, atlas, a, b, centre, scale)
-    la_tex = _lab(a).reshape(-1, 3)[atlas.idx]
-    lb_tex = _lab(b).reshape(-1, 3)[atlas.idx]
+    a_tex, la_tex = _lab_texels(a, atlas.idx)
+    _, lb_tex = _lab_texels(b, atlas.idx)
     off = head < 0.5
     dark_hold = _dark_cloth_hold(la_tex, lb_tex, dis_tex, wmat_tex, off, view_hits)
     region_hold = _region_override(mesh, atlas, la_tex, dis_tex, wmat_tex, w_sum, view_hits, view_samples, view_dirs, off)
@@ -528,7 +557,7 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
         wmat_c = np.asarray(Image.fromarray(wmat1, "F").resize((COMBINE_SIZE, COMBINE_SIZE), Image.BILINEAR), dtype=np.float64)
         ra, rb = sp.render_colour(ras, a, bg=modelviews.GREY), sp.render_colour(ras, b_held, bg=modelviews.GREY)
         if has_reg and reg_tex is not None:
-            wmat_c = wmat_c * (1.0 - sp.render_colour(ras, np.dstack([reg_tex] * 3), bg=0.0)[..., 0])
+            wmat_c = wmat_c * (1.0 - _render_scalar(ras, reg_tex))
         trust = (1.0 - dis_c) * (1.0 - wmat_c)
         mm = modelviews.mm_per_px(cam, mesh)
         img = split_combine(ra, rb, trust, modelviews.detail_sigma(COMBINE_SPLIT_CM, mm))
@@ -536,12 +565,15 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
         before = down.wsum.copy()
         down.add(view, img)
         w = down.wsum - before
-        p, _ = cam.project(atlas.pos)
-        trusted += sp._sample(np.dstack([trust] * 3), p[:, 0], p[:, 1])[:, 0] * w
-        seen += w
+        nz = w > 0
+        if np.any(nz):
+            p_nz, _ = cam.project(atlas.pos[nz])
+            w_nz = w[nz]
+            trusted[nz] += sp._sample(trust, p_nz[:, 0], p_nz[:, 1])[:, 0] * w_nz
+            seen[nz] += w_nz
     out, cover = down.apply(b_held)
     flat = out.reshape(-1, 3).copy()
-    flat[atlas.idx] = flat[atlas.idx] * (1 - head[:, None]) + a.reshape(-1, 3)[atlas.idx] * head[:, None]
+    flat[atlas.idx] = flat[atlas.idx] * (1 - head[:, None]) + a_tex * head[:, None]
     share = trusted / np.maximum(seen, 1e-6)
     return flat.reshape(out.shape), {"covered": round(float((cover > 0.5).mean()), 4),
                                      "picture_detail_share": round(float((share > 0.5).mean()), 4),
@@ -600,6 +632,8 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     out_dir = sc.dir / "bodybake"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    size = modelviews.HIRES_BODY_SIZE if modelviews.wants_hires(sc) else modelviews.SIZE
+
     def prepare() -> dict[str, Any] | str:
         mesh = face.load_mesh(glb)
         if mesh is None:
@@ -613,7 +647,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
         atlas = sp.Atlas(mesh, a.shape[0])
         head = _head_of(frame, atlas)
         paint, seen = front_paint(atlas, kept["views"], kept["images"])
-        built_lab = _lab(base).reshape(-1, 3)[atlas.idx]
+        _, built_lab = _lab_texels(base, atlas.idx)
         toned_lab, tone = tone_by_region(atlas.pos, built_lab, _lab(paint[None])[0], seen,
                                          metal_map.reshape(-1, 3)[atlas.idx, 0], head, float(np.ptp(mesh["verts"][:, 1])))
         flat = base.reshape(-1, 3).copy()
@@ -624,7 +658,7 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
         face.save_rgb(head_pic, head_png)
         return {"mesh": mesh, "frame": frame, "a": a, "atlas": atlas, "head": head, "toned": flat.reshape(base.shape),
                 "metal": metal_map, "tone": tone, "head_png": head_png,
-                "cameras": view_cameras(mesh, kept["views"], head_yaw)}
+                "cameras": view_cameras(mesh, kept["views"], head_yaw, size)}
 
     sc.progress(None, "Toning the model's colour")
     # The eyes of the head picture are found as the painter found them (its finders are only set while it runs).
@@ -656,11 +690,22 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     up_down_ran = up_down_wanted(sc)
     up_down_seconds = 0.0
     card = 0.0
+    off_head = 1.0 - head
+    level_down: modelviews.Laydown | None = modelviews.Laydown(atlas, edge_px=modelviews.px(2, size))
+    level_dirty = False
+    b_level = s["toned"]
+    b = s["toned"]
+    cover = np.zeros(len(atlas.idx))
+    up_cov = np.zeros(len(atlas.idx))
+    down_cov = np.zeros(len(atlas.idx))
     try:
         for group in s["cameras"]:
             def renders(group_: list[tuple[str, face.Camera]] = group) -> list[tuple[str, modelviews.Render]]:
-                work = lay(atlas, s["toned"], redraws, head)[0]
-                return [(name, modelviews.render_view(mesh, work, cam)) for name, cam in group_]
+                nonlocal b_level, cover, level_dirty
+                if level_dirty and level_down is not None:
+                    b_level, cover = level_down.apply(s["toned"], region=off_head)
+                    level_dirty = False
+                return [(name, modelviews.render_view(mesh, b_level, cam)) for name, cam in group_]
 
             for name, render in await heavywork.to_thread(renders):
                 sc.ctx.check_cancelled()
@@ -673,16 +718,31 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
                 card += sum(t["seconds"] for t in tries)
                 views[name] = {"tries": tries, "used": picture is not None}
                 if picture is not None:
-                    redraws.append(await heavywork.to_thread(keep, render, picture, s["metal"]))
+                    red = await heavywork.to_thread(keep, render, picture, s["metal"])
+                    redraws.append(red)
+                    await heavywork.to_thread(level_down.add, red.render, red.picture, red.mask)
+                    level_dirty = True
+
+        if redraws:
+            if level_dirty:
+                b_level, cover = await heavywork.to_thread(level_down.apply, s["toned"], off_head)
+                level_dirty = False
+            b = b_level
+        level_down = None
 
         if redraws and up_down_ran:
             up_down_started = time.monotonic()
-            b_level = (await heavywork.to_thread(lay, atlas, s["toned"], redraws, head))[0]
-            work = b_level
-            for name, cam, is_up in up_down_cameras(mesh, head_yaw):
+            up_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                             edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
+            down_down_acc = modelviews.Laydown(atlas, power=UP_DOWN_POWER, cos_min=UP_DOWN_COS_MIN,
+                                               edge_px=modelviews.px(UP_DOWN_EDGE_PX, size))
+            up_mask = modelviews.facing(atlas.nrm, up=True) * off_head
+            down_mask = modelviews.facing(atlas.nrm, up=False) * off_head
+            b_after_up = b_level
+            for name, cam, is_up in up_down_cameras(mesh, head_yaw, size):
                 sc.ctx.check_cancelled()
                 sc.progress(None, f"Redrawing the model, {name}")
-                render = await heavywork.to_thread(modelviews.render_view, mesh, work, cam)
+                render = await heavywork.to_thread(modelviews.render_view, mesh, b, cam)
                 picture, tries = await modelviews.redraw_checked(
                     client, render, out_dir, name, prompt=modelviews.BODY_ONE_PROMPT,
                     prefix=sc.prefix("body"), staged=f"vgac_{sc.version.id[:8]}_body",
@@ -693,8 +753,24 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
                     continue
                 red = await heavywork.to_thread(keep, render, picture, s["metal"], modelviews.DETAIL_FINE_CM)
                 (up_redraws if is_up else down_redraws).append(red)
-                work = (await heavywork.to_thread(lay_up_down, atlas, b_level, up_redraws, down_redraws, head))[0]
+
+                def add_up_down(red_: Redraw = red, is_up_: bool = is_up) -> None:
+                    nonlocal b_after_up, b, up_cov, down_cov
+                    if is_up_:
+                        up_down_acc.add(red_.render, red_.picture, red_.mask)
+                        b_after_up, up_cov = up_down_acc.apply(b_level, region=up_mask, full_at=UP_DOWN_FULL_AT)
+                        if down_redraws:
+                            b, down_cov = down_down_acc.apply(b_after_up, region=down_mask, full_at=UP_DOWN_FULL_AT)
+                        else:
+                            b = b_after_up
+                    else:
+                        down_down_acc.add(red_.render, red_.picture, red_.mask)
+                        b, down_cov = down_down_acc.apply(b_after_up, region=down_mask, full_at=UP_DOWN_FULL_AT)
+
+                await heavywork.to_thread(add_up_down)
+            del up_down_acc, down_down_acc, b_after_up
             up_down_seconds = round(time.monotonic() - up_down_started, 1)
+        b_level = None  # release before combine()
     finally:
         if lease is not None:
             await lease.end()
@@ -707,9 +783,6 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     sc.progress(None, "Putting the redraws on the model")
 
     def finish() -> tuple[Path, dict[str, Any]]:
-        b_level, cover = lay(atlas, s["toned"], redraws, head)
-        b, up_cov, down_cov = lay_up_down(atlas, b_level, up_redraws, down_redraws, head)
-        off_head = 1.0 - head
         up_region = (modelviews.facing(atlas.nrm, up=True) * off_head) > 0.5
         down_region = (modelviews.facing(atlas.nrm, up=False) * off_head) > 0.5
         views_passed = len(up_redraws) + len(down_redraws)
@@ -735,7 +808,8 @@ async def _run(sc: Any, glb: Path, current: dict[str, Path], built: dict[str, Pa
     await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=path)
     sc.register("base_color", path)
     kept["body"] = Body(redraws, s["frame"], up_redraws, down_redraws)
-    sc.set_metrics(**{PARAM: {"applied": True, "views": views, "tone": s["tone"], **info, "card_seconds": round(card, 1),
+    sc.set_metrics(**{PARAM: {"applied": True, "views": views, "tone": s["tone"], **info, "redraw_size": size,
+                              "card_seconds": round(card, 1),
                               "seconds": round(time.monotonic() - started, 1)}})
     return {**current, "base_color": path}
 

@@ -35,7 +35,10 @@ from .comfy import ComfyClient, ComfyError
 from .graphs.qwen_edit import compose_graph
 from .headframe import HeadFrame, head_frame, head_region  # noqa: F401  (head_frame, head_region: for callers)
 
-SIZE = 1024                     # side of a guide and of its redraw, in pixels
+SIZE = 1024                     # side of a guide and of its redraw, in pixels; the checks and pixel constants are for it
+HIRES_PARAM = "hires_redraws"   # clean-up option: redraw at the sizes below
+HIRES_BODY_SIZE = 1536
+HIRES_HEAD_SIZE = 1328
 GREY = 0.82                     # the background of a guide
 FIGURE_HEIGHT_M = 1.7           # the figure height millimetres are read on
 MIN_OUTLINE = 0.95
@@ -87,6 +90,25 @@ def head_prompt(kind: str, hair: str = "", where: str = "") -> str:
 
 
 # --- cameras and renders ---------------------------------------------------------------------------------------------
+
+
+def wants_hires(sc: Any) -> bool:
+    """Whether this clean-up asked for the larger redraws."""
+    from . import redo  # noqa: PLC0415
+
+    v = getattr(sc, "version", None)
+    if v is None:
+        return False
+    if hasattr(v, "stage"):
+        params = redo.used(v)
+    else:
+        params = {**(getattr(v, "params", None) or {}), **(getattr(v, "resolved", None) or {})}
+    return params.get(HIRES_PARAM) is True
+
+
+def px(at_base: int, size: int) -> int:
+    """A pixel constant made for SIZE, at a picture of side size. Only larger pictures scale it."""
+    return int(round(at_base * max(size, SIZE) / SIZE))
 
 
 def figure_camera(mesh: dict[str, np.ndarray], yaw: float, tilt: float = 0.0, size: int = SIZE) -> face.Camera:
@@ -150,10 +172,13 @@ def redraw_mask(picture: np.ndarray, guide_mask: np.ndarray) -> np.ndarray:
     grey would otherwise read as background."""
     import cv2  # noqa: PLC0415
 
-    away = ~cv2.dilate(guide_mask.astype(np.uint8), np.ones((17, 17), np.uint8)).astype(bool)
-    bg = np.median(picture[away], 0) if away.sum() > 400 else np.full(3, GREY)
+    n = guide_mask.shape[0]
+    around = px(8, n) * 2 + 1
+    away = ~cv2.dilate(guide_mask.astype(np.uint8), np.ones((around, around), np.uint8)).astype(bool)
+    bg = np.median(picture[away], 0) if away.sum() > 400 * (max(n, SIZE) / SIZE) ** 2 else np.full(3, GREY)
     m = (np.abs(picture - bg).max(2) > 0.06).astype(np.uint8)
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    speck = px(2, n) * 2 + 1
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((speck, speck), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(m)
     if n > 1:
         keep = [i for i in range(1, n) if stats[i, 4] > 0.03 * stats[1:, 4].max()]
@@ -165,10 +190,21 @@ def redraw_mask(picture: np.ndarray, guide_mask: np.ndarray) -> np.ndarray:
 def cutout(picture: np.ndarray, guide_mask: np.ndarray, core_px: int = 6) -> np.ndarray:
     """Where a redraw may be painted: inside the guide's outline, where the redraw shows the subject or the guide is
     core_px or more inside its own outline."""
-    return (redraw_mask(picture, guide_mask) | face.erode(guide_mask, core_px)) & guide_mask
+    return (redraw_mask(picture, guide_mask) | face.erode(guide_mask, px(core_px, guide_mask.shape[0]))) & guide_mask
 
 
 # --- the check -------------------------------------------------------------------------------------------------------
+
+
+def at_check_size(picture: np.ndarray) -> np.ndarray:
+    """A picture or mask brought to SIZE, where the outline and offset tests read it; one already that small is kept."""
+    import cv2  # noqa: PLC0415
+
+    if picture.shape[0] <= SIZE:
+        return picture
+    mask = picture.dtype == bool
+    out = cv2.resize(picture.astype(np.float32), (SIZE, SIZE), interpolation=cv2.INTER_AREA)
+    return out > 0.5 if mask else out.astype(np.float64)
 
 
 def _edges(picture: np.ndarray) -> np.ndarray:
@@ -207,7 +243,9 @@ def detail_offsets(guide: np.ndarray, picture: np.ndarray, mask: np.ndarray) -> 
 def check_redraw(guide: np.ndarray, picture: np.ndarray, guide_mask: np.ndarray, mm: float) -> dict[str, Any]:
     """{outline, offset_mm, offset_p90_mm, tiles, ok}. Passes when the outlines overlap by MIN_OUTLINE and the detail
     sits within MAX_OFFSET_MM (the median over the squares). With no detail in the guide the outline alone decides; a
-    guide with detail whose redraw cannot be matched to it fails."""
+    guide with detail whose redraw cannot be matched to it fails. Read at SIZE whatever the pictures' side."""
+    mm *= max(guide_mask.shape[0], SIZE) / SIZE
+    guide, picture, guide_mask = at_check_size(guide), at_check_size(picture), at_check_size(guide_mask)
     outline = round(sp.iou(redraw_mask(picture, guide_mask), guide_mask), 4)
     off, detailed = detail_offsets(guide, picture, guide_mask)
     offset = p90 = None
@@ -224,6 +262,32 @@ def check_redraw(guide: np.ndarray, picture: np.ndarray, guide_mask: np.ndarray,
 # --- the card job ----------------------------------------------------------------------------------------------------
 
 
+async def _stage_head(client: Any, head_png: Path, staged: str) -> str:
+    """Stage head_png once per (client, base_url/input_dir, path, mtime_ns, size) to avoid redundant uploads."""
+    try:
+        st = head_png.stat()
+    except OSError:
+        return await client.stage_input(head_png, f"{staged}_head.png")
+    base_url = getattr(client, "base_url", None)
+    input_dir = getattr(client, "input_dir", None)
+    key = (base_url, str(input_dir) if input_dir is not None else None, str(head_png.resolve()), st.st_mtime_ns, st.st_size)
+    cache: dict[tuple[Any, ...], str] | None = getattr(client, "_head_png_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(client, "_head_png_cache", cache)
+        except AttributeError:
+            cache = None
+    if cache is not None and key in cache:
+        cached = cache[key]
+        if input_dir is None or (Path(input_dir) / cached).is_file():
+            return cached
+    name = await client.stage_input(head_png, f"{staged}_head.png")
+    if cache is not None:
+        cache[key] = name
+    return name
+
+
 async def redraw(client: ComfyClient, guide_png: Path, dest: Path, *, prompt: str, seed: int, prefix: str,
                  staged: str, head_png: Path | None = None, size: int = SIZE, timeout: float | None = None,
                  on_poll: Callable[[float], None] | None = None) -> Path:
@@ -232,8 +296,9 @@ async def redraw(client: ComfyClient, guide_png: Path, dest: Path, *, prompt: st
     raising) or a time-out takes this prompt, and no other, off the card."""
     names = [await client.stage_input(guide_png, f"{staged}_guide.png")]
     if head_png is not None:
-        names.append(await client.stage_input(head_png, f"{staged}_head.png"))
-    prompt_id = await client.queue_prompt(compose_graph(names, prompt, seed, prefix, size, size))
+        names.append(await _stage_head(client, head_png, staged))
+    prompt_id = await client.queue_prompt(compose_graph(names, prompt, seed, prefix, size, size, zero_negative=True,
+                                                        ref_size=size))
     try:
         entry = await client.wait(prompt_id, poll_seconds=1.0, timeout=timeout, on_poll=on_poll)
     except BaseException:
@@ -347,8 +412,10 @@ class Laydown:
                 & (depth <= render.raster.z[yi, xi] + tol) & (cos > self.cos_min))
         inside = face.erode(render.mask if mask is None else mask, self.edge_px)
         w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** self.power, 0.0)
-        self.acc += sp._sample(picture, p[:, 0], p[:, 1]) * w[:, None]
-        self.wsum += w
+        idx = np.flatnonzero(w > 0)
+        if len(idx):
+            self.acc[idx] += sp._sample(picture, p[idx, 0], p[idx, 1]) * w[idx, None]
+            self.wsum[idx] += w[idx]
         return float((w > 0.05).mean())
 
     def apply(self, base: np.ndarray, region: np.ndarray | None = None,
