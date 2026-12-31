@@ -292,7 +292,7 @@ def pick_closeup(tries: list[dict[str, Any]]) -> dict[str, Any]:
 LEND_KIND = "turnaround.run"  # the kind of work the lent card must be allowed: drawing pictures (the clean-up job itself is "prep")
 
 
-async def borrow_card(sc: StageContext, home: str | None) -> tuple[Any, str]:
+async def borrow_card(sc: StageContext, home: str | None, step: str = "face redraw") -> tuple[Any, str]:
     """(a Lease on a second card, "") when two close-ups can be drawn at once, else (None, why not in plain words). The
     queue lends a card only when it is on, allowed to draw pictures, idle, has nothing waiting, its engine already answers
     and it has the memory for drawing (jobs.JobQueue.lend); no card, one card or a step that cannot ask: one at a time.
@@ -306,7 +306,7 @@ async def borrow_card(sc: StageContext, home: str | None) -> tuple[Any, str]:
         return None, "this step cannot ask for a second card"
     try:
         wanted = inspect.signature(ask).parameters
-        kw = {"step": "face redraw"} if "step" in wanted else {}
+        kw = {"step": step} if "step" in wanted else {}
         lease, why = await (ask(kind=LEND_KIND, avoid=home, **kw) if "kind" in wanted and "avoid" in wanted else ask(**kw))
         if lease is not None and lease.instance == home:
             await lease.end()
