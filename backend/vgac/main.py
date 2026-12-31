@@ -2388,11 +2388,12 @@ def suggest_version_soft_spots(vid: str, db: Session = Depends(get_session)) -> 
 
 
 def _bake_soft(glb: Path, spots: list[dict[str, Any]], preset: str, source: str = "person") -> dict[str, Any]:
-    """Bake and then save the list: a person's list the solver refuses changes nothing on disk."""
+    """Bake and then save the list. A spot the solver cannot use is left off with its reason (the record's `left_off`)
+    and the rest are baked, so one bad spot never loses the others; a list it refuses outright changes nothing."""
     from . import softgate
 
     try:
-        record = softgate.bake(glb, spots, preset=preset, drop_refused=source != "person")
+        record = softgate.bake(glb, spots, preset=preset, drop_refused=True)
     except FileNotFoundError as e:
         raise HTTPException(503, str(e)) from None
     except ValueError as e:
@@ -2415,13 +2416,13 @@ def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depen
     saved = softgate.read_sidecar(glb)
     spots, preset = saved["spots"] if body.spots is None else body.spots, body.preset or saved["preset"]
     source = "person" if body.spots is not None else saved["source"]
-    reason, baked = None, False
+    reason, baked, left_off = None, False, []
     try:
         if enabled and source is None:      # rigged while the switch was off: nothing has been suggested yet
             spots = softgate.evaluate(db, v, v.asset, reference.category(v.asset.category), get_settings(), glb)
             source = "auto" if spots else None
         if enabled and soft_tissue.available() and source:
-            _bake_soft(glb, spots, preset, source)
+            left_off = _bake_soft(glb, spots, preset, source).get("left_off", [])
             baked = True
     except (HTTPException, ValueError) as e:
         if body.spots is not None or getattr(e, "status_code", 400) != 400:
@@ -2436,7 +2437,7 @@ def save_version_soft_spots(vid: str, body: SoftSpotsSaveIn, db: Session = Depen
         v.asset.soft_motion = body.enabled
         db.commit()
     return {"saved": True, "count": len(spots), "spots": spots, "enabled": enabled,
-            "baked": softgate.soft_glb_of(glb).is_file(), **({"reason": reason} if reason else {})}
+            "baked": softgate.soft_glb_of(glb).is_file(), "left_off": left_off, **({"reason": reason} if reason else {})}
 
 
 @app.post("/api/versions/{vid}/soft-motion")

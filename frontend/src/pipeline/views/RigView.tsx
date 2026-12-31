@@ -11,7 +11,7 @@ import { isMultiPoint, pointTool } from '../../declaredPoints'
 import type { ViewerModel } from '../../viewerTool'
 import { DeclaredPointsPanel, SuggestionBlock, useDeclaredPoints } from './DeclaredPoints'
 import { SoftSpotsPanel } from './SoftSpotsPanel'
-import { modelHeight, softSpotTool } from './softSpotTool'
+import { modelCentreX, modelHeight, softSpotTool } from './softSpotTool'
 import { useEditHistory } from '../../editHistory'
 import { askLabel, canAsk, isRunning, pendingSuggestion, suggestionPoints } from '../../suggestion'
 import { useRef } from 'react'
@@ -190,6 +190,17 @@ export function RigView({ version, category }: { version: Version; category?: st
     [setSoftSpots, softHistory, activateSoft],
   )
   const [placingSoft, setPlacingSoft] = useState(false)
+  // The model's height and left-right middle in the space spot centres use, measured once per loaded model.
+  const modelBox = useMemo(() => ({ height: modelHeight(viewerModel), centreX: modelCentreX(viewerModel) }), [viewerModel])
+  // Showing the baked soft-motion copy (`<anim>_soft.glb`, softgate.soft_glb_of) instead of the stiff moves; the
+  // number changes with every bake so the view loads the new copy.
+  // Kept per version, so opening another version starts on its stiff moves.
+  const [previewFor, setPreviewFor] = useState<string | null>(null)
+  const previewSoft = previewFor === version.id
+  const setPreviewSoft = (on: boolean) => setPreviewFor(on ? version.id : null)
+  const [softBake, setSoftBake] = useState(0)
+  const softGlb = version.files.anim_glb ? libraryUrl(version.files.anim_glb.replace(/\.glb$/i, '_soft.glb')) : undefined
+  const shownGlb = previewSoft && !placingSoft && softGlb ? `${softGlb}?bake=${softBake}` : glb
   // The bar on top of the 3D view, where the soft-spot controls go while spots are edited (BrushBar.tsx).
   const [softBar, setSoftBar] = useState<HTMLDivElement | null>(null)
   const [showSoftOverlay, setShowSoftOverlay] = useState(true)
@@ -198,7 +209,7 @@ export function RigView({ version, category }: { version: Version; category?: st
   const markTool = useMemo(
     () =>
       placingSoft && viewerModel
-        ? softSpotTool({ height: modelHeight(viewerModel), spots: softSpotsRef, show: setSoftSpots, commit: editSoftSpots })
+        ? softSpotTool({ height: modelBox.height, spots: softSpotsRef, show: setSoftSpots, commit: editSoftSpots })
         : markName && viewerModel
           ? pointTool((p) => {
               if (markKind && isMultiPoint(markKind)) addStiffPoint(markName, p)
@@ -208,7 +219,7 @@ export function RigView({ version, category }: { version: Version; category?: st
               }
             })
           : null,
-    [placingSoft, markName, markKind, viewerModel, setPoint, addStiffPoint, setSoftSpots, editSoftSpots],
+    [placingSoft, markName, markKind, viewerModel, modelBox.height, setPoint, addStiffPoint, setSoftSpots, editSoftSpots, setMarkName],
   )
   // The stiff regions (WP-69) grown from every stiff point, saved or still pending, drawn over the model before keeping.
   const pointsOf = useCallback(
@@ -292,7 +303,7 @@ export function RigView({ version, category }: { version: Version; category?: st
           )}
         </div>
       )}
-      {glb ? <Viewer url={glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} barRef={hasSkeleton ? setSoftBar : undefined} tool={markTool} onToolExit={() => { setMarkName(null); setPlacingSoft(false) }} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
+      {glb ? <Viewer url={shownGlb ?? glb} bones={bones} bonesSpace={bonesSpace} height={440} hitboxes={hitDoc} clipInfo={clipInfo} defaultClip={animGlb ? 'walk' : undefined} clipRequest={clipReq} barRef={hasSkeleton ? setSoftBar : undefined} tool={markTool} onToolExit={() => { setMarkName(null); setPlacingSoft(false) }} onModelLoaded={setViewerModel} highlight={regionHighlight} /> : <div className="placeholder-box">No 3D model in this version.</div>}
       <SuggestionBlock suggestion={sugg?.state ?? null} running={isRunning(sugg)} done={version.status === 'done'} busy={dp.busy} canAsk={canAsk(sugg)} askText={askLabel(sugg)} onAsk={askSuggestion} onKeep={keepSuggestion} onDismiss={dismissSuggestion} />
       <DeclaredPointsPanel dp={dp} done={version.status === 'done'} markName={markName} onMark={setMarkName} />
       {hasSkeleton && glb && (
@@ -310,6 +321,11 @@ export function RigView({ version, category }: { version: Version; category?: st
           showOverlay={showSoftOverlay}
           onToggleOverlay={() => setShowSoftOverlay((s) => !s)}
           bar={softBar}
+          height={modelBox.height}
+          centreX={modelBox.centreX}
+          preview={previewSoft}
+          onPreview={setPreviewSoft}
+          onBaked={() => setSoftBake((n) => n + 1)}
         />
       )}
       <MovesPanel version={version} previewClips={clipInfo ? clipInfo.map((c) => c.name) : null} onPlay={(name) => setClipReq((r) => ({ name, n: (r?.n ?? 0) + 1 }))} playOff={markTool && viewerModel?.meshes.some((m) => (m as THREE.SkinnedMesh).isSkinnedMesh) ? PLACING_STILL : undefined} />

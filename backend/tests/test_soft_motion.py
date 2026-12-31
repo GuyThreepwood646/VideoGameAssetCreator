@@ -113,6 +113,14 @@ def test_30_and_60_frames_a_second_agree():
 # ---- the whole file
 
 
+def test_loop_by_name_loops_only_the_named_moves():
+    glb = animated_glb(_closed(_bounce(1, 30)))
+    looped, once = (_movement(sm.add_soft_motion(glb, [HAT], loop=flag)[0]) for flag in (True, False))
+    named, other = (_movement(sm.add_soft_motion(glb, [HAT], loop=names)[0]) for names in ({"move"}, {"jump"}))
+    assert not np.allclose(looped, once)
+    assert np.allclose(named, looped) and np.allclose(other, once)
+
+
 def test_the_top_lags_behind_and_the_rest_stays_put():
     glb = animated_glb(_bounce(1, 30))
     out, report = sm.add_soft_motion(glb, [HAT], loop=True)

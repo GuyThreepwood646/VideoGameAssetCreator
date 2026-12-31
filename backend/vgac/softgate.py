@@ -189,10 +189,11 @@ def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle",
     """`<anim>_soft.glb` from the applied spots. The new copy replaces the old one only when the bake succeeds; with
     nothing to apply the old one is removed, so none is ever stale.
 
-    drop_refused (suggested spots, not a person's): a spot the solver cannot use is marked left off, with its words as
-    the reason, and the rest are baked."""
+    drop_refused: a spot the solver cannot use (off the model, too small) is marked left off in `spots`, with its words
+    as the reason, and the rest are baked; the record's `left_off` names them."""
     out = soft_glb_of(anim_glb)
     applied = [s for s in spots if s.get("applied", True)]
+    left_off: list[str] = []
     new = out.with_name(f"{out.stem}.new.glb")
     try:
         while True:
@@ -206,6 +207,7 @@ def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle",
                     raise
                 for s in bad:
                     s.update(applied=False, reason=str(e).split(":", 1)[1].strip())
+                    left_off.append(str(s.get("name")))
                 applied = [s for s in applied if s not in bad]
         if record["applied"]:
             os.replace(new, out)
@@ -216,7 +218,7 @@ def bake(anim_glb: Path, spots: list[dict[str, Any]], *, preset: str = "subtle",
         new.unlink(missing_ok=True)
         new.with_suffix(".soft.json").unlink(missing_ok=True)
     record.pop("sidecar", None)
-    return record
+    return {**record, "left_off": left_off} if left_off else record
 
 
 def write(anim_glb: Path, spots: list[dict[str, Any]], source: str, preset: str = "subtle") -> None:

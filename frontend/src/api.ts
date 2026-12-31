@@ -1245,7 +1245,7 @@ export const api = {
   suggestSoftSpots: (vid: string) =>
     post<{ spots: SoftSpot[]; count: number; solver_available: boolean }>(`/api/versions/${vid}/soft-spots/suggest`),
   saveSoftSpots: (vid: string, body: { spots?: SoftSpot[]; enabled?: boolean; preset?: 'subtle' | 'bouncy' }) =>
-    put<{ saved: boolean; count: number; spots: SoftSpot[]; enabled: boolean; reason?: string }>(`/api/versions/${vid}/soft-spots`, body),
+    put<{ saved: boolean; count: number; spots: SoftSpot[]; enabled: boolean; baked: boolean; left_off?: string[]; reason?: string }>(`/api/versions/${vid}/soft-spots`, body),
   export3dPrint: (vid: string, body: { height_mm?: number; format?: '3mf' | 'stl'; y_up_to_z_up?: boolean } = {}) =>
     post<Record<string, unknown>>(`/api/versions/${vid}/export-3dprint`, body),
   compressGlb: (vid: string, body: { format?: 'jpeg' | 'webp' | 'png'; quality?: number; max_size?: number; drop_surface_maps?: boolean } = {}) =>
