@@ -85,6 +85,7 @@ COMBINE_SPLIT_CM = 1.5
 COMBINE_SIZE = 1536
 TRUST_SIZE = 1024               # the trust tests read renders of this size; their pixel constants are for it
 COMBINE_COS_MIN = 0.3
+VIEWS_AHEAD = 3                 # combine's views rendered and tested ahead on threads (each holds a few renders)
 COMBINE_VIEWS = [(float(y), 0.0) for y in range(0, 360, 30)] + [(45.0, 35.0), (-45.0, 35.0), (135.0, 35.0), (-135.0, 35.0),
                                                               (0.0, -30.0), (180.0, -30.0)]
 LO, HI, WIN, REACH = 2.5, 10.0, 12.0, 12.0      # pixels at TRUST_SIZE: about 0.5, 1.9, 2.2 and 2.2 cm
@@ -399,6 +400,29 @@ def split_combine(a: np.ndarray, b: np.ndarray, trust: np.ndarray, sigma: float)
     return _rgb(low_b + t * (la - low_a) + (1 - t) * (lb - low_b))
 
 
+def _ahead(fn: Any, items: list[Any], n: int = VIEWS_AHEAD) -> Any:
+    """fn(x) for each of items, in order, with up to n of them made ahead on threads (inside srcproject.chunked). The views'
+    renders and image tests are independent; what each adds to the texture is still added one view at a time, in order."""
+    from collections import deque  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    from itertools import islice  # noqa: PLC0415
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        work = sp.chunked()(fn)
+        todo = iter(items)
+        running = deque(pool.submit(work, x) for x in islice(todo, n))
+        try:
+            while running:
+                got = running.popleft().result()
+                for x in islice(todo, 1):
+                    running.append(pool.submit(work, x))
+                yield got
+                del got
+        finally:
+            for f in running:
+                f.cancel()
+
+
 def _gather_trust(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarray,
                   centre: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[tuple[np.ndarray, np.ndarray]], list[np.ndarray], list[tuple[np.ndarray, np.ndarray]]]:
     """Per-view fit and material evidence at TRUST_SIZE, projected onto atlas texels."""
@@ -411,12 +435,13 @@ def _gather_trust(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.
     view_samples: list[tuple[np.ndarray, np.ndarray]] = []
     view_dirs: list[np.ndarray] = []
     trust_maps: list[tuple[np.ndarray, np.ndarray]] = []
-    for yaw, tilt in COMBINE_VIEWS:
-        cam1 = sp._camera(centre, yaw, scale, sz, tilt=tilt)
+    def look(view: tuple[float, float]) -> tuple[face.Camera, sp.Raster, np.ndarray, np.ndarray, np.ndarray]:
+        cam1 = sp._camera(centre, view[0], scale, sz, tilt=view[1])
         r1 = sp.Raster(mesh, cam1, with_cos=False)  # only its mask, depth and texture places are read
         a1, b1 = sp.render_colour(r1, a, bg=modelviews.GREY), sp.render_colour(r1, b, bg=modelviews.GREY)
-        dis1 = distrust(a1, b1, r1.mask)
-        wmat1 = wrong_material(a1, b1, r1.mask)
+        return cam1, r1, a1, distrust(a1, b1, r1.mask), wrong_material(a1, b1, r1.mask)
+
+    for cam1, r1, a1, dis1, wmat1 in _ahead(look, COMBINE_VIEWS):
         trust_maps.append((np.round(np.clip(dis1, 0, 1) * 255).astype(np.uint8),
                            np.round(np.clip(wmat1, 0, 1) * 255).astype(np.uint8)))
         inside = face.erode(r1.mask, 2)
@@ -592,7 +617,8 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
     down = modelviews.Laydown(atlas, cos_min=COMBINE_COS_MIN, edge_px=3)
     trusted = np.zeros(len(atlas.idx))
     seen = np.zeros(len(atlas.idx))
-    for (yaw, tilt), (dis_u8, wmat_u8) in zip(COMBINE_VIEWS, trust_maps):
+    def look(job: tuple[tuple[float, float], tuple[np.ndarray, np.ndarray]]) -> tuple[face.Camera, np.ndarray, np.ndarray, modelviews.Render]:
+        (yaw, tilt), (dis_u8, wmat_u8) = job
         cam = sp._camera(centre, yaw, scale, COMBINE_SIZE, tilt=tilt)
         ras = sp.Raster(mesh, cam, with_cos=False)  # only its mask, depth and texture places are read
         dis1 = dis_u8.astype(np.float32) / 255.0
@@ -605,7 +631,9 @@ def combine(mesh: dict[str, np.ndarray], atlas: Any, a: np.ndarray, b: np.ndarra
         trust = (1.0 - dis_c) * (1.0 - wmat_c)
         mm = modelviews.mm_per_px(cam, mesh)
         img = split_combine(ra, rb, trust, modelviews.detail_sigma(COMBINE_SPLIT_CM, mm))
-        view = modelviews.Render(cam, ras, ra, mm)
+        return cam, trust, img, modelviews.Render(cam, ras, ra, mm)
+
+    for cam, trust, img, view in _ahead(look, list(zip(COMBINE_VIEWS, trust_maps))):
         before = down.wsum.copy()
         down.add(view, img)
         w = down.wsum - before
