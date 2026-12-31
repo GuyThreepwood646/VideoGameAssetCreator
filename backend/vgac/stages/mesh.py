@@ -1205,7 +1205,7 @@ async def fidelity_checks(sc: StageContext, rec: dict[str, Any], input_view: str
             fid = {"error": str(e)[:200]}
         sc.set_metrics(texture_fidelity=fid)
     speckle = (sc.version.metrics or {}).get("texture_speckle") or {}
-    if "stray_hues" not in speckle and "error" not in speckle:   # none yet, or one by the older measure
+    if not {"hue_scatter", "stray_hues"} <= speckle.keys() and "error" not in speckle:   # none yet, or an older record
         sc.set_metrics(texture_speckle=await asyncio.to_thread(texfidelity.speckle_measure, glb, base))
     checks = texfidelity.fidelity_checks(sc.version.metrics.get("texture_fidelity") or {})
     return checks + [texfidelity.speckle_check(sc.version.metrics.get("texture_speckle"))]
