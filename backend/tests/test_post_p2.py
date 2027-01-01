@@ -401,7 +401,7 @@ def test_soft_motion_presets_set_the_amount(tmp_path, monkeypatch):
 
     seen = []
 
-    def fake(glb, spots, *, amount, check):
+    def fake(glb, spots, *, amount, check, **_):
         seen.append(amount)
         return glb, {"spots": [{}]}
 

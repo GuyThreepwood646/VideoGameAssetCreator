@@ -268,3 +268,13 @@ def test_manifest_provenance_walks_lineage_once():
     assert [e["stage"] for e in prov["lineage"]] == ["concept", "turnaround", "export"]
     assert prov["seeds"] == {"concept": 7, "turnaround_views": {"front": 3}}
     assert set(prov["models"]) == {"zturbo", "blender"}
+
+
+def test_soft_spot_word_lists_live_in_softgate_only():
+    """The words that say a character has a hat, long hair or a cape are one list each, in vgac/softgate.py."""
+    import re
+
+    owners = {name: [p.relative_to(BACKEND).as_posix() for p in (BACKEND / "vgac").rglob("*.py")
+                     if re.search(rf"^{name}\s*=\s*re\.compile", p.read_text(encoding="utf-8"), re.M)]
+              for name in ("HAT", "LONG_HAIR", "CAPE")}
+    assert owners == {name: ["vgac/softgate.py"] for name in owners}
