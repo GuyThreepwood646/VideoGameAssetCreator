@@ -871,16 +871,15 @@ EDGE_REACH = 0.03  # how far along the flow the hair's edge is looked for (metre
 HIGHLIGHT = 0.4  # how far the painted highlight band moves toward the highlight colour at its middle
 HIGHLIGHT_UP = (0.62, 0.2)  # the band: surface up-component at its middle, and its half-width
 BUMP_TILT = 0.09  # normal map: the typical tilt the strand relief gives the surface (tangent units; 0.09 is about 5 degrees)
-BUMP_TILT_PLAIN = 0.05  # the relief on hair without metal, when the surface pass keeps the builder's metal (see below)
+BUMP_TILT_SURFACE = 0.05  # the relief without the colour pass: the colour's own strands are not deepened, only hinted
 # The hair's roughness (PL-446): hair in a plain metallic-roughness shader reads as hair when most of it is rough (a faint
 # sheen that keeps its colour) and a broken band along the strands, where the surface faces up and outward, is smoother,
 # so the highlight gathers there as strands catching the light. A uniform smooth value lays a grey veil over dark hair.
-# PL-446 sweep (bakeoff/pl446): base 0.95 and band 0.6 kept the most colour of the values tried on metal hair; on hair
-# without metal that band and the full relief laid a grey, criss-crossed sheen over the crown, so when the surface pass
-# keeps the builder's metal the band and relief follow each texel's metal from the _PLAIN values (none) to these (full).
+# Without the colour pass (the builder's colour and metal kept) a band of 0.6 and the full relief put hot, criss-crossed
+# glints on the crown; 0.7 and BUMP_TILT_SURFACE keep the highlight soft and in the hair's colour.
 ROUGH_BASE = 0.95
 ROUGH_BAND = 0.6
-ROUGH_BAND_PLAIN = 0.7
+ROUGH_BAND_SURFACE = 0.7
 ROUGH_BAND_UP = (0.62, 0.2)  # the band: surface up-component at its middle, and its half-width
 ROUGH_UNDER = 0.1  # roughness added in the under-layers (occlusion) and at the roots: light does not reach in there
 ROUGH_SWING = 0.06
@@ -980,9 +979,8 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     surface: overrides of the roughness model and relief {rough_base, rough_band, band_up, band_width, tilt, relief
     (False: no relief), keep_metal}. keep_metal defaults to True without the colour pass: on dark hair the builder's
     metal tints the highlight with the hair's own colour, and taking it off greys and lightens the hair; the roughness
-    band and relief are what turn the metal cap into hair, and with the metal kept they follow each texel's metal
-    (ROUGH_BAND_PLAIN and BUMP_TILT_PLAIN on hair without it). With the colour pass the metal goes, and the band and
-    relief are ROUGH_BAND and BUMP_TILT. lab_max: hair texels must also lie within this many Lab of
+    band and relief are what turn the metal cap into hair (ROUGH_BAND_SURFACE, BUMP_TILT_SURFACE). With the colour pass
+    the metal goes, and the band and relief are ROUGH_BAND and BUMP_TILT. lab_max: hair texels must also lie within this many Lab of
     the hair colour (a region that was not confirmed: jewellery and armour of another colour stay as they are).
     edge_fade: the changes fade out over EDGE_FADE_M where the hair treated ends next to texels left as they were."""
     sf = surface or {}
@@ -1157,17 +1155,7 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     wm = strength * fade  # metal follows the fade but not the face's protection (a lock over the brow loses it)
     # normal map: the strand height's slope across the flow, in the texel's tangent frame
     keep_metal = bool(sf.get("keep_metal", not colour))
-    met_w = np.zeros(len(pos))  # each written texel's metal (0..1) where the metal is kept
-    if keep_metal and maps.get("metallic") is not None:
-        mm = maps["metallic"]
-        met_w = np.clip((mm if mm.ndim == 2 else mm[..., 0])[ys, xs], 0.0, 1.0)
-    if "tilt" in sf:
-        tilt_t = np.full(len(pos), float(sf["tilt"]))
-    elif keep_metal:
-        tilt_t = BUMP_TILT_PLAIN + (BUMP_TILT - BUMP_TILT_PLAIN) * met_w
-    else:
-        tilt_t = np.full(len(pos), BUMP_TILT)
-    tilt = float(tilt_t.max()) if len(tilt_t) else 0.0
+    tilt = float(sf.get("tilt", BUMP_TILT if colour else BUMP_TILT_SURFACE))
     if maps.get("normal") is not None and sf.get("relief", True) and tilt > 0:
         # the height's slope in the texture's own directions (what a baker writes): neighbouring hair texels only
         hgt = strand + 0.5 * clump
@@ -1182,13 +1170,13 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
         slope = np.hypot(su, sv)
         nm = maps["normal"]
         old = decode_normal(nm[ys, xs])
-        k = tilt_t / max(float(np.median(slope)) if len(slope) else 0.0, 1e-6)  # the same relief at any texel density
+        k = tilt / max(float(np.median(slope)) if len(slope) else 0.0, 1e-6)  # the same relief at any texel density
         bent = old + np.stack([-k * su, -k * sv, np.zeros(len(su))], axis=1) * (w if colour else ws)[:, None]
         bent /= np.maximum(np.linalg.norm(bent, axis=1, keepdims=True), 1e-9)
         nn = nm.copy()
         nn[ys, xs] = encode_normal(bent)
         out_maps["normal"] = nn
-        measures["bump_tilt_mean"] = round(float((np.abs(slope) * k).mean()), 3)
+        measures["bump_tilt_mean"] = round(float(np.abs(slope).mean() * k), 3)
     # roughness: rough hair with a smoother broken band along the strands where the surface faces up and outward,
     # rougher in the under-layers and at the roots; hair is not metal
     if maps.get("roughness") is not None:
@@ -1201,12 +1189,7 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
         bu, bw = float(sf.get("band_up", ROUGH_BAND_UP[0])), float(sf.get("band_width", ROUGH_BAND_UP[1]))
         sband = np.exp(-((up - bu) / bw) ** 2) * outward * np.clip(0.55 + 0.45 * strand, 0.0, 1.0)
         rb = float(sf.get("rough_base", ROUGH_BASE))
-        if "rough_band" in sf:
-            rl = float(sf["rough_band"])
-        elif keep_metal:
-            rl = ROUGH_BAND_PLAIN + (ROUGH_BAND - ROUGH_BAND_PLAIN) * met_w
-        else:
-            rl = ROUGH_BAND
+        rl = float(sf.get("rough_band", ROUGH_BAND if colour else ROUGH_BAND_SURFACE))
         want = rb - (rb - rl) * sband
         under = np.zeros(len(pos)) if ao is None else 1.0 - ao[W]
         want = want + ROUGH_UNDER * np.clip(under + root ** 1.5, 0.0, 1.0) - ROUGH_SWING * 0.5 * np.clip(strand, -2, 2) * sband

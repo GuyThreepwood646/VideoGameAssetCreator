@@ -137,21 +137,14 @@ def test_a_lab_limit_leaves_jewellery_of_another_colour_alone():
     assert hairpx.sum() > 500 and r["maps"]["metallic"][hairpx].max() < 1e-9
 
 
-def test_the_band_and_relief_follow_the_metal():
+def test_the_surface_band_and_relief_are_softer_than_the_colour_pass():
     m = cap(24)
     up = up_of_texels(m, 128)
-    res = {}
-    for metal in (1.0, 0.0):
-        mp = maps()
-        mp["metallic"][:] = metal
-        r = surface(m, mp)
-        band = r["mask"] & (np.abs(up - hair.ROUGH_BAND_UP[0]) < 0.08)
-        res[metal] = (r["maps"]["roughness"][band].mean(), r["measures"]["bump_tilt_mean"])
-    assert res[0.0][0] > res[1.0][0] + 0.04  # hair without metal: a rougher band (no grey sheen over the crown)
-    assert res[0.0][1] < res[1.0][1] * 0.75  # and less relief
-    r = surface(m, maps(), surface={"rough_band": 0.7, "tilt": 0.05})  # set values apply whatever the metal
-    band = r["mask"] & (np.abs(up - hair.ROUGH_BAND_UP[0]) < 0.08)
-    assert abs(r["maps"]["roughness"][band].mean() - res[0.0][0]) < 0.03
+    soft = surface(m, maps())
+    full = surface(m, maps(), surface={"rough_band": hair.ROUGH_BAND, "tilt": hair.BUMP_TILT})
+    band = soft["mask"] & (np.abs(up - hair.ROUGH_BAND_UP[0]) < 0.08)
+    assert soft["maps"]["roughness"][band].mean() > full["maps"]["roughness"][band].mean() + 0.04
+    assert soft["measures"]["bump_tilt_mean"] < full["measures"]["bump_tilt_mean"] * 0.75
 
 
 def test_stray_locks_lose_metal_while_the_kept_hair_keeps_its_own():
