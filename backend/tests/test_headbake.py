@@ -309,17 +309,21 @@ def test_clothing_below_the_mouth_is_not_baked(ball):
     assert low.any() and region[low].max() == 0.0
 
 
-def test_a_pale_parting_takes_the_hair_colour_and_other_pale_hair_stays(ball):
+def test_hair_the_front_draws_lighter_than_the_back_keeps_its_colour(ball, monkeypatch):
     mesh, atlas = ball
-    _, _, side = hb._in_frame(FRAME, atlas.pos)
+    specs = [s for s in _specs(mesh, monkeypatch) if s.name in ("front", "back")]
+    base = _colour_tex(atlas, np.array([0.2, 0.2, 0.2]))
     hair = atlas.pos[:, 1] > EYE_Y + 0.5 * S
-    parting = hair & (atlas.pos[:, 1] > EYE_Y + 0.8 * S) & (side < 0.08 * S)
-    shine = hair & (side > 1.0 * S) & (side < 1.2 * S)
-    col = np.full((len(atlas.idx), 3), 0.08)
-    col[parting | shine] = (0.6, 0.45, 0.38)
-    changed = hb.darken_parting(col, atlas, hair, FRAME, 0.03)
-    assert parting.any() and changed >= 0.95 * parting.sum()
-    assert np.median(col[parting]) < 0.1 and col[shine].min() > 0.3
+    light, dark = np.array([0.55, 0.3, 0.18]), np.array([0.12, 0.07, 0.05])
+
+    async def draw(name, render, prompt, seed):
+        return np.where(render.mask[..., None], light if name == "front" else dark, mv.GREY)
+
+    out, _ = asyncio.run(hb.bake(mesh, atlas, base, hair, FRAME, specs, draw, region=headframe.head_region(FRAME, atlas.pos)))
+    _, ahead, side = hb._in_frame(FRAME, atlas.pos)
+    front_top = hair & (ahead > 1.0 * S) & (side < 0.5 * S) & (atlas.pos[:, 1] > EYE_Y + 0.8 * S)
+    got = out.reshape(-1, 3)[atlas.idx[front_top]]
+    assert front_top.sum() > 50 and (np.abs(got - light).max(1) < 0.05).mean() > 0.95
 
 
 def test_bake_matches_full_apply_reference(ball, monkeypatch):
@@ -357,7 +361,6 @@ def test_bake_matches_full_apply_reference(ball, monkeypatch):
     seen = np.clip(down.wsum / hb.FULL_AT, 0, 1)
     hb._fill_nearest(col, atlas.pos, np.nonzero((region > 0.5) & (seen < 0.5))[0],
                      np.nonzero((region > 0.5) & (seen >= 1.0))[0], hb.FILL_REACH_M / hb.real_scale(mesh))
-    hb.darken_parting(col, atlas, hair & (region > 0.5), FRAME, hb.FILL_REACH_M / hb.real_scale(mesh))
     flat[atlas.idx] = col
     ref_out = flat.reshape(work.shape)
 
