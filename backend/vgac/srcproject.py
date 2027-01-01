@@ -154,6 +154,7 @@ HOLD_PROUD_M = 0.005      # hair standing this far in front of the face is held 
 HOLD_UNDER_M = 0.04       # the width over which the surface under a flap is found (proud_of_face)
 HEAD_VIEW = "head"        # the first picture fitted on the head alone, by its eyes and mouth (item 6)
 POINTS_FIT_SCALE = (0.8, 1.2)  # the fallback head fit's scale range (fit_landmarks' limit): the crop already frames the picture's head
+POINTS_FIT_SCORE_MIN = 0.3    # the fallback head fit's least feature match, whatever the refused fit scored
 POINTS_FIT_SHIFT = 1.0        # the fallback head fit moves the picture's eyes and mouth at most this share of the face's width
 HEAD_NECK = (1.35, 0.85)  # the head view fades in up the neck between these shares of (nose tip to top of head) below the
                           # nose tip (the chin is at about 0.65): the hand-over to the body's own fit lies on the neck, over
@@ -2349,7 +2350,7 @@ def points_head_fit(crop: np.ndarray, render: np.ndarray, info: dict[str, Any], 
     The eyes then land on the model's by construction, so the fit is held to the face pass's own rules for an
     eye-and-mouth fit instead: a scale within POINTS_FIT_SCALE, the eyes and mouth all within LANDMARK_RESIDUAL_MAX of
     the face's width after the fit, moved at most POINTS_FIT_SHIFT of the face's width (the crop frames the picture's
-    head to the model's, so a face found further off is another face), and a feature match no worse than the refused
+    head to the model's, so a face found further off is another face), and a feature match of at least POINTS_FIT_SCORE_MIN, no worse than the refused
     fit's by FIT_BEHIND_MAX nor under FIT_HOLD_MIN when the refused fit reached it (fit_picture's good). Returns (the
     fit or None, why not); the caller keeps it only if head_fit_ok passes on it too."""
     from .stages import face_detail
@@ -2369,7 +2370,7 @@ def points_head_fit(crop: np.ndarray, render: np.ndarray, info: dict[str, Any], 
     score = float(face.feature_match(face.apply_alignment(crop, u), render, inner, 6.0, 24.0))
     u["score"] = score
     u["how"] = "eyes and mouth, one scale, after the fit was refused"
-    if score < face_detail.ALIGN_MIN or score < refused_score - face_detail.FIT_BEHIND_MAX or \
+    if score < max(face_detail.ALIGN_MIN, POINTS_FIT_SCORE_MIN) or score < refused_score - face_detail.FIT_BEHIND_MAX or \
             score < face_detail.FIT_HOLD_MIN <= refused_score:
         return None, f"score {score:.2f} against the refused fit's {refused_score:.2f}"
     return u, ""

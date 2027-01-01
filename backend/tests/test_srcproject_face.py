@@ -923,9 +923,11 @@ def test_the_points_fallback_keeps_to_the_face_pass_rules_for_an_eye_and_mouth_f
     assert b is not None and why == "" and b["score"] == 0.47 and "refused" in b["how"]
     assert np.allclose(srcproject.moved_points(crop_pts, b), render_pts, atol=0.05)
     assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.60)[0] is None  # more than FIT_BEHIND_MAX behind
-    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.70)[0] is None  # under FIT_HOLD_MIN, the refused fit over it
-    match["score"] = 0.1
-    assert "score" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.0)[1]  # under ALIGN_MIN
+    match["score"] = 0.62
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.68)[0] is None  # under FIT_HOLD_MIN, the refused fit over it
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.64)[0] is not None  # the same score, the refused fit under it
+    match["score"] = 0.25
+    assert "score" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.0)[1]  # under POINTS_FIT_SCORE_MIN
     match["score"] = 0.47
     found["render"] = crop_pts * 1.5 + [-100.0, -150.0]
     assert "scale" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)[1]  # a scale no head crop needs
