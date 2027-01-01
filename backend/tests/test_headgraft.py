@@ -420,6 +420,8 @@ def test_four_view_head_build_caps_the_upsample_and_one_picture_keeps_it(head_st
     assert state["upsample"] == headgraft.HEAD_UPSAMPLE_MAX and sc.version.metrics["head_build"]["upsample"] == 1024
     sc = run(upsample=1536)
     assert state["upsample"] == 1536 and "upsample" not in sc.version.metrics["head_build"]
+    run(four=True, upsample=512)
+    assert state["upsample"] == 512  # a lower setting is kept
 
 
 def test_four_view_head_build_frees_the_card_first(head_stage):
