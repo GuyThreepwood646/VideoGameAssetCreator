@@ -1,7 +1,7 @@
 """Volumetric soft-tissue secondary motion & auto-suggestion (P2.4 — baked glTF/FBX morph targets).
 
 Provides:
-* Pure-NumPy `suggest_spots(glb_path)` auto-suggestion (belly, chest, seat, hat tip, hair, tail)
+* Pure-NumPy `suggest_spots(glb_path)` auto-suggestion (belly, one chest spot per breast, seat, hat tip, hair, tail)
   with zero external dependencies beyond NumPy + `glb_compress.parse_glb`.
 * Sidecar persistence (`load_spots_sidecar`, `write_spots_sidecar`).
 * `apply_soft_motion`: bakes the spots with the voxel-grid FEM + Ritz modal solver in `vgac.softbody`
@@ -22,6 +22,15 @@ from .glb_compress import parse_glb
 SOFTNESS_PRESETS = {"off": 0.0, "subtle": 0.5, "bouncy": 1.0}
 SPOT_SOFTNESS = {"hat tip": 0.6, "hair": 0.7, "tail": 0.5, "belly": 0.6, "chest": 0.5, "seat": 0.5}
 FLESH_DEPTH = 0.072  # minimum protrusion off torso midline (share of height)
+# A breast is measured against the chest wall, not the torso's middle (Nebel, fatty part modelling): how far each side
+# stands forward of the breastbone at the same height. Calibrated on the rigged humanoids of 2026-12-31: two with
+# breasts measured 0.017 and 0.024 to 0.029 of the height; a suit, a cloak and armour at most 0.012.
+BREAST_BUMP = 0.015
+BREAST_ROWS = (0.66, 0.78)       # heights searched for a breast's tip, a share of the height from the feet
+BREAST_REACH = (0.02, 0.10)      # how far from the middle a tip may sit, a share of the height
+BREAST_MATCH = 0.4               # most the two sides' bumps may differ, a share of the larger one
+BREAST_OFFSET = 0.015            # most the two tips may sit off mirror images of each other, a share of the height
+SIDES = {1.0: "chest (L)", -1.0: "chest (R)"}   # glTF faces +Z, so the character's left is +X
 MOST_SUGGESTIONS = 6
 SPOT_KEYS = ("name", "at", "size", "softness", "kind")
 
@@ -133,9 +142,7 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
     belly_m = (t >= 0.48) & (t <= 0.64) & (pts[:, 2] > cz) & (np.abs(pts[:, 0] - cx) <= 0.70 * torso_w)
     _add_bulge("belly", belly_m, 1.0, "flesh")
 
-    # Chest: upper front torso (0.64 .. 0.79)
-    chest_m = (t >= 0.64) & (t <= 0.79) & (pts[:, 2] > cz) & (np.abs(pts[:, 0] - cx) <= 0.85 * torso_w)
-    _add_bulge("chest", chest_m, 1.0, "flesh")
+    found += [(depth, spot) for depth, spot in _breasts(pts, t, cx, cz, height)]
 
     # Seat: rear hips/glutes (0.42 .. 0.56)
     seat_m = (t >= 0.42) & (t <= 0.56) & (pts[:, 2] < cz) & (np.abs(pts[:, 0] - cx) <= 0.85 * torso_w)
@@ -180,6 +187,44 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
 
     found.sort(key=lambda pair: pair[0], reverse=True)
     return [spot for _, spot in found[:max_spots]]
+
+
+def _breasts(pts: np.ndarray, t: np.ndarray, cx: float, cz: float, height: float) -> list[tuple[float, dict[str, Any]]]:
+    """One spot on each breast's tip, or none: both sides must stand forward of the breastbone by BREAST_BUMP, by
+    about as much as each other, at mirror-image places (a strap or a pouch on one side is not a chest)."""
+    front = pts[:, 2] > cz
+    tips = {}
+    for side in SIDES:
+        best = None
+        for row in np.linspace(*BREAST_ROWS, 49):
+            here = front & (np.abs(t - row) < 0.004)
+            off = side * (pts[:, 0] - cx)
+            middle = pts[here & (np.abs(off) < 0.008 * height), 2]
+            near = np.flatnonzero(here & (off > BREAST_REACH[0] * height) & (off < BREAST_REACH[1] * height))
+            if len(middle) < 2 or len(near) < 2:
+                continue
+            tip = near[pts[near, 2].argmax()]
+            bump = float(pts[tip, 2] - middle.max()) / height
+            if best is None or bump > best[0]:
+                best = (bump, tip)
+        if best is None:
+            return []
+        tips[side] = best
+    (left, at_left), (right, at_right) = tips[1.0], tips[-1.0]
+    mirrored = abs(pts[at_left, 0] + pts[at_right, 0] - 2 * cx) / height
+    if min(left, right) < BREAST_BUMP or abs(left - right) > BREAST_MATCH * max(left, right) or mirrored > BREAST_OFFSET:
+        return []
+    out = []
+    for side, (bump, tip) in tips.items():
+        size = float(np.clip(0.85 * abs(pts[tip, 0] - cx) / height, 0.04, 0.08))   # stops short of the breastbone
+        out.append((bump * height, {"name": SIDES[side], "kind": "flesh", "at": [round(float(v), 4) for v in pts[tip]],
+                                    "size": round(size, 3), "softness": SPOT_SOFTNESS["chest"]}))
+    return out
+
+
+def label(name: str) -> str:
+    """The kind of place a spot's name says, without its side: "chest (L)" is a chest."""
+    return name[:-4] if name.endswith((" (L)", " (R)")) else name
 
 
 # A bake runs several times slower while another job works in the same engine, so the limit is wide: it only stops a

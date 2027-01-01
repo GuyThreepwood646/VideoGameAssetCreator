@@ -122,7 +122,7 @@ class Evidence:
         if not near.any():
             near = dist <= dist.min()
         out: dict[str, Any] = {}
-        allowed = BONES.get(spot["name"])
+        allowed = BONES.get(soft_tissue.label(spot["name"]))
         if self.named and allowed:
             names = [str(n).split(":")[-1] for n in self.bone[near]]
             out["on_body_part"] = round(sum(n in allowed for n in names) / len(names), 2)
@@ -144,7 +144,7 @@ class Evidence:
 def decide(spot: dict[str, Any], seen: dict[str, Any], *, allowed: list[str], body_is_metal: bool, wears_armour: bool,
            description: str | None, library_hair: bool, stiff_points: list[list[float]], height: float) -> str | None:
     """Why this spot is left off, or None to apply it."""
-    name = spot["name"]
+    name = soft_tissue.label(spot["name"])
     if name not in allowed:
         return f"soft motion has not been shown to help a {name} on this kind of asset"
     if body_is_metal:

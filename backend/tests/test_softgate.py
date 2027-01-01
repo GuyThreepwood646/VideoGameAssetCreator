@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from soft_fixtures import HEIGHT, animated_glb
 
-from vgac import reference, softexport, softgate
+from vgac import reference, soft_tissue, softexport, softgate
 from vgac.glb_compress import build_glb, parse_glb
 from vgac.softbody import glb_shapes
 
@@ -32,6 +32,41 @@ def test_cloth_and_skin_stay_metal_goes():
 def test_a_spot_off_its_body_part_and_a_category_without_it_are_left_off():
     assert "part of the body" in _decide("chest", {"on_body_part": 0.1})
     assert "kind of asset" in _decide("belly", {}, allowed=[])
+
+
+def test_a_side_of_the_chest_counts_as_the_chest():
+    assert _decide("chest (L)", {"on_body_part": 1.0}) is None
+    assert "part of the body" in _decide("chest (R)", {"on_body_part": 0.1})
+
+
+def _torso(bumps: list[tuple[float, float]]) -> np.ndarray:
+    """A flat-fronted torso slab 1.8 high, with a round bump of the given (x, depth) at breast height for each."""
+    x, y = np.meshgrid(np.arange(-0.2, 0.2001, 0.005), np.arange(0, 1.8001, 0.005))
+    z = np.full_like(x, 0.1)
+    for at, depth in bumps:
+        z += depth * np.exp(-((x - at) ** 2 + (y - 1.33) ** 2) / (2 * 0.035 ** 2))
+    front = np.stack([x, y, z], -1).reshape(-1, 3)
+    return np.vstack([front, front * [1, 1, -1] + [0, 0, 0]])
+
+
+def _chest_spots(bumps: list[tuple[float, float]]) -> list[dict]:
+    pts = _torso(bumps)
+    t = pts[:, 1] / 1.8
+    return [spot for _, spot in soft_tissue._breasts(pts, t, 0.0, 0.0, 1.8)]
+
+
+def test_each_breast_gets_its_own_spot_on_its_tip():
+    left, right = _chest_spots([(0.11, 0.045), (-0.11, 0.045)])
+    assert (left["name"], right["name"]) == ("chest (L)", "chest (R)")
+    assert left["at"][0] == pytest.approx(0.11, abs=0.006) and right["at"][0] == pytest.approx(-0.11, abs=0.006)
+    assert left["at"][1] == pytest.approx(1.33, abs=0.01)
+    assert left["size"] * 1.8 < 0.11          # stops short of the breastbone, so the two never overlap
+
+
+@pytest.mark.parametrize("bumps", [[], [(0.11, 0.015), (-0.11, 0.015)], [(0.11, 0.06)], [(0.11, 0.06), (-0.05, 0.06)]],
+                         ids=["flat", "shallow", "one side", "lopsided"])
+def test_a_flat_shallow_or_one_sided_chest_gets_none(bumps):
+    assert _chest_spots(bumps) == []
 
 
 def test_hair_and_hat_need_evidence():
