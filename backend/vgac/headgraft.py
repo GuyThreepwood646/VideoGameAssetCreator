@@ -56,6 +56,15 @@ RING_BINS = 36  # slices round the neck for the ring the two models are joined a
 TILTS = (0.0, 10.0, 20.0)  # degrees the ring's plane may rise toward the back (30 reached the hairline at the back)
 LEVELS = 9  # heights tried for the ring...
 RING_COVER = 0.9  # share of the slices round the axis a ring height must find surface in
+PATCH_GROW = 1.4  # the strip's patch (drawn in to 0.6 of its face) is painted this much larger: 0.84 of the face
+SINK_INSIDE = 0.9  # ... no wider there than this share of the body's ring at each angle
+NECK_SINK = 0.06  # four-view join at a collar: the head's neck runs on this far under the rim (share of top-to-chin)
+HAIR_AB_TOL = 12.0  # four-view join: hair under the chin is this close to the crown's hue (Lab a and b)
+HEAD_RING_LIFT = 0.75  # four-view join: the head's ring this share of the way from the cut up to the chin
+SKIN_NECK_WIDTH = 1.3  # four-view join: the neck itself is within this many times the neck's radius of its axis
+SKIN_SHADE_MIN = 0.85  # ... and painted skin there keeps its shading down to this share of the skin's lightness
+LUMA = np.array([0.2126, 0.7152, 0.0722])
+RIM_LIFT = 0.03  # four-view join: the cut this far over a collar's levelled top edge, as a share of top-to-chin
 RING_LOW, RING_HIGH = 0.4, 0.1  # ...from this far under the chin to this far, as shares of the top-to-chin height
 PROFILE_LEVELS = 12  # heights at which the neck's innermost surface is read, from the ring to the chin
 INNER_SLACK = 0.25  # surface within this share outside the innermost radius is the neck too
@@ -736,6 +745,23 @@ def _tilted_height(y: float, z: float, tilt_deg: float, pivot: np.ndarray) -> fl
     return float(_tilted(np.array([[pivot[0], y, z]]), tilt_deg, pivot)[0, 1])
 
 
+def _rim_offsets(tops: np.ndarray, axis: tuple[float, float]) -> dict[str, Any]:
+    """A collar's top edge per slice round the neck (collar_edge), smoothed round, as offsets from its middle height,
+    with the axis the slices were taken round."""
+    t = np.asarray(tops, dtype=float)
+    n = len(t)
+    sm = (np.roll(t, 1) + 2 * t + np.roll(t, -1)) / 4.0
+    return {"off": sm - float(np.median(sm)), "axis": (float(axis[0]), float(axis[1])), "bins": n}
+
+
+def _rim_shift(rim: dict[str, Any], p: np.ndarray) -> np.ndarray:
+    """Per point, the collar rim's offset at its angle round the neck (interpolated between slice middles)."""
+    n = rim["bins"]
+    a = np.arctan2(p[:, 2] - rim["axis"][1], p[:, 0] - rim["axis"][0])
+    mids = -np.pi + (np.arange(n) + 0.5) * 2 * np.pi / n
+    return np.interp(a, mids, rim["off"], period=2 * np.pi)
+
+
 def _neck_level(verts: np.ndarray, faces: np.ndarray, lo: float, hi: float, start: tuple[float, float],
                 head_width: float) -> tuple[float, tuple[float, float], np.ndarray] | None:
     """The height between lo and hi where the neck is narrowest and roundest: at LEVELS heights, the innermost
@@ -952,13 +978,21 @@ def _zip(pb: np.ndarray, ph: np.ndarray, axis: tuple[float, float]) -> list[tupl
 
 
 def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarray, b_first: int, hv: np.ndarray,
-           h_new: np.ndarray, h_first: int, axis: tuple[float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+           h_new: np.ndarray, h_first: int, axis: tuple[float, float],
+           patch: np.ndarray | None = None, sink: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The strip of triangles closing the gap between the body's ring and the head's ring: (vertices, body texture
     positions, faces), three vertices of its own per triangle (Blender joins them to the rings by position). Each
     triangle reads the body's texture through the whole body triangle (b_whole, per ring piece) that the ring piece it
     stands on (its edge, else its corner) was cut from: that triangle's texture runs on above the cut, where the
     body's old neck was, so the strip shows the body's neck as it was there. Positions are held inside it (past its
-    edges the texture can be another piece or padding). None when a ring has no loop."""
+    edges the texture can be another piece or padding). None when a ring has no loop.
+
+    With patch (three texture positions) every triangle reads that one small piece of texture instead: a plain
+    tube of one colour (a four-view head's skin; positions on the head's half of the sheet are then the caller's to
+    place). With sink (a height under the body's ring) the head's ring first runs straight down to that height, a
+    tube of the head's neck, and a funnel joins it out to the body's ring: where a collar stands off the neck the two
+    rings are far apart across and close in height, and one strip between them lay flat, standing out like a ruff;
+    the funnel is inside the collar."""
     lb = _ring_loop(bv, b_new, b_first)
     lh = _ring_loop(hv, h_new, h_first)
     if lb is None or lh is None:
@@ -967,6 +1001,31 @@ def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarr
     loop_h = lh[0]
     pb, ph = bv[loop_b], hv[loop_h]
     out_v, out_uv = [], []
+    if patch is not None:
+        pairs = [(pb, ph)]
+        if sink is not None:
+            pm = ph.copy()
+            pm[:, 1] = np.minimum(pm[:, 1], sink)
+            # inside the body's ring at every angle (where the collar hugs the neck the head's is the wider)
+            ab = np.arctan2(pb[:, 2] - axis[1], pb[:, 0] - axis[0])
+            rb = np.hypot(pb[:, 0] - axis[0], pb[:, 2] - axis[1])
+            o = np.argsort(ab)
+            am = np.arctan2(pm[:, 2] - axis[1], pm[:, 0] - axis[0])
+            rm = np.hypot(pm[:, 0] - axis[0], pm[:, 2] - axis[1])
+            lim = SINK_INSIDE * np.interp(am, ab[o], rb[o], period=2 * np.pi)
+            k = np.minimum(1.0, lim / np.maximum(rm, 1e-12))
+            pm[:, 0] = axis[0] + (pm[:, 0] - axis[0]) * k
+            pm[:, 2] = axis[1] + (pm[:, 2] - axis[1]) * k
+            pairs = [(pm, ph), (pb, pm)]
+        for n, (lo, hi) in enumerate(pairs):
+            for tri in _zip(lo, hi, axis):
+                if n == 1:  # the funnel: its lower ring is the head's, so _zip's facing is turned; it faces up and in
+                    tri = tri[::-1]
+                for c, (side, k) in enumerate(tri):
+                    out_v.append(lo[k] if side == "b" else hi[k])
+                    out_uv.append(patch[c])
+        v = np.array(out_v)
+        return v, np.array(out_uv), np.arange(len(v)).reshape(-1, 3)
     for tri in _zip(pb, ph, axis):
         body = [loop_b[k] for s, k in tri if s == "b"]
         base = edge_b.get((min(body), max(body))) if len(body) == 2 else None
@@ -981,6 +1040,20 @@ def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarr
             out_uv.append(w @ buv[fv])
     v = np.array(out_v)
     return v, np.array(out_uv), np.arange(len(v)).reshape(-1, 3)
+
+
+def _skin_patch(uv: np.ndarray, faces: np.ndarray) -> np.ndarray | None:
+    """The texture positions of the face with the largest texture area among faces (skin on the throat), its corners
+    drawn in a little toward its middle (clear of its edges' padding); None when there is none."""
+    if not len(faces):
+        return None
+    t = uv[faces]
+    area = 0.5 * np.abs((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1]))
+    best = t[int(np.argmax(area))]
+    mid = best.mean(axis=0)
+    if area.max() <= 0.0:
+        return None
+    return mid + 0.6 * (best - mid)
 
 
 def _neck_colour(verts: np.ndarray, faces: np.ndarray, uv: np.ndarray, tex: np.ndarray, lo: float, hi: float,
@@ -1152,8 +1225,42 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     lab_all = face_lab(body, btex)
     b_head = is_head_colour(lab_all, kb["refs"])
     b_grey = ~b_head & (np.linalg.norm(lab_all[:, 1:], axis=1) <= COLOURFUL)
-    r_cyl = NECK_CONE * r_in
     edge = collar_edge(bc, b_grey, axis, chin, kb["tip"], H, kb["head_width"])
+    rim = None
+    if same_frame and edge is not None:
+        # a collar's top edge is not level: a level cut runs above it at some angles (the body's own neck band shows,
+        # torn) and into it at others. Round the neck each angle is moved up or down so the rim is level, the cut goes
+        # just over it, and everything is moved back at the end (exactly: the move depends only on the angle)
+        rim = _rim_offsets(edge["top"], axis)
+        # the chin (read at the front) moves with the levelling like everything at its angle
+        chin_raw = chin
+        chin = chin - float(_rim_shift(rim, np.array([[axis[0], 0.0, kb["tip_z"]]]))[0])
+        level = min(float(np.median(edge["top"])) + RIM_LIFT * H, chin - RING_HIGH * H)
+        flat_bv, flat_hv = bv, hv
+        # each vertex's own move is kept and taken back as it was: the head is later moved across a little to centre
+        # its ring, which would change its angles (most near the crown, over the axis)
+        rim["body"] = _rim_shift(rim, bv)
+        rim["head"] = _rim_shift(rim, hv)
+        bv = bv.copy()
+        bv[:, 1] -= rim["body"]
+        body = {**body, "verts": bv}
+        hv = hv.copy()
+        hv[:, 1] -= rim["head"]
+        bc = bv[bf_all].mean(axis=1)
+        hc = hv[head["faces"]].mean(axis=1)
+        found = _neck_level(bv, bf_all, level, level, (float(axis[0]), float(axis[1])), kb["head_width"])
+        if found is not None:
+            metrics["pre_level_cut_y"] = round(float(cut), 5)
+            _, cut, axis, r_in = found
+        else:  # no ring at the levelled height: the cut as found, nothing moved
+            rim = None
+            chin = chin_raw
+            bv, hv = flat_bv, flat_hv
+            body = {**body, "verts": bv}
+            bc = bv[bf_all].mean(axis=1)
+            hc = hv[head["faces"]].mean(axis=1)
+        edge = collar_edge(bc, b_grey, axis, chin, kb["tip"], H, kb["head_width"])
+    r_cyl = NECK_CONE * r_in
     if edge is not None:
         # a collar round the neck stays whole: the cone stops halfway between the neck and the collar's opening
         inner = np.interp(np.arange(RING_BINS) * COLLAR_BINS / RING_BINS, np.arange(COLLAR_BINS + 1),
@@ -1185,6 +1292,12 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # height above the body's, joined to the face (a collar or shoulders of the head build stay out)
     gap = float(np.median(_edge_lengths(bv, bf_all[b_cross])))
     ring_h = cut + gap
+    if same_frame:
+        # a four-view head is cut higher up its neck, where it is still clean: low down the head build models a shirt
+        # or a collar flaring out, which over the body's collar reads as a ruffle. The strip between the rings, a
+        # straight tube in the head's skin, carries the neck down (the head itself is not moved: its height and neck
+        # length are unchanged)
+        ring_h = max(ring_h, cut + HEAD_RING_LIFT * (chin - cut))
     h_faces = head["faces"]
     h_lo, h_hi = hv[h_faces][:, :, 1].min(axis=1), hv[h_faces][:, :, 1].max(axis=1)
     h_pairs = _face_pairs(hv, h_faces)
@@ -1203,7 +1316,9 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # the chin; cut at the chin, the nape showed skin where the body's own hair was dropped); in front the body's own
     # hair stays (the head's made a flap across the chin of long hair lying on the chest)
     if same_frame:
-        keep_top |= is_hair(lab_h, kh["refs"]) & ~front & cone(hc, ring_h, 2.0) & (h_lo >= ring_h) & (hc[:, 1] <= chin)
+        # (hair by hue too: dark blue or grey cloth at the nape is as dark as the hair)
+        hue_hair = np.linalg.norm(lab_h[:, 1:] - kh["refs"][1][1:], axis=1) < HAIR_AB_TOL
+        keep_top |= is_hair(lab_h, kh["refs"]) & hue_hair & ~front & cone(hc, ring_h, 2.0) & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     h_neck = cone(hc, ring_h, 2.0) & (~h_grey | h_inner) & h_skin & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     lab = _components(len(h_faces), h_pairs, h_neck | h_cross | keep_top)
     ring_labels = np.unique(lab[h_cross])
@@ -1237,7 +1352,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     drop_b = ~tidy(bv, bf_all, ~drop_b, only_largest=False, region=near_cut) | neck_drop
     b_cross &= ~drop_b
     h_hair = is_hair(lab_h, kh["refs"])
-    metrics.update(head_neck_faces=int((keep_h & (hc[:, 1] <= chin)).sum()), head_ring_faces=int(h_cross.sum()),
+    metrics.update(head_ring_y=round(float(ring_h), 5), chin_t=round(float(chin), 5), level_shift_at_chin=round(float(chin - chin_raw), 5) if rim is not None else None, head_neck_faces=int((keep_h & (hc[:, 1] <= chin)).sum()), head_ring_faces=int(h_cross.sum()),
                    hair_under_chin=round(float((h_hair & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4),
                    hair_under_chin_front=round(float((h_hair & front & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4))
     metrics.update(cut_y=round(float(cut), 5), gap=round(gap, 5), body_faces=int(len(bc)),
@@ -1269,6 +1384,9 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     hv2 = hv2.copy()
     hv2[:, 0] += shift[0]
     hv2[:, 2] += shift[1]
+    if same_frame:
+        # level in the model, not in the tilted frame: the head's height is the keystones' and must not change
+        hv2[:, 1] += np.tan(np.radians(tilt)) * shift[1]
     rh_pts, _ = _crossings(hv2, h_new, ring_h + 1e-7 * H)
     r_h = _ring_radius(rh_pts, axis, np.median)
     metrics.update(ring_shift=[round(float(x), 5) for x in shift])
@@ -1296,7 +1414,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # skin tone: the colour just over the head's ring against the body's own neck at the same height, per channel,
     # applied to the whole head (a head build's colour can drift as a whole, greyer or warmer than the body's, which
     # was matched to the picture; a fade would leave a band of the body's tone up the neck)
-    def tone(verts, uv, faces, tex, y):
+    def tone(verts, uv, faces, tex, y, skin=None):
         pts, own = _crossings(verts, faces, y)
         if len(pts) < 12:
             return None
@@ -1306,10 +1424,23 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         T = tex.shape[0]
         x = np.clip((u[:, 0] * T).astype(int), 0, T - 1)
         yy = np.clip(((1 - u[:, 1]) * T).astype(int), 0, T - 1)
-        return np.median(tex[yy, x], axis=0)
+        c = tex[yy, x]
+        if skin is not None:  # skin only (the cheeks, not the hair beside them)
+            c = c[is_skin(face.to_lab(c[None])[0], skin)]
+            if len(c) < 12:
+                return None
+        return np.median(c, axis=0)
 
-    tb = tone(bv, buv, old_neck, btex, ring_h + 0.25 * gap)
-    th = tone(hv2, huv2, h_new, htex, ring_h + 0.25 * gap)
+    if same_frame:
+        # a four-view head: skin against skin across the cheeks, both builds' faces at the height between the chin
+        # and the nose tip; at the ring the body's neck can be a shirt or a collar's shadow (the knight's gain ran
+        # to its limit and tinted the head yellow)
+        cheek = 0.5 * (chin + kb["tip"])
+        tb = tone(bv, buv, bf_all, btex, cheek, kb["refs"][0])
+        th = tone(hv2, huv2, h_faces, htex, cheek, kh["refs"][0])
+    else:
+        tb = tone(bv, buv, old_neck, btex, ring_h + 0.25 * gap)
+        th = tone(hv2, huv2, h_new, htex, ring_h + 0.25 * gap)
     gain = None
     if tb is not None and th is not None:
         gain = np.clip(tb / np.maximum(th, 1e-4), *GAIN_RANGE)
@@ -1317,10 +1448,44 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # the head's neck painted with the body's old neck at the same height and angle, fully at the ring and fading out
     # at the chin: a head build paints its own collar's colour low on its neck, and its skin there need not follow
     # the body's (the strip under it reads the body's)
-    neck_col = _neck_colour(bv, old_neck, buv, btex, ring_h, chin, axis)
+    # (a four-view head keeps its own: drawn from the same pictures, its neck already follows its face, and the
+    # body's old neck there was a dark, torn band)
+    neck_col = None if same_frame else _neck_colour(bv, old_neck, buv, btex, ring_h, chin, axis)
     neck_faces = hk[(hv2[hk][:, :, 1].min(axis=1) < chin)]
 
+    def paint_skin(img: np.ndarray) -> np.ndarray:
+        # a four-view head: what is not skin on its neck itself (inside the neck's width, between the ring and the chin)
+        # becomes skin, keeping its shading: the head build draws a shirt or a collar's edge round the neck, which
+        # over the body's collar reads as a torn band (hair stands further out and is left)
+        rows, cols, own, bary = _texels(huv2, neck_faces, img.shape[0])
+        if not len(rows):
+            return img
+        pts = (hv2[neck_faces[own]] * bary[:, :, None]).sum(axis=1)
+        k = _bin_of(pts[:, 0], pts[:, 2], axis, RING_BINS)
+        on_neck = (np.hypot(pts[:, 0] - axis[0], pts[:, 2] - axis[1]) < SKIN_NECK_WIDTH * r_in[k]) & (pts[:, 1] < chin)
+        col = img[rows, cols]
+        skin = is_skin(face.to_lab(col[None])[0], kh["refs"][0])
+        ref = col[skin & on_neck]
+        if len(ref) < 50:
+            return img
+        tone_rgb = np.median(ref, axis=0)
+        lum = col @ LUMA
+        shade = np.clip(lum / max(float(tone_rgb @ LUMA), 1e-4), SKIN_SHADE_MIN, 1.0)
+        paint = on_neck & ~skin
+        img = img.copy()
+        img[rows[paint], cols[paint]] = np.clip(tone_rgb[None] * shade[paint, None], 0.0, 1.0)
+        if patch is not None:
+            # the strip's piece of texture in the plain tone (one colour down the whole tube): the texels of the patch
+            # grown a little, still inside the face it was drawn in from
+            mid = patch.mean(axis=0)
+            pr, pc, _, _ = _texels(mid + PATCH_GROW * (patch - mid), np.array([[0, 1, 2]]), img.shape[0])
+            img[pr, pc] = tone_rgb
+        metrics.update(neck_skin_texels=int(paint.sum()))
+        return img
+
     def paint_neck(img: np.ndarray) -> np.ndarray:
+        if same_frame:
+            return paint_skin(img)
         rows, cols, own, bary = _texels(huv2, neck_faces, img.shape[0])
         if neck_col is None or not len(rows):
             return img
@@ -1353,12 +1518,38 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     h_map[h_used] = np.arange(len(h_used)) + len(b_used)
     # the strip between the rings, zipped round the neck in order of angle (made here rather than by Blender's bridge,
     # which pairs rings of different vertex counts without regard to angle and can twist the strip)
-    strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis)
+    # a four-view head's strip is a plain tube of the head's own throat skin (the body's texture over the cut was the inside of a collar
+    # or a torn dark band); other heads' read the body's
+    patch = _skin_patch(huv2, h_faces[keep_h & front & is_skin(lab_h, kh["refs"][0]) & (hc[:, 1] < chin)]) \
+        if same_frame else None
+    strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis, patch,
+                   (cut - NECK_SINK * H) if same_frame and rim is not None else None)
     if strip is None:
         return {"ok": False, "reason": "join", "metrics": metrics}
     s_v, s_uv, s_f = strip
     metrics.update(strip_faces=int(len(s_f)))
-    verts = _turned(_tilted(np.concatenate([bv2[b_used], hv2[h_used], s_v]), -tilt, pivot), -body_yaw, body_centre)
+    verts = np.concatenate([bv2[b_used], hv2[h_used], s_v])
+    if rim is not None:
+        # everything back to its own height: the old vertices by their own moves, the ring and strip vertices made
+        # here (round the neck, away from the axis) by the move at their angle
+        back = _rim_shift(rim, verts)
+        # vertices made from the head (its ring, the strip's corners but the body's ring) by the move at the angle
+        # they had before the head was moved across
+        moved = np.array([shift[0], 0.0, shift[1]])
+        from_head = np.ones(len(verts), dtype=bool)
+        from_head[:len(b_used)] = False
+        b_ring = {tuple(x) for x in bv2[len(bv):]}  # _split appends the ring vertices after the old ones
+        s0 = len(b_used) + len(h_used)
+        from_head[s0:] = [tuple(x) not in b_ring for x in s_v]
+        back[from_head] = _rim_shift(rim, verts[from_head] - moved)
+        nb, nh = len(rim["body"]), len(rim["head"])
+        ob = b_used < nb
+        back[:len(b_used)][ob] = rim["body"][b_used[ob]]
+        oh = h_used < nh
+        back[len(b_used):len(b_used) + len(h_used)][oh] = rim["head"][h_used[oh]]
+        verts = verts.copy()
+        verts[:, 1] += back
+    verts = _turned(_tilted(verts, -tilt, pivot), -body_yaw, body_centre)
     # the ring's plane in the model's own frame (a point on the neck's axis, and the plane's normal), for checks
     ends = _turned(_tilted(np.array([[axis[0], cut, axis[1]], [axis[0], cut + 1.0, axis[1]]]), -tilt, pivot), -body_yaw, body_centre)
     metrics.update(ring_plane=[round(float(x), 6) for x in (*ends[0], *(ends[1] - ends[0]))])
@@ -1366,7 +1557,8 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     huvu = huv2[h_used]
     uv = np.concatenate([np.stack([buvu[:, 0] * 0.5, 0.5 + buvu[:, 1] * 0.5], axis=1),
                          np.stack([0.5 + f * huvu[:, 0] * 0.5, 1.0 - f * (1.0 - huvu[:, 1]) * 0.5], axis=1),
-                         np.stack([s_uv[:, 0] * 0.5, 0.5 + s_uv[:, 1] * 0.5], axis=1)])
+                         (np.stack([0.5 + f * s_uv[:, 0] * 0.5, 1.0 - f * (1.0 - s_uv[:, 1]) * 0.5], axis=1) if patch is not None
+                          else np.stack([s_uv[:, 0] * 0.5, 0.5 + s_uv[:, 1] * 0.5], axis=1))])
     faces = np.concatenate([b_map[bf], h_map[hk], s_f + len(b_used) + len(h_used)])
 
     import trimesh
