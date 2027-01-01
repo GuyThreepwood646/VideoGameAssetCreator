@@ -959,3 +959,23 @@ def test_a_lookup_that_goes_wrong_starts_nothing(settings, tmp_path):
         _limited(sup.ensure_running("a"))
     assert ops.spawned == [] and not sup.starting("a")
     assert sup.state("a") == "failed" and "RuntimeError" in sup.last_error("a")
+
+
+@pytest.mark.parametrize("launcher, off, started", [("1", [], ["a", "b"]), ("1", ["a"], ["b"]), ("", [], [])])
+def test_backend_start_brings_up_every_engine_that_is_on(settings, world, monkeypatch, launcher, off, started):
+    """Under the launcher no job or request is needed for either engine; a card turned off and a bare backend are
+    left alone."""
+    from vgac.main import app
+
+    monkeypatch.setenv("VGAC_LAUNCHER_RESTART", launcher)
+    monkeypatch.delenv("VGAC_RESTART_ENGINES", raising=False)
+    settings.library_path.mkdir(parents=True, exist_ok=True)
+    (settings.library_path / "prefs.json").write_text(json.dumps({"disabled_instances": off}), encoding="utf-8")
+    ops = world["ops"]
+    ops.on_spawn = lambda pid, script: world["up"].update({n: True for n in started})
+    with TestClient(app) as c:
+        for name in started:
+            wait_for(lambda: _gpu(c, name)["state"] == "running", what=f"engine {name} running")
+        if not started:
+            time.sleep(0.5)
+        assert len(ops.spawned) == len(started)
