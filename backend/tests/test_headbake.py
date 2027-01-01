@@ -434,3 +434,16 @@ def test_laydown_power_and_soften(ball):
     none.add(render, picture, soften=lambda w: np.zeros(len(w)))
     seen = plain.wsum > 0
     assert seen.any() and np.allclose(flat.wsum[seen], 1.0) and not none.wsum.any()
+
+
+def test_laydown_with_soften_of_one_gives_the_plain_numbers_chunk_by_chunk(ball, monkeypatch):
+    mesh, atlas = ball
+    monkeypatch.setattr(sp, "CHUNK", 4096)          # several chunks on the small test atlas
+    camera = face.Camera(np.array([0.0, EYE_Y, 0.0]), 30.0, 0.3, 128)
+    render = mv.render_view(mesh, _colour_tex(atlas, 0.5), camera)
+    picture = np.random.default_rng(1).random((128, 128, 3))
+    plain, soft = mv.Laydown(atlas, power=6.0), mv.Laydown(atlas, power=6.0)
+    plain.add(render, picture)
+    soft.add(render, picture, soften=lambda w: np.ones(len(w)))
+    assert len(atlas.idx) > 3 * 4096 and plain.wsum.any()
+    assert np.array_equal(plain.wsum, soft.wsum) and np.array_equal(plain.acc, soft.acc)

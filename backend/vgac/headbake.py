@@ -46,7 +46,8 @@ HAIR_LAB = 16.0                     # and how near the crown's colour a hair tex
 POWER, FULL_AT = 6.0, 0.05          # Laydown's weight power and full-cover weight for the head
 FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no picture may paint, on a 1.7 m figure
 GAP_CLAIM, GAP_POWER = 4.0, 3.0      # the front's weight over a failed three-quarter's share of the head
-FADE_REACH_M, FADE_K = 0.012, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
+FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
+                                    # (wider fades left a faint line on a long-haired temple)
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
 HAIR_NEAR = 20.0                    # or this close (Lab) to the pictures' hair colour
 FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many eye spacings of an eye are the eye, not hair
@@ -405,25 +406,32 @@ def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, cover
 
 class EdgeFade:
     """Per head texel 0..1: how far inside what a view sees (or inside a set of texels) it is, read from its neighbours
-    within FADE_REACH_M. Hanging hair hides the temple from a view triangle by triangle, so a weight cut off where the
-    view stops seeing ends in a jagged edge; faded over the neighbours, the views beside it take over smoothly."""
+    within about FADE_REACH_M. Hanging hair hides the temple from a view triangle by triangle, so a weight cut off where
+    the view stops seeing ends in a jagged edge; faded over the neighbours, the views beside it take over smoothly. The
+    neighbours are read on a grid of the head's texels, so the reach is the same at every texture size."""
 
     def __init__(self, pos: np.ndarray, head: np.ndarray, reach: float):
         self.head = head
-        self.sub = head[:: max(1, len(head) // 200000)]
-        _, j = cKDTree(pos[self.sub]).query(pos[head], k=min(FADE_K, len(self.sub)), distance_upper_bound=reach)
-        j = j.reshape(len(head), -1)
-        self.ok = j < len(self.sub)
-        self.j = np.where(self.ok, j, 0).astype(np.int32)
+        cell = reach / np.sqrt(FADE_K / np.pi)         # FADE_K grid points on the surface fill a disc of radius reach
+        _, first = np.unique(np.floor(pos[head] / cell).astype(np.int64), axis=0, return_index=True)
+        self.sub = head[np.sort(first)]
+        tree = cKDTree(pos[self.sub])
+        k = min(FADE_K, len(self.sub))
+        self.j = np.empty((len(head), k), np.int32)
+        self.ok = np.empty((len(head), k), bool)
+        for a in range(0, len(head), 1 << 18):         # in parts: the distances of a whole head are large
+            _, j = tree.query(pos[head[a:a + (1 << 18)]], k=k, distance_upper_bound=1.5 * reach, workers=-1)
+            j = j.reshape(-1, k)
+            self.ok[a:a + len(j)] = j < len(self.sub)
+            self.j[a:a + len(j)] = np.where(j < len(self.sub), j, 0)
 
     def share(self, on: np.ndarray) -> np.ndarray:
         """Per head texel: the share of its neighbours that are on (per texel, bool)."""
         return np.where(self.ok, on[self.sub][self.j], False).sum(1) / np.maximum(self.ok.sum(1), 1)
 
-    def __call__(self, w: np.ndarray) -> np.ndarray:
-        out = np.ones(len(w))
-        out[self.head] = face.smoothstep(0.5, 1.0, self.share(w > 0))
-        return out
+    def inside(self, w: np.ndarray) -> np.ndarray:
+        """Per head texel: 0 at the edge of what a view with weights w (per texel) sees, 1 at FADE_REACH_M inside."""
+        return face.smoothstep(0.5, 1.0, self.share(w > 0))
 
 
 def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
@@ -472,12 +480,17 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         nonlocal fade
         fade = fade or EdgeFade(atlas.pos, head_idx, FADE_REACH_M / real_scale(mesh))
         render, picture, mask = front_laid
-        share = face.smoothstep(0.3, 0.7, camera.cos_to_camera(atlas.nrm, atlas.pos))
-        skin = np.zeros(len(share))
-        skin[head_idx] = fade.share(~hair)          # the hair itself stays the side view's: the front sees it edge on
-        share *= skin
         edge = fade
-        down.add(render, picture, mask, soften=lambda w: GAP_CLAIM * share * edge(w), power=GAP_POWER)
+        # what the failed view would have painted, of the builder's skin only: the front sees the hair beside it edge on
+        share = (GAP_CLAIM * face.smoothstep(0.3, 0.7, camera.cos_to_camera(atlas.nrm[head_idx], atlas.pos[head_idx]))
+                 * edge.share(~hair))
+
+        def soften(w: np.ndarray) -> np.ndarray:
+            out = np.zeros(len(w))
+            out[head_idx] = share * edge.inside(w)
+            return out
+
+        down.add(render, picture, mask, soften=soften, power=GAP_POWER)
         show()
 
     for spec in specs:
