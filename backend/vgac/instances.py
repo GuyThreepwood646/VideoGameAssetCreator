@@ -1,4 +1,4 @@
-"""Start ComfyUI instances on demand and stop the ones the backend started.
+"""Start ComfyUI instances (with the app, or on demand) and stop the ones the backend started.
 
 A card whose instance has an `engine` (config.EngineConfig) or a `start_script` in the settings is started when a job
 needs it and nothing answers its /system_stats. ensure_running(name):

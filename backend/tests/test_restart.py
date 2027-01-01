@@ -141,3 +141,10 @@ def test_the_request_names_a_card_whose_engine_is_being_started(client, root):
     sup.starting = lambda n: n == "b"
     r = client.post("/api/restart", json={"engines": "restart"})
     assert r.status_code == 200 and r.json()["restart_engines"] == ["b"]
+
+
+def test_the_app_starting_the_backend_means_the_engines_start_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VGAC_LAUNCHER_RESTART", raising=False)
+    assert not restart.starts_engines()
+    monkeypatch.setenv("VGAC_START_ENGINES", "1")  # the desktop/ window: engines yes, the restart request file no
+    assert restart.starts_engines() and not restart.launched_by_launcher()

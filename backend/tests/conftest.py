@@ -100,8 +100,9 @@ def settings(settings_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def _not_under_a_launcher(monkeypatch: pytest.MonkeyPatch):
-    """A backend started by VGAC.exe starts the engines; a test run must not inherit that from its parent."""
+    """A backend the app started starts the engines; a test run must not inherit that from its parent."""
     monkeypatch.delenv("VGAC_LAUNCHER_RESTART", raising=False)
+    monkeypatch.delenv("VGAC_START_ENGINES", raising=False)
 
 
 @pytest.fixture(autouse=True)

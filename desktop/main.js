@@ -1,5 +1,5 @@
 // VGAC desktop launcher (Electron main process).
-// Shows a status window, brings up ComfyUI B, the backend and the UI build, then opens the app window.
+// Shows a status window, brings up the backend (which starts the graphics engines) and the UI build, then opens the app window.
 'use strict';
 const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, shell, dialog, ipcMain } = require('electron');
 const fs = require('fs');
@@ -235,8 +235,10 @@ async function restartService(key) {
       buttons: ['Stop it and start a new one', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
-      message: `The ${name} was not started by this launcher`,
-      detail: `A matching process is running (PID ${pids}). Restarting stops it and starts a new one owned by the launcher. Any job it is running is lost.`,
+      message: key === 'backend' ? 'The backend was not started by this launcher' : 'Restart ComfyUI B?',
+      detail: key === 'backend'
+        ? `A matching process is running (PID ${pids}). Restarting stops it and starts a new one owned by the launcher. Any job it is running is lost.`
+        : `ComfyUI B is running (PID ${pids}). Restarting stops it and asks the backend to start it again. Any job it is running is lost.`,
     });
     if (choice.response !== 0) return;
     r = await supervisor.restart(key, { force: true });
@@ -328,16 +330,14 @@ function quitSoon() {
 async function requestQuit() {
   // Quit asked again while a quit is under way: ask Electron once more instead of doing nothing.
   if (quitting) { quitSoon(); return; }
-  const owned = ['comfyB', 'backend'].filter((k) => supervisor && supervisor.isOwned(k));
-  if (owned.length && !process.env.VGAC_DESKTOP_EXIT_AFTER_MS) {
-    const names = owned.map((k) => (k === 'backend' ? 'the backend' : 'ComfyUI B')).join(' and ');
+  if (supervisor && supervisor.isOwned('backend') && !process.env.VGAC_DESKTOP_EXIT_AFTER_MS) {
     const choice = await dialog.showMessageBox({
       type: 'question',
       buttons: ['Quit and stop them', 'Cancel'],
       defaultId: 0,
       cancelId: 1,
       message: 'Quit Video Game Asset Creator?',
-      detail: `This stops ${names}, which this launcher started. Anything you started yourself is left running.`,
+      detail: 'This stops the backend, which this launcher started, and the graphics engines the backend started with it. Anything you started yourself is left running.',
     });
     if (choice.response !== 0) return;
   }

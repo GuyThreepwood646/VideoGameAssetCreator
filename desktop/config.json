@@ -1,5 +1,5 @@
 {
-  "_comment": "Defaults, true on any machine. Paths are absolute or relative to projectRoot; projectRoot is relative to this file (the launcher also looks upward for the project folder). This machine's values (for example comfyA.desktopExe, card names, comfyB.startScript) go in local/machine.json under \"desktop\", in the same shape as this file, and are laid over it. Edit, then restart the launcher.",
+  "_comment": "Defaults, true on any machine. Paths are absolute or relative to projectRoot; projectRoot is relative to this file (the launcher also looks upward for the project folder). This machine's values (for example comfyA.desktopExe, card names) go in local/machine.json under \"desktop\", in the same shape as this file, and are laid over it. Edit, then restart the launcher.",
   "projectRoot": "..",
   "comfyA": {
     "name": "ComfyUI A",

@@ -25,7 +25,7 @@ function cardState(name: string, inst: HealthInstance): string {
   // A card with a job on it (or lent to one) is working even when its engine is slow to answer while a model loads.
   if (inst.working) return inst.activity || 'Working'
   if (name === 'host') return hostState(inst)
-  if (!inst.reachable) return 'Starts when needed'
+  if (!inst.reachable) return 'Not running'
   if (inst.busy_outside) return 'In use by another program'
   return 'Ready'
 }
@@ -138,7 +138,7 @@ export function HealthBadge() {
   const off = offNow ?? Object.values(health.instances).filter((i) => i.enabled === false).length
   const lowRam = health.host.ram_free_gb < health.host.min_free_ram_gb
   const anyReady = Object.values(health.instances).some((i) => i.enabled !== false)
-  // One chip (UI-19). An engine that starts when a step needs it is normal, so it is never red.
+  // One chip (UI-19). An engine that is not running is normal (it starts when a step needs it), so it is never red.
   const working = Object.values(health.queue ?? {}).some((q) => q.current_job_id != null)
   const noCard = allCardless(health.instances)
   const label = needsId ? 'Needs you' : noCard ? NO_CARD_STATUS : !anyReady ? 'Every card is off' : lowRam ? 'Low memory' : working ? 'Working' : 'Ready'
@@ -277,7 +277,7 @@ export default function HealthPanel() {
                 </div>
               ))
             ) : (
-              <div className="device muted">{inst.enabled === false ? 'Turned off in the app.' : 'Not running right now. It starts by itself when a step needs it.'}</div>
+              <div className="device muted">{inst.enabled === false ? 'Turned off in the app.' : 'Not running. The app starts it again when a step needs it, or the next time the app starts.'}</div>
             )}
             {health.queue[name] && !inst.no_card && (
               <div className="device">

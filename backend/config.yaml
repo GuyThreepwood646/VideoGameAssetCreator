@@ -10,7 +10,7 @@ instances:
   a:
     url: http://127.0.0.1:8188
     role: 3d
-    # The backend starts this ComfyUI itself when a step needs it and nothing answers, if local/machine.json gives
+    # The backend starts this ComfyUI itself with the app, and when a step needs it and nothing answers, if local/machine.json gives
     # it an `engine` (the ComfyUI folder, card and folders; see EngineConfig in config.py). It only ever stops a
     # copy it started.
     start_timeout_seconds: 180

@@ -780,7 +780,7 @@ namespace Vgac.Starter
             string off = !i.A.Enabled ? ". Off in the app" : "";
             string eng = i.GpusFromBackend ? i.A.State : null;
             if (i.ComfyAUp)
-                Set(r, "up", (i.GpusFromBackend && i.A.Owned ? "Running (started by the app when a step needed it)" : "Running (not started by this launcher, left alone on quit)") + off);
+                Set(r, "up", (i.GpusFromBackend && i.A.Owned ? "Running (started by the app)" : "Running (not started by this launcher, left alone on quit)") + off);
             else if (eng == "starting")
                 Set(r, "starting", "The app is starting it (about a minute)");
             else if (!i.A.Enabled)
@@ -790,7 +790,7 @@ namespace Vgac.Starter
             else if (eng == "failed")
                 Set(r, "error", "The app could not start it. Open the log folder to see why", new ActionItem("startA", "Try again"));
             else
-                Set(r, "down", i.A.CanStart ? "Not running. The app starts it by itself when a step needs it" : "Not running",
+                Set(r, "down", i.A.CanStart ? "Not running. The app starts it again when a step needs it, or the next time the app starts" : "Not running",
                     new ActionItem("startA", "Start"));
             return r;
         }
@@ -808,7 +808,7 @@ namespace Vgac.Starter
             else if (i.ComfyBUp)
             {
                 // Restart only when the app itself started this one: a ComfyUI nobody here started is never stopped.
-                if (i.GpusFromBackend && i.B.Owned) Set(r, "up", "Running (started by the app when a step needed it)" + note);
+                if (i.GpusFromBackend && i.B.Owned) Set(r, "up", "Running (started by the app)" + note);
                 else Set(r, "up", "Running (not started by this launcher, left alone on quit)" + note);
             }
             else if (eng == "starting")
@@ -818,7 +818,7 @@ namespace Vgac.Starter
             else if (eng == "failed")
                 Set(r, "error", "The app could not start it. Open the log folder to see why" + note, new ActionItem("startB", "Try again"));
             else
-                Set(r, "down", (i.B.CanStart ? "Not running. The app starts it by itself when a step needs it" : "Not running") + note,
+                Set(r, "down", (i.B.CanStart ? "Not running. The app starts it again when a step needs it, or the next time the app starts" : "Not running") + note,
                     new ActionItem("startB", "Start"));
             return r;
         }

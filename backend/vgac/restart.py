@@ -44,6 +44,12 @@ def launched_by_launcher() -> bool:
     return os.environ.get("VGAC_LAUNCHER_RESTART") == "1"
 
 
+def starts_engines() -> bool:
+    """The app started this backend (VGAC.exe, or the desktop/ window, which sets VGAC_START_ENGINES=1), so every
+    graphics card that is on gets its engine at the backend's own start."""
+    return launched_by_launcher() or os.environ.get("VGAC_START_ENGINES") == "1"
+
+
 def started_by_request() -> str:
     """The id of the restart request this backend was started for ("" after an ordinary start)."""
     return os.environ.get("VGAC_RESTART_ID", "")

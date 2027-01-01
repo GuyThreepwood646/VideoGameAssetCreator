@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
     await q.start()
     autopilot.resume_all()
     engines = restart_mod.engines_to_start_again()  # after a restart with engines "restart": what was running
-    if restart_mod.launched_by_launcher():  # the app itself: every card that is on gets its engine now, not at first job
+    if restart_mod.starts_engines():  # the app itself: every card that is on gets its engine now, not at first job
         engines += [n for n in q.settings.instances
                     if n not in engines and n not in q.disabled and q.supervisor.can_start(n)]
     for name in engines:

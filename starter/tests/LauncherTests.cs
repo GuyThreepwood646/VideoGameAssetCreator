@@ -185,7 +185,7 @@ public static partial class T
         i = Backend(true); i.ComfyAUp = false; i.A.CanStart = true;
         row = StatusModel.Build(i).Get("comfyA");
         Eq(row.State, "down", "A not running"); Eq(row.Actions[0].Id, "startA", "Start asks the app, as for B");
-        Check(row.Message.Contains("The app starts it by itself"), "a stopped A is the app's to start");
+        Check(row.Message.Contains("The app starts it again"), "a stopped A is the app's to start");
         i.A.State = "failed";
         row = StatusModel.Build(i).Get("comfyA");
         Eq(row.State, "error", "a failed start of A is an error"); Eq(row.Actions[0].Id, "startA", "Try again asks the app");

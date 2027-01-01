@@ -1546,10 +1546,10 @@ export function setupReport(): SetupReport {
     it('skintoken_blender', 'tools', 'Blender for rigging', 'ok', 'The rigging engine knows where Blender is.', '', ['rig'], 'SKINTOKEN_BLENDER_BIN in runtime/start-comfy-b.ps1'),
     it('engine.a', 'engines', 'ComfyUI instance on the RTX 3060', 'ok', 'Running.', '', ['mesh'], 'instance a at http://127.0.0.1:8188; device cuda:1 NVIDIA GeForce RTX 3060'),
     it('nodes.a.mesh.0', 'engines', 'Parts for building and baking the 3D model (TRELLIS.2)', 'ok', 'All parts are installed.', '', ['mesh'], 'instance a: node classes Trellis2ShapeStage, BakeTextureFromVoxel, ...'),
-    it('engine.b', 'engines', 'ComfyUI instance on the RTX 3080', 'unknown', 'Not running now; it starts when needed.', '', ['concept', 'turnaround', 'rig', 'material', 'judge'], 'instance b at http://127.0.0.1:8189'),
-    it('nodes.b.rig.0', 'engines', 'Parts for rigging (SkinToken)', 'unknown', 'Not checked: the engine is not running; it starts when needed.', '', ['rig'], 'instance b: SkinTokenRigTrimesh, VGACLoadTrimesh, PreviewAny'),
+    it('engine.b', 'engines', 'ComfyUI instance on the RTX 3080', 'unknown', 'Not running now; it starts with the app, or when a step needs it.', '', ['concept', 'turnaround', 'rig', 'material', 'judge'], 'instance b at http://127.0.0.1:8189'),
+    it('nodes.b.rig.0', 'engines', 'Parts for rigging (SkinToken)', 'unknown', 'Not checked: the engine is not running; it starts with the app, or when a step needs it.', '', ['rig'], 'instance b: SkinTokenRigTrimesh, VGACLoadTrimesh, PreviewAny'),
     it('model.a.trellis2', 'models', 'TRELLIS.2', 'ok', 'Installed.', '', ['mesh'], 'instance a: trellis_2_int8_convrot.safetensors (UNETLoader.unet_name; models.yaml trellis2)'),
-    it('model.b.zturbo', 'models', 'Z-Image Turbo', 'unknown', 'Not checked: the engine is not running; it starts when needed.', '', ['concept'], 'instance b: z_image_turbo_int8_convrot.safetensors (UNETLoader.unet_name; models.yaml zturbo)'),
+    it('model.b.zturbo', 'models', 'Z-Image Turbo', 'unknown', 'Not checked: the engine is not running; it starts with the app, or when a step needs it.', '', ['concept'], 'instance b: z_image_turbo_int8_convrot.safetensors (UNETLoader.unet_name; models.yaml zturbo)'),
     it('disk.D:', 'storage', 'Free space on D:', 'ok', '412 GB is free on D:.', '', [], 'library_path on D:\: 412.0 GB free'),
     it('memory', 'storage', 'Free memory', 'ok', '28 GB of memory is free.', '', [], 'min_free_ram_gb in backend/config.yaml: 8; 28.0 GB free now'),
   ]

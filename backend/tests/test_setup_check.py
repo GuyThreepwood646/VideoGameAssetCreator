@@ -158,7 +158,7 @@ def test_off_and_not_running_are_unknown(settings, tmp_path):
     s = settings.model_copy(update={"instances": {**settings.instances, "a": settings.instances["a"].model_copy(
         update={"start_script": tmp_path / "start.ps1"})}})
     down = asyncio.run(preflight.check_instance(s, "a", client, set()))
-    assert down[0]["state"] == "unknown" and down[0]["detail"] == "Not running now; it starts when needed."
+    assert down[0]["state"] == "unknown" and down[0]["detail"] == "Not running now; it starts with the app, or when a step needs it."
     assert all(i["state"] == "unknown" for i in down)
     bare = asyncio.run(preflight.check_instance(settings, "a", client, set()))
     # Nothing to start it with and nothing answering: a failure that names the setting, not "not checked".

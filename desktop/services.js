@@ -1,15 +1,13 @@
-// Service supervisor: probes the four services, starts the ones the launcher may own (ComfyUI B, backend),
-// builds the frontend when frontend/dist is missing, and stops only what it started.
+// Service supervisor: probes the four services, starts the backend, builds the frontend when frontend/dist is missing,
+// and stops only what it started.
+//
+// Graphics engines (ComfyUI A and B) are started and stopped by the backend only (backend/vgac/instances.py), as with
+// VGAC.exe: the backend this launcher starts (VGAC_START_ENGINES=1) starts every card that is on and set up. Once per
+// run the launcher also asks for B if it is not answering (a backend it did not start), and its Start buttons ask the
+// backend. desktop.comfyB.startScript is no longer used.
 //
 // Graphics cards turned off in the app (GET /api/gpus, or <projectRoot>/library/prefs.json before the backend
-// answers): while card "b" is off the launcher does not start ComfyUI B, stops the ComfyUI B it started (once), and
-// shows "Off (turned off in the app)" with a "Start anyway" action that turns the card back on through
-// PUT /api/gpus/b. ComfyUI A is started and stopped by the backend only; when "a" is off it is only marked.
-//
-// The backend also starts ComfyUI A and B on demand (backend/vgac/instances.py) and reports it in GET /api/gpus
-// (state running | starting | stopped | failed | off, owned). The launcher does not fight it: a ComfyUI B the
-// launcher did not start is foreign and left alone (never stopped on quit or when card b is off), and the
-// launcher's own one-time auto-start of B is skipped while the backend reports b as "starting".
+// answers) show as off; "Start anyway" turns card b back on through PUT /api/gpus/b.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -40,7 +38,7 @@ class Supervisor extends EventEmitter {
     super();
     this.cfg = cfg;
     this.log = log || (() => {});
-    this.children = { comfyB: null, backend: null, build: null };
+    this.children = { backend: null, build: null };
     this.startedAt = {};
     this.autoStarted = { comfyB: false, backend: false, build: false, backendRestart: false };
     this.distExists = false;
@@ -53,7 +51,6 @@ class Supervisor extends EventEmitter {
     // answer (state, owned and canStart are only known from the backend, not from prefs.json).
     this.gpus = null;
     this.gpuSource = null; // 'backend' | 'prefs'
-    this.stoppedForOff = false; // ComfyUI B was stopped once because card b was turned off
     this.pendingEnable = new Set(); // cards to turn back on once the backend answers ("Start anyway" while it was down)
     this.services = {
       comfyA: this._svc('comfyA', cfg.comfyA.name, cfg.comfyA.url),
@@ -108,7 +105,7 @@ class Supervisor extends EventEmitter {
       this._applyComfyA(a);
       // While a move of the big files is unfinished or unreadable, nothing is started; a service already answering is left alone.
       const gate = blockingReason(cfg.projectRoot);
-      if (this.gpuOff('b')) await this._applyComfyBOff(b);
+      if (this.gpuOff('b')) this._applyComfyBOff(b);
       else if (gate && !b.ok) this._set('comfyB', 'down', gate);
       else await this._applyStartable('comfyB', b, () => this.startComfyB());
       if (gate && !h.ok) this._set('backend', 'down', gate);
@@ -140,7 +137,7 @@ class Supervisor extends EventEmitter {
     s.state = state;
     s.message = message;
     s.actions = actions || [];
-    s.owned = key === 'comfyB' || key === 'backend' ? this.isOwned(key) : false;
+    s.owned = key === 'backend' && this.isOwned(key);
     s.pid = s.owned ? this.children[key].pid : null;
     if (changed) this.log(`${key}: ${state} - ${message}`);
   }
@@ -149,12 +146,12 @@ class Supervisor extends EventEmitter {
     // Started and stopped by the app (the backend), never by the launcher: Start asks the backend.
     const off = this.gpuOff('a') ? '. Off in the app' : '';
     const eng = this.backendEngine('a');
-    if (r.ok) return this._set('comfyA', 'up', (eng.owned ? 'Running (started by the app when a step needed it)' : 'Running (not started by this launcher, left alone on quit)') + off);
+    if (r.ok) return this._set('comfyA', 'up', (eng.owned ? 'Running (started by the app)' : 'Running (not started by this launcher, left alone on quit)') + off);
     if (eng.state === 'starting') return this._set('comfyA', 'starting', 'The app is starting it (about a minute)');
     if (this.gpuOff('a')) return this._set('comfyA', 'down', 'Not running' + off);
     if (!this.backendUp) return this._set('comfyA', 'down', "Waiting for the app's engine, which starts it");
     if (eng.state === 'failed') return this._set('comfyA', 'error', 'The app could not start it. Open the log folder to see why', [{ id: 'startComfyA', label: 'Try again' }]);
-    this._set('comfyA', 'down', eng.canStart ? 'Not running. The app starts it by itself when a step needs it' : 'Not running', [{ id: 'startComfyA', label: 'Start' }]);
+    this._set('comfyA', 'down', eng.canStart ? 'Not running. The app starts it again when a step needs it, or the next time the app starts' : 'Not running', [{ id: 'startComfyA', label: 'Start' }]);
   }
 
   // ---- graphics cards turned off in the app ------------------------------------------------------------------
@@ -215,28 +212,17 @@ class Supervisor extends EventEmitter {
       // Card b is back on: resume the normal auto-start.
       this.log('card b turned back on in the app; ComfyUI B may start again');
       this.autoStarted.comfyB = false;
-      this.stoppedForOff = false;
       if (this.services.comfyB.state === 'off') this.services.comfyB.state = 'down';
     }
   }
 
-  async _applyComfyBOff(r) {
-    const actions = [{ id: 'startComfyB', label: 'Start anyway' }];
-    if (this.isOwned('comfyB') && !this.stoppedForOff) {
-      const child = this.children.comfyB;
-      this.stoppedForOff = true;
-      this.children.comfyB = null; // so the exit handler does not flag an error
-      this.log(`comfyB: card b turned off in the app; stopping ComfyUI B (PID ${child.pid}) to free the card`);
-      procs.killTree(child.pid);
-      return this._set('comfyB', 'off', 'Off (turned off in the app)', actions);
-    }
-    if (this.isOwned('comfyB')) return this._set('comfyB', 'off', 'Off (turned off in the app), stopping', actions);
+  _applyComfyBOff(r) {
+    // The backend stops the engine it started when the card is turned off; any other one is left alone.
     if (r.ok) {
-      // Started outside this launcher: left alone. The app sends it no work while the card is off.
-      return this._set('comfyB', 'off', 'Off in the app (still running, started outside this launcher, left alone)',
+      return this._set('comfyB', 'off', 'Off in the app (still running, not started by this launcher, left alone)',
         [{ id: 'startComfyB', label: 'Turn on in the app' }]);
     }
-    this._set('comfyB', 'off', 'Off (turned off in the app)', actions);
+    this._set('comfyB', 'off', 'Off (turned off in the app)', [{ id: 'startComfyB', label: 'Start anyway' }]);
   }
 
   // PUT /api/gpus/{instance} {enabled}. Returns whether the backend took it.
@@ -285,7 +271,7 @@ class Supervisor extends EventEmitter {
     const eng = key === 'comfyB' ? this.backendEngine('b') : { state: null, owned: false, canStart: false };
     if (ok) {
       const owned = this.isOwned(key);
-      const outside = eng.owned ? 'Running (started by the app when a step needed it)' : 'Running (started outside this launcher, left alone on quit)';
+      const outside = eng.owned ? 'Running (started by the app)' : 'Running (started outside this launcher, left alone on quit)';
       this._set(key, 'up', owned ? 'Running (started by this launcher)' : outside,
         [{ id: key === 'backend' ? 'restartBackend' : 'restartComfyB', label: 'Restart' }]);
       return;
@@ -329,7 +315,7 @@ class Supervisor extends EventEmitter {
       return;
     }
     if (s.state !== 'error') {
-      const why = eng.canStart ? 'Not running. The app starts it by itself when a step needs it' : 'Not running';
+      const why = eng.canStart ? 'Not running. The app starts it again when a step needs it, or the next time the app starts' : 'Not running';
       this._set(key, 'down', why, [{ id: key === 'backend' ? 'startBackend' : 'startComfyB', label: 'Start' }]);
     }
   }
@@ -373,6 +359,8 @@ class Supervisor extends EventEmitter {
     }
   }
 
+  // Ask the backend to start engine B from its own settings (it owns it). Until the backend answers, try again on the
+  // next check.
   startComfyB() {
     // The start gate: nothing starts while a move of the big files is unfinished or unreadable (movegate.js).
     const gate = blockingReason(this.cfg.projectRoot);
@@ -381,30 +369,19 @@ class Supervisor extends EventEmitter {
       // "Start anyway" (or a restart) while card b is off in the app: turn it back on there first. If the backend
       // is down this is sent as soon as it answers; until then the card counts as on here.
       this.pendingEnable.add('b');
-      this.stoppedForOff = false;
       if (this.gpus && this.gpus.b) this.gpus.b.enabled = true;
-      this.setGpuEnabled('b', true).then((ok) => { if (ok) this.pendingEnable.delete('b'); });
+      const on = this.setGpuEnabled('b', true).then((ok) => { if (ok) this.pendingEnable.delete('b'); return ok; });
       if (this.services.comfyB.state === 'off' && /still running/.test(this.services.comfyB.message)) {
         this.services.comfyB.state = 'down';
         return; // already running outside the launcher: turning the card on is all it needs
       }
+      if (this.backendUp) { on.then((ok) => { if (ok) this.startViaBackend('b'); }); return; }
     }
-    const cfg = this.cfg.comfyB;
-    if (!cfg.startScript) {
-      // No start script on this machine (local/machine.json desktop.comfyB.startScript): the backend starts ComfyUI B
-      // from its own engine settings. Ask it once it answers; until then try again on the next check.
-      if (!this.backendUp) {
-        this.autoStarted.comfyB = false;
-        return this._set('comfyB', 'down', 'Waiting for the backend, which starts it');
-      }
-      this.startViaBackend('b');
-      return;
+    if (!this.backendUp) {
+      this.autoStarted.comfyB = false;
+      return this._set('comfyB', 'down', 'Waiting for the backend, which starts it');
     }
-    const script = this.resolve(cfg.startScript);
-    if (!fs.existsSync(script)) return this._set('comfyB', 'error', `Start script not found: ${script}`);
-    const log = this._openLog(this.resolve(cfg.log));
-    this._spawnOwned('comfyB', 'powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
-      { cwd: path.dirname(script), log });
+    this.startViaBackend('b');
   }
 
   startBackend() {
@@ -415,7 +392,8 @@ class Supervisor extends EventEmitter {
     const python = this.resolve(cfg.python);
     if (!fs.existsSync(python)) return this._set('backend', 'error', `Python not found: ${python}`);
     const log = this._openLog(this.resolve(cfg.log));
-    this._spawnOwned('backend', python, cfg.args, { cwd: this.resolve(cfg.cwd), log, env: { PYTHONUNBUFFERED: '1' } });
+    // VGAC_START_ENGINES: the backend starts every card's engine that is on and set up (backend/vgac/restart.py).
+    this._spawnOwned('backend', python, cfg.args, { cwd: this.resolve(cfg.cwd), log, env: { PYTHONUNBUFFERED: '1', VGAC_START_ENGINES: '1' } });
   }
 
   _spawnOwned(key, exe, args, opts) {
@@ -533,10 +511,10 @@ class Supervisor extends EventEmitter {
     return { result: 'started' };
   }
 
-  // Quit: stop only what we started. ComfyUI A is the backend's, never the launcher's.
+  // Quit: stop only what we started. The engines are the backend's; stopping its process tree stops those it started.
   stopOwned() {
     const stopped = [];
-    for (const key of ['comfyB', 'backend', 'build']) {
+    for (const key of ['backend', 'build']) {
       const c = this.children[key];
       if (c && c.pid && procs.isAlive(c.pid)) {
         this.children[key] = null;
