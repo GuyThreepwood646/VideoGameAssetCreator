@@ -68,6 +68,9 @@ RIM_LIFT = 0.03  # four-view join: the cut this far over a collar's levelled top
 RING_LOW, RING_HIGH = 0.4, 0.1  # ...from this far under the chin to this far, as shares of the top-to-chin height
 PROFILE_LEVELS = 12  # heights at which the neck's innermost surface is read, from the ring to the chin
 INNER_SLACK = 0.25  # surface within this share outside the innermost radius is the neck too
+JAW_SHARE = 1.0  # four-view join: the neck band checked runs from the cut up to this share of the way from the chin to
+# the nose tip
+LOOP_MAX = 12  # ... an open edge loop of this many edges or more in the neck band fails the check
 BRIDGE_SLACK = 0.1  # inward faces at the ring within this share of the ring's radius are the neck's own, turned
 SHEET_BINS, SHEET_SLACK = 72, 0.05  # the head's neck under its chin read finely: a shirt collar can hug the neck closer
 # than INNER_SLACK (about a tenth outside it, all round)
@@ -95,6 +98,7 @@ REASONS = {
     "nothing_kept": "too little of it was left after the cut",
     "nothing_dropped": "the body's own head could not be found to replace",
     "join": "joining it to the body failed",
+    "neck": "its neck did not join cleanly",
     "error": "building it failed",
 }
 
@@ -907,6 +911,55 @@ def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tu
     return got & ~far
 
 
+def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
+    """The open edge loops of a mesh (vertices welded by position): (welded positions, open edges) per connected run of
+    open edges, most edges first (loops touching at a corner count as one)."""
+    _, inv = np.unique(np.round(verts, 7), axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    f = inv[faces]
+    e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    one = u[cnt == 1]
+    if not len(one):
+        return []
+    pos = np.zeros((inv.max() + 1, 3))
+    pos[inv] = verts
+    lab = np.arange(inv.max() + 1)
+
+    def find(x):
+        while lab[x] != x:
+            lab[x] = lab[lab[x]]
+            x = lab[x]
+        return x
+
+    for a, b in one:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            lab[max(ra, rb)] = min(ra, rb)
+    ends = np.unique(one)
+    roots = np.array([find(x) for x in ends])
+    edge_root = np.array([find(a) for a in one[:, 0]])
+    loops = [(pos[ends[roots == g]], int((edge_root == g).sum())) for g in np.unique(roots)]
+    return sorted(loops, key=lambda x: x[1], reverse=True)
+
+
+def neck_check(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float], lo: float, hi: float,
+               near: float) -> dict[str, Any]:
+    """Whether the joined neck is clean between the body's cut (lo) and the jaw line (hi), within `near` of the axis:
+    no open edge loop of LOOP_MAX edges or more there, most of its length in the band. The strip closes the ring, so a
+    clean join leaves only small gaps (a few edges, where a build's surface is crumpled); a long one is a piece of the
+    ring that was missed (the Blender join capped it flat: a fin) or a torn-off piece of the head build's neck.
+    Any long open edge there counts, not only ones at the ring: where long hair or a collar of the head build is cut
+    off in the band its hem shows torn (the ranger's long hair did), and the body's own head is the better result.
+    Returns {ok, loops (open edges of the failing loops)}."""
+    bad = []
+    for lp, n in _open_loops(verts, faces):
+        inb = (lp[:, 1] > lo - 1e-9) & (lp[:, 1] < hi) & (np.hypot(lp[:, 0] - axis[0], lp[:, 2] - axis[1]) < near)
+        if n >= LOOP_MAX and inb.mean() > 0.5:
+            bad.append(n)
+    return {"ok": not bad, "loops": bad}
+
+
 def _turned_neck(faces: np.ndarray, ring: np.ndarray, out: np.ndarray, layer: np.ndarray,
                  pairs: np.ndarray) -> np.ndarray:
     """The faces of a head build's neck that came out turned inward, to be turned back: the inward ring faces (joined
@@ -1460,6 +1513,13 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     hv2[used_h, 2] = axis[1] + (p[:, 2] - axis[1]) * scale
     ratio = q
     metrics.update(neck_fit=[round(float(ratio.min()), 4), round(float(ratio.max()), 4)])
+    jaw = None
+    if same_frame:
+        # the nose tip in the frame the cut and the chin are in: tilted, and levelled with the rim at the front
+        tip_t = _tilted_height(float(kb["tip"]), float(kb["tip_z"]), tilt, pivot)
+        if rim is not None:
+            tip_t -= float(_rim_shift(rim, np.array([[axis[0], 0.0, kb["tip_z"]]]))[0])
+        jaw = chin + JAW_SHARE * max(tip_t - chin, 0.0)
 
     # skin tone: the colour just over the head's ring against the body's own neck at the same height, per channel,
     # applied to the whole head (a head build's colour can drift as a whole, greyer or warmer than the body's, which
@@ -1579,6 +1639,14 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     s_v, s_uv, s_f = strip
     metrics.update(strip_faces=int(len(s_f)))
     verts = np.concatenate([bv2[b_used], hv2[h_used], s_v])
+    if jaw is not None:
+        # the joined neck checked (a four-view head build comes out different each run, and each run has shown a
+        # different neck fault): a long open edge there fails the join, and the body keeps its own head
+        check = neck_check(verts, np.concatenate([b_map[bf], h_map[hk], s_f + len(b_used) + len(h_used)]), axis, cut,
+                           jaw, 0.8 * kb["head_width"])
+        metrics.update(neck_check=check)
+        if not check["ok"]:
+            return {"ok": False, "reason": "neck", "metrics": metrics}
     if rim is not None:
         # everything back to its own height: the old vertices by their own moves, the ring and strip vertices made
         # here (round the neck, away from the axis) by the move at their angle
