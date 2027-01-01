@@ -42,7 +42,6 @@ SKIN_FROM = 1.0                     # below this (eye spacings) only what the bu
 LIPS_DOWN, LIPS_SIDE = 1.45, 0.7    # the lips are neither colour, and belong to the bake
 SKIN_AB, SKIN_LAB = 14.0, 30.0      # how near (Lab a-b, and Lab) a builder texel is to the face's colour to be skin
 HAIR_LAB = 16.0                     # and how near the crown's colour a hair texel must be down there
-PARTING_UP, PARTING_SIDE, PARTING_PALE = 0.7, 0.8, 18.0     # hair this high and near the middle, this much paler, is darkened
 POWER, FULL_AT = 6.0, 0.05          # Laydown's weight power and full-cover weight for the head
 FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no picture may paint, on a 1.7 m figure
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
@@ -181,21 +180,6 @@ def bake_region(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, hai
         vote = np.where(ok, keep[sub[np.minimum(j, len(sub) - 1)]], False).sum(1) / np.maximum(ok.sum(1), 1)
         out[near] *= vote                  # a short blend where skin meets cloth
     return out
-
-
-def darken_parting(col: np.ndarray, atlas: Any, hair: np.ndarray, frame: headframe.HeadFrame, reach: float) -> int:
-    """A redraw's parting is a pale line of skin, and reads as a seam on the model: pale texels of the builder's hair on top
-    of the head, near the middle, take the nearest hair colour. col is per texel and changed."""
-    s, pos = frame.spacing, atlas.pos
-    _, _, side = _in_frame(frame, pos)
-    top = hair & (pos[:, 1] > frame.eye_y + PARTING_UP * s)
-    if not top.any():
-        return 0
-    light = _lab(col)[:, 0]
-    usual = np.median(light[top])
-    need = np.nonzero(top & (side < PARTING_SIDE * s) & (light > usual + PARTING_PALE))[0]
-    have = np.nonzero(top & (light <= usual + PARTING_PALE / 2))[0]
-    return _fill_nearest(col, pos, need, have, reach)
 
 
 def face_hair_share(mesh: dict[str, np.ndarray], atlas: Any, hair: np.ndarray, frame: headframe.HeadFrame, side: int,
@@ -470,18 +454,17 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
 
         await asyncio.to_thread(lay)
 
-    def fill() -> tuple[np.ndarray, int, int]:
+    def fill() -> tuple[np.ndarray, int]:
         col = work_flat[atlas.idx]
         seen = np.clip(down.wsum / FULL_AT, 0, 1)
         need = np.nonzero((on_head > 0.5) & (seen < 0.5))[0]
         have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
         n = _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
-        parting = darken_parting(col, atlas, hair & (on_head > 0.5), frame, FILL_REACH_M / real_scale(mesh))
         work_flat[head_atlas_idx] = col[head_idx]
-        return work, n, parting
+        return work, n
 
-    out, filled, parting = await asyncio.to_thread(fill)
-    return out, {"views": record, "texels_filled": filled, "parting_texels": parting}
+    out, filled = await asyncio.to_thread(fill)
+    return out, {"views": record, "texels_filled": filled}
 
 
 def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarray, views: list[Any],
