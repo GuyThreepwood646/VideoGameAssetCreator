@@ -133,7 +133,7 @@ def test_crop_scale_puts_both_models_in_the_views_pixels():
     assert abs(0.96 * s / 0.95 - 207 / 760) < 1e-9
 
 
-def _keys_only_graft(monkeypatch, tmp_path, outline_px, same_frame=True):
+def _keys_only_graft(monkeypatch, tmp_path, outline_px, same_frame=True, head_width=0.6):
     """graft up to the neck-ring search, with the models and the side keys given: the body's chin read at a collar
     (0.6 under a top of 1.0), the head's top-to-chin 0.5 of its 1.0 height; returns the metrics and the chin the
     ring search was given (level 0 tilt)."""
@@ -148,7 +148,7 @@ def _keys_only_graft(monkeypatch, tmp_path, outline_px, same_frame=True):
     keys = iter([{"top": 1.0, "tip": 0.8, "chin_bottom": 0.6, "neck": 0.55, "tip_z": 0.1, "centre_x": 0.0, "centre_z": 0.0,
                   "head_width": 0.3, "rows": {}, "refs": None},
                  {"top": 1.0, "tip": 0.7, "chin_bottom": 0.5, "neck": 0.4, "tip_z": 0.2, "centre_x": 0.0, "centre_z": 0.0,
-                  "head_width": 0.6, "rows": {}, "refs": None}])
+                  "head_width": head_width, "rows": {}, "refs": None}])
     monkeypatch.setattr(headgraft, "side_keys", lambda *a, **k: next(keys))
     seen = []
 
@@ -182,6 +182,10 @@ def test_graft_without_the_crops_keeps_the_key_scale_and_the_body_chin(monkeypat
     assert g["reason"] == "size"  # 0.6 * 0.8 / 0.3: the width check still refuses a wrong scale
     g, _ = _keys_only_graft(monkeypatch, tmp_path, (800, 200), same_frame=False)
     assert "scale_from" not in g["metrics"]
+    # a head whose width agrees at the key scale reaches the ring search, which is measured from the body's own chin
+    g, seen = _keys_only_graft(monkeypatch, tmp_path, None, head_width=0.375)
+    lo, hi = seen[0]
+    assert abs(lo - (0.6 - headgraft.RING_LOW * 0.4)) < 1e-9 and abs(hi - (0.6 - headgraft.RING_HIGH * 0.4)) < 1e-9
 
 
 def test_head_camera_angle_narrows_with_the_crop():
