@@ -928,3 +928,22 @@ def test_ring_goes_round_a_neck_with_faces_turned_inward_and_they_are_turned_bac
     layer = headgraft._in_layer(c, headgraft._inner_profile(v, f[out], 0.0, 0.7, (0.0, 0.0), 3.0), (0.0, 0.0))
     back = headgraft._turned_neck(f, ring, out, layer, pairs)
     assert (back == turned).all()
+
+
+def test_neck_check_fails_a_long_open_edge_in_the_neck_band_and_passes_a_small_gap():
+    # a neck tube whose open ends lie outside the band checked
+    v, _, f = _tube(36, 10, 1.0, 0.0, 1.0)
+    c = v[f].mean(axis=1)
+    ang = np.degrees(np.arctan2(c[:, 2], c[:, 0])) % 360
+    band = (c[:, 1] > 0.4) & (c[:, 1] < 0.6)
+    assert headgraft.neck_check(v, f, (0.0, 0.0), 0.3, 0.7, 3.0)["ok"]
+    # one face missing (a crumpled spot): a loop of three edges, passes
+    small = f[~(band & (ang > 100) & (ang < 110) & (np.arange(len(f)) % 2 == 0))]
+    assert headgraft.neck_check(v, small, (0.0, 0.0), 0.3, 0.7, 3.0)["ok"]
+    # a strip of the neck missing round a quarter of it (a ring piece not joined): fails
+    torn = f[~(band & (ang > 90) & (ang < 180))]
+    check = headgraft.neck_check(v, torn, (0.0, 0.0), 0.3, 0.7, 3.0)
+    assert not check["ok"] and check["loops"][0] >= headgraft.LOOP_MAX
+    # the same hole above the band is not the neck's
+    assert headgraft.neck_check(v, torn, (0.0, 0.0), 0.65, 0.9, 3.0)["ok"]
+    assert "neck" in headgraft.REASONS
