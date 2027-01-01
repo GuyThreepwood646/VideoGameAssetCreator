@@ -130,12 +130,12 @@ def _run_prep(tmp_path: Path, monkeypatch, *, body_applied: bool, head_applied: 
     monkeypatch.setattr(prep, "clear_skin_metal", fake_skin_metal)
 
     async def fake_hair_find(*a, **kw):
-        calls.append("hair_find")
-        return {"plan": None, "record": {"ran": False, "skipped": "bald"}}
+        calls.append("hair_find" + (":" + kw["surface_only"] if kw.get("surface_only") else ""))
+        return {"plan": None, "record": {"ran": False, "skipped": kw.get("surface_only") or "bald"}}
 
-    async def fake_hair_run(*a, **kw):
+    async def fake_hair_run(sc_, glb, maps, rec, params, found, layout):
         calls.append("hair_detail")
-        return {"files": {}, "metrics": {"hair_detail": {"ran": False, "skipped": "bald"}}, "relayout": False}
+        return {"files": {}, "metrics": {"hair_detail": found["record"]}, "relayout": False}
 
     monkeypatch.setattr(hair_detail, "find", fake_hair_find)
     monkeypatch.setattr(hair_detail, "start_finder", lambda *a, **k: None)
@@ -176,15 +176,15 @@ def _async_passthrough(calls: list[str], name: str):
     return fn
 
 
-def test_head_bake_applied_skips_face_hair_cheeks_and_even_finish_while_keeping_eyes(tmp_path, monkeypatch):
+def test_head_bake_applied_skips_face_cheeks_and_even_finish_keeps_eyes_and_the_hair_surface(tmp_path, monkeypatch):
     sc, calls = _run_prep(
         tmp_path, monkeypatch,
         body_applied=True, head_applied=True,
         delight="remove",
     )
     assert "face_detail" not in calls
-    assert "hair_find" not in calls
-    assert "hair_detail" not in calls
+    assert "hair_find:head_bake_applied" in calls and "hair_find" not in calls  # the hair's surface only (PL-446)
+    assert "hair_detail" in calls
     assert "cheek_fill" not in calls
     assert "even_finish" not in calls
     assert "light_fix" not in calls

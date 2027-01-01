@@ -472,19 +472,6 @@ def tri_mask(mesh: dict[str, np.ndarray], tris: np.ndarray, T: int) -> np.ndarra
     return np.asarray(im) > 0
 
 
-MATTE_ROUGHNESS = 1.0  # hair the paint pass does not run on: matte, so a glossy sheen and a hairline band do not show
-
-
-def matte_hair(mesh: dict[str, np.ndarray], tris: np.ndarray, rough: np.ndarray) -> tuple[np.ndarray, int]:
-    """The roughness map with MATTE_ROUGHNESS on the texels of the given triangles, and nothing else changed.
-    rough (T,T) float 0..1. -> (new roughness (T,T), texels set)."""
-    T = rough.shape[0]
-    m = tri_mask(mesh, np.asarray(tris, dtype=bool), T)
-    out = rough.copy()
-    out[m] = MATTE_ROUGHNESS
-    return out, int(m.sum())
-
-
 def verdict(m: dict[str, Any]) -> str | None:
     """Why the hair cannot be found with confidence (a REASONS key), from find_hair's measures so far, or None. In
     the order a person would ask: is the top of the head one hair colour, can it be told from the skin, is there
@@ -883,9 +870,20 @@ TIP_LIGHT = 0.08
 EDGE_REACH = 0.03  # how far along the flow the hair's edge is looked for (metres)
 HIGHLIGHT = 0.4  # how far the painted highlight band moves toward the highlight colour at its middle
 HIGHLIGHT_UP = (0.62, 0.2)  # the band: surface up-component at its middle, and its half-width
-BUMP_TILT = 0.18  # normal map: the typical tilt the strand relief gives the surface (tangent units; 0.18 is about 10 degrees)
-ROUGH = {"painted": 0.55, "photoreal": 0.45}
+BUMP_TILT = 0.09  # normal map: the typical tilt the strand relief gives the surface (tangent units; 0.09 is about 5 degrees)
+BUMP_TILT_SURFACE = 0.05  # the relief without the colour pass: the colour's own strands are not deepened, only hinted
+# The hair's roughness (PL-446): hair in a plain metallic-roughness shader reads as hair when most of it is rough (a faint
+# sheen that keeps its colour) and a broken band along the strands, where the surface faces up and outward, is smoother,
+# so the highlight gathers there as strands catching the light. A uniform smooth value lays a grey veil over dark hair.
+# Without the colour pass (the builder's colour and metal kept) a band of 0.6 and the full relief put hot, criss-crossed
+# glints on the crown; 0.7 and BUMP_TILT_SURFACE keep the highlight soft and in the hair's colour.
+ROUGH_BASE = 0.95
+ROUGH_BAND = 0.6
+ROUGH_BAND_SURFACE = 0.7
+ROUGH_BAND_UP = (0.62, 0.2)  # the band: surface up-component at its middle, and its half-width
+ROUGH_UNDER = 0.1  # roughness added in the under-layers (occlusion) and at the roots: light does not reach in there
 ROUGH_SWING = 0.06
+EDGE_FADE_M = 0.02  # where the hair treated stops on more hair (long hair below the region), the change fades over this
 HAIRLINE_M = 0.0035  # the softened band where hair meets skin (metres, hair side)
 HAIRLINE_MIX = 0.45  # the most a hairline texel moves toward the skin next to it
 STREAK_SHORTFALL = (0.005, 0.02)  # strand contrast the bake lacks against the pictures: none to this much, the streaks fade in
@@ -960,7 +958,9 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
                photoreal: bool = False, protect: np.ndarray | None = None, flow_pictures: list[dict[str, Any]] | None = None,
                stats: dict[str, Any] | None = None, flow_fn: Callable[..., np.ndarray] | None = None,
                view_mesh: dict[str, np.ndarray] | None = None, paint_tris: np.ndarray | None = None,
-               fields: dict[str, Any] | None = None, strand_cell: float | None = None) -> dict[str, Any]:
+               fields: dict[str, Any] | None = None, strand_cell: float | None = None, colour: bool = True,
+               surface: dict[str, Any] | None = None, lab_max: float | None = None,
+               edge_fade: bool = False) -> dict[str, Any]:
     """Paint the hair. maps: {base_color (T,T,3), normal, roughness, metallic, ao (T,T) or (T,T,3), each optional but
     the base colour}. protect (T,T) 0..1: texels the pass must not change (the face's features). flow_pictures:
     [{picture (S,S,3), hair_px (S,S) bool, cam}] painted pictures framed like their camera. view_mesh: the whole model,
@@ -972,7 +972,18 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     find its roots and tips, so they are read from the whole model's. strand_cell: the strands' width in metres (the
     same on both textures). Returns {maps (the changed ones, same shapes), mask (T,T) bool (the hair texels), measures,
     fields}. With strength 0 every map comes back unchanged. Metal is removed and roughness set on every hair texel,
-    the face's included (the protection is for the face's colours: a lock over the brow kept the 3D step's metal)."""
+    the face's included (the protection is for the face's colours: a lock over the brow kept the 3D step's metal).
+
+    colour False (the hair's surface alone, PL-446): the base colour is not written; metal, roughness and the strand
+    relief are, and the roughness and relief keep off the face's protected texels (the eyes, brows, nose and mouth).
+    surface: overrides of the roughness model and relief {rough_base, rough_band, band_up, band_width, tilt, relief
+    (False: no relief), keep_metal}. keep_metal defaults to True without the colour pass: on dark hair the builder's
+    metal tints the highlight with the hair's own colour, and taking it off greys and lightens the hair; the roughness
+    band and relief are what turn the metal cap into hair (ROUGH_BAND_SURFACE, BUMP_TILT_SURFACE). With the colour pass
+    the metal goes, and the band and relief are ROUGH_BAND and BUMP_TILT. lab_max: hair texels must also lie within this many Lab of
+    the hair colour (a region that was not confirmed: jewellery and armour of another colour stay as they are).
+    edge_fade: the changes fade out over EDGE_FADE_M where the hair treated ends next to texels left as they were."""
+    sf = surface or {}
     base = maps["base_color"]
     T = base.shape[0]
     out_maps: dict[str, np.ndarray] = {}
@@ -982,6 +993,8 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     reg = texel_region(mesh, T, region_tris)
     tm = texel_mask(reg, base, hair_tris, centres, hair_i, skin_i)
     hair = tm["hair"]
+    if lab_max is not None:
+        hair = hair & (lab_dist(face.to_lab(np.clip(base[reg["ys"], reg["xs"]], 0, 1)), centres[hair_i]) < float(lab_max))
     ys, xs = reg["ys"][hair], reg["xs"][hair]
     pos, nrm = reg["pos"][hair], reg["nrm"][hair]
     mask = np.zeros((T, T), dtype=bool)
@@ -1095,7 +1108,7 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     skin = tm["skin"]
     soft = np.zeros(len(pos))
     # the hairline: not on the hair's own texture (fields given): the triangles at the hairline stay in the body's
-    if skin.any() and fields is None:
+    if skin.any() and fields is None and colour:
         sg = Grid(reg["pos"], HAIRLINE_M / 2)
         ss, sn = sg.splat(reg["pos"][skin], reg["pos"][skin][:, :1] * 0 + 1.0, blur=0)
         cs, _ = sg.splat(reg["pos"][skin], base[reg["ys"][skin], reg["xs"][skin]], blur=0)
@@ -1119,11 +1132,31 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
         smooth = pg.read(ps[..., 0] / np.maximum(pn, 1e-9), pos)
         keep = 1.0 - np.maximum(raw, np.clip(1.5 * smooth, 0.0, 1.0))
     w = strength * keep
-    nb_ = base.copy()
-    nb_[ys, xs] = col + (new - col) * w[:, None]
-    out_maps["base_color"] = nb_
+    if colour:
+        nb_ = base.copy()
+        nb_[ys, xs] = col + (new - col) * w[:, None]
+        out_maps["base_color"] = nb_
+    else:
+        nb_ = base
+    # the surface maps: everywhere on the hair with the colour pass; off the face's features without it
+    ws = np.full(len(pos), strength) if colour else w.copy()
+    fade = np.ones(len(pos))
+    if edge_fade:
+        # the share of treated texels among the treated and the untreated hair-coloured ones around each texel over
+        # about the fade distance: skin and clothes next to the hair do not count, so the hairline keeps its surface
+        lab_all = face.to_lab(np.clip(base[reg["ys"], reg["xs"]], 0, 1))
+        other = ~hair & (lab_dist(lab_all, centres[hair_i]) < GROW_LAB)
+        both = hair | other
+        eg = Grid(reg["pos"][both], EDGE_FADE_M / 4)
+        es, en = eg.splat(reg["pos"][both], hair[both].astype(np.float64), blur=2)
+        share = eg.read(es[..., 0] / np.maximum(en, 1e-9), pos)
+        fade = face.smoothstep(0.5, 0.92, share)
+        ws = ws * fade
+    wm = strength * fade  # metal follows the fade but not the face's protection (a lock over the brow loses it)
     # normal map: the strand height's slope across the flow, in the texel's tangent frame
-    if maps.get("normal") is not None:
+    keep_metal = bool(sf.get("keep_metal", not colour))
+    tilt = float(sf.get("tilt", BUMP_TILT if colour else BUMP_TILT_SURFACE))
+    if maps.get("normal") is not None and sf.get("relief", True) and tilt > 0:
         # the height's slope in the texture's own directions (what a baker writes): neighbouring hair texels only
         hgt = strand + 0.5 * clump
         Himg = np.zeros((T, T))
@@ -1137,31 +1170,43 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
         slope = np.hypot(su, sv)
         nm = maps["normal"]
         old = decode_normal(nm[ys, xs])
-        k = BUMP_TILT / max(float(np.median(slope)) if len(slope) else 0.0, 1e-6)  # the same relief at any texel density
-        bent = old + np.stack([-k * su, -k * sv, np.zeros(len(su))], axis=1) * w[:, None]
+        k = tilt / max(float(np.median(slope)) if len(slope) else 0.0, 1e-6)  # the same relief at any texel density
+        bent = old + np.stack([-k * su, -k * sv, np.zeros(len(su))], axis=1) * (w if colour else ws)[:, None]
         bent /= np.maximum(np.linalg.norm(bent, axis=1, keepdims=True), 1e-9)
         nn = nm.copy()
         nn[ys, xs] = encode_normal(bent)
         out_maps["normal"] = nn
         measures["bump_tilt_mean"] = round(float(np.abs(slope).mean() * k), 3)
-    # roughness in a hair range, lower on the lighter strands; hair is not metal
-    target = ROUGH["photoreal" if photoreal else "painted"]
+    # roughness: rough hair with a smoother broken band along the strands where the surface faces up and outward,
+    # rougher in the under-layers and at the roots; hair is not metal
     if maps.get("roughness") is not None:
         r = maps["roughness"]
         r2 = r if r.ndim == 2 else r[..., 0]
         rn = r2.copy()
-        want = np.clip(target - ROUGH_SWING * np.clip(strand, -2, 2) * 0.5, 0.3, 0.75)
-        rn[ys, xs] = r2[ys, xs] + (want - r2[ys, xs]) * strength
+        up = nrm[:, 1]
+        cxz = crown[[0, 2]]
+        outward = (nrm[:, [0, 2]] * (pos[:, [0, 2]] - cxz)).sum(axis=1) >= -0.002
+        bu, bw = float(sf.get("band_up", ROUGH_BAND_UP[0])), float(sf.get("band_width", ROUGH_BAND_UP[1]))
+        sband = np.exp(-((up - bu) / bw) ** 2) * outward * np.clip(0.55 + 0.45 * strand, 0.0, 1.0)
+        rb = float(sf.get("rough_base", ROUGH_BASE))
+        rl = float(sf.get("rough_band", ROUGH_BAND if colour else ROUGH_BAND_SURFACE))
+        want = rb - (rb - rl) * sband
+        under = np.zeros(len(pos)) if ao is None else 1.0 - ao[W]
+        want = want + ROUGH_UNDER * np.clip(under + root ** 1.5, 0.0, 1.0) - ROUGH_SWING * 0.5 * np.clip(strand, -2, 2) * sband
+        want = np.clip(want, 0.3, 1.0)
+        rn[ys, xs] = r2[ys, xs] + (want - r2[ys, xs]) * ws
         out_maps["roughness"] = rn
         measures["roughness_before"] = round(float(r2[ys, xs].mean()), 3)
         measures["roughness_after"] = round(float(rn[ys, xs].mean()), 3)
-    if maps.get("metallic") is not None:
+        measures["band_share"] = round(float((sband > 0.3).mean()), 3)
+    if maps.get("metallic") is not None and not keep_metal:
         m = maps["metallic"]
         m2 = m if m.ndim == 2 else m[..., 0]
         mn = m2.copy()
-        mn[ys, xs] = m2[ys, xs] * (1 - strength)
+        mn[ys, xs] = m2[ys, xs] * (1 - wm)
         out_maps["metallic"] = mn
         measures["metallic_before"] = round(float(m2[ys, xs].mean()), 3)
+    measures["colour_written"] = bool(colour)
     # texels at a piece's edge whose centres fall outside every triangle are still read by texture filtering: they
     # take the painted neighbour's value, so no line of the old colour shows along the seams
     # (texels whose centre misses every triangle, and the gutter); the region's own other texels (skin, clothes) are
@@ -1184,24 +1229,21 @@ STRAY_METAL_RING = 8  # triangles this many steps from the hair are looked at fo
 STRAY_METAL_RING_HIGH = 16  # the reach at or above the lowest hair triangle (side locks beside the eyes)
 STRAY_METAL_MIN = 0.5
 STRAY_METAL_LAB = 30.0
-FRONT_HAIR_COS = 0.7  # found hair facing forward at least this much (cosine to the front) lies in front of the face
-FRONT_HAIR_HALF_W = 0.35  # and within this share of the head's width of its middle
 
 
 def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np.ndarray, hair_tris: np.ndarray,
                      centres: np.ndarray, hair_i: int, skin_i: int | None = None,
-                     keep_hair: bool = False) -> tuple[np.ndarray, int]:
+                     keep_tris: np.ndarray | None = None, strict: bool = False) -> tuple[np.ndarray, int]:
     """The 3D step marks hair as metal, and a lock of hair it modelled onto the forehead or beside the eyes lies outside
     the hair the pass finds (on the face's own triangles), so it kept that metal and rendered as a dark blotch or a
     metal fleck. Every texel on the head near the hair that is hair-coloured (or skin-coloured, with skin_i) and metal
     loses the metal; armour and other colours keep theirs. Near: within STRAY_METAL_RING triangles, or within
     STRAY_METAL_RING_HIGH where the triangle is no lower than the lowest hair triangle (a collar below the hair is
-    never reached that way: a hair-coloured gorget kept its metal). With keep_hair the found hair's own triangles keep
-    their metal and only the stray pieces near them lose it (a skipped hair pass: clearing the whole hair's metal made it
-    render lighter and greyer than the model's dark look); then the hair lying in front of the face (front_hair: a fringe
-    over the forehead) fades its metal towards the face skin (fade_front_metal: metal ending in a hard edge across the
-    forehead rendered as a dark see-through band, and clearing the whole front of the hair cut a hard edge into the
-    hair mass above the hairline). -> (the metallic map, texels changed)."""
+    never reached that way: a hair-coloured gorget kept its metal). keep_tris: triangles whose metal stays (the hair the
+    surface pass treated with its metal kept): only the stray pieces near them lose it, and the spill past the written
+    texels never reaches them. strict: only texels whose nearest colour group is one of the hair's (hair_groups) count,
+    not skin nor colours merely near the hair's (dark steel beside dark hair lost its metal). -> (the metallic map,
+    texels changed)."""
     nb = triangle_neighbours(mesh["faces"], mesh["verts"])
     hair_tris = np.asarray(hair_tris, dtype=bool)
     near = ring(hair_tris, nb, STRAY_METAL_RING)
@@ -1211,8 +1253,9 @@ def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np
     head = face.find_head(mesh["verts"])
     if head is not None:
         near &= c >= head.top - 0.18 * head.height
-    if keep_hair:
-        near &= ~hair_tris
+    kt = None if keep_tris is None else np.asarray(keep_tris, dtype=bool)
+    if kt is not None:
+        near &= ~kt
     T = metallic.shape[0]
     reg = texel_region(mesh, T, near)
     m2 = metallic if metallic.ndim == 2 else metallic[..., 0]
@@ -1221,84 +1264,24 @@ def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np
     lab = face.to_lab(np.clip(col, 0, 1))
     lbl, _ = nearest_centre(lab, centres)
     # hair colour, or close to it (the lock's own shadow side groups with the darker clothes)
-    hairish = (lbl == hair_i) | (lab_dist(lab, centres[hair_i]) < STRAY_METAL_LAB)
-    if skin_i is not None:
+    if strict:
+        hairish = np.isin(lbl, hair_groups(centres, hair_i))
+    else:
+        hairish = (lbl == hair_i) | (lab_dist(lab, centres[hair_i]) < STRAY_METAL_LAB)
+    if skin_i is not None and not strict:
         hairish |= lbl == skin_i
     hit = hairish & (m2[reg["ys"], reg["xs"]] > STRAY_METAL_MIN)
     if not hit.any():
-        if keep_hair and head is not None:
-            return fade_front_metal(mesh, m2, hair_tris, head)
         return metallic, 0
     out = m2.copy()
     out[reg["ys"][hit], reg["xs"][hit]] = 0.0
     written = np.zeros((T, T), dtype=bool)
     written[reg["ys"][hit], reg["xs"][hit]] = True
     keep = reg["covered"] & ~written
-    if keep_hair:
-        keep |= tri_mask(mesh, hair_tris & ~near, T)  # the spill past the written texels never reaches the kept hair
+    if kt is not None:
+        keep |= tri_mask(mesh, kt, T)
     out = spill(out, written, keep)
-    if keep_hair and head is not None:
-        out, faded = fade_front_metal(mesh, out, hair_tris, head)
-        return out, int(hit.sum()) + faded
     return out, int(hit.sum())
-
-
-FRONT_FADE = 0.15  # head widths: the front hair's metal rises from none at the face skin to its own over this distance
-FRONT_SKIN_SAMPLES = 4000  # face skin points the distance is measured to
-
-
-def fade_front_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, hair_tris: np.ndarray,
-                     head: Any) -> tuple[np.ndarray, int]:
-    """When hair lies in front of the face (front_hair), the found hair's metal scaled by its distance to the face skin
-    over FRONT_FADE head widths: none where the hair meets the forehead, its own further up and round the sides. The face
-    skin: the triangles that are not hair, face forward and lie in front of the head's middle within the face's width,
-    below the front hair's middle height. One ramp over all the hair by distance alone, so the metal has no hard edge
-    across the forehead nor inside the hair. -> (map, texels lowered)."""
-    front = front_hair(mesh, hair_tris, head)
-    if not front.any():
-        return metallic, 0
-    V, F = mesh["verts"], mesh["faces"]
-    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    c = V[F].mean(axis=1)
-    skin = (~np.asarray(hair_tris, dtype=bool) & (n[:, 2] >= 0.5) & (c[:, 2] > float(head.centre[2]))
-            & (np.abs(c[:, 0] - float(head.centre[0])) < FRONT_HAIR_HALF_W * float(head.width))
-            & (c[:, 1] < float(c[front, 1].mean())))
-    if not skin.any():
-        return metallic, 0
-    T = metallic.shape[0]
-    reg = texel_region(mesh, T, np.asarray(hair_tris, dtype=bool))
-    pts = texel_region(mesh, T, skin)["pos"]
-    if len(pts) == 0 or len(reg["ys"]) == 0:
-        return metallic, 0
-    pts = pts[:: max(1, len(pts) // FRONT_SKIN_SAMPLES)]
-    d = np.empty(len(reg["pos"]))
-    for i in range(0, len(d), 512):
-        q = reg["pos"][i:i + 512]
-        d[i:i + 512] = np.sqrt(((q[:, None, :] - pts[None, :, :]) ** 2).sum(-1).min(axis=1))
-    ramp = np.clip(d / (FRONT_FADE * float(head.width)), 0.0, 1.0)
-    was = metallic[reg["ys"], reg["xs"]]
-    low = was * ramp < was - 1e-3
-    if not low.any():
-        return metallic, 0
-    out = metallic.copy()
-    out[reg["ys"][low], reg["xs"][low]] = (was * ramp)[low]
-    written = np.zeros((T, T), dtype=bool)
-    written[reg["ys"][low], reg["xs"][low]] = True
-    out = spill(out, written, tri_mask(mesh, np.ones(len(F), dtype=bool), T) & ~written)
-    return out, int(low.sum())
-
-
-def front_hair(mesh: dict[str, np.ndarray], hair_tris: np.ndarray, head: Any) -> np.ndarray:
-    """The found hair lying in front of the face: its triangles that face forward (+z, the way the clean-up turns the
-    model; cosine FRONT_HAIR_COS or more), stand in front of the head's middle and lie within FRONT_HAIR_HALF_W of the
-    head's width of it. The crown, the sides and the back face elsewhere and are not taken."""
-    V, F = mesh["verts"], mesh["faces"]
-    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    c = V[F].mean(axis=1)
-    return (np.asarray(hair_tris, dtype=bool) & (n[:, 2] >= FRONT_HAIR_COS) & (c[:, 2] > float(head.centre[2]))
-            & (np.abs(c[:, 0] - float(head.centre[0])) < FRONT_HAIR_HALF_W * float(head.width)))
 
 
 def texel_size(mesh: dict[str, np.ndarray], reg: dict[str, Any], sel: np.ndarray, percentile: float | None = None) -> float:
@@ -1343,6 +1326,108 @@ def spill(img: np.ndarray, written: np.ndarray, covered: np.ndarray, px: int = 3
 
 
 FACE_REGION_KEEP = 0.6  # hair lying inside the face's region (fringe locks) gets this much less of the paint
+
+
+# --- the hair's surface alone (PL-446) -----------------------------------------------------------------------------
+
+SURFACE_AGREE_MIN = 0.3  # a region the pictures disagree on is still used for the surface above this agreement
+SURFACE_LAB_MAX = 30.0  # a region not confirmed: only texels this near the hair colour are treated
+GROW_LAB = 30.0  # the region grows through neighbouring triangles this near the hair colour (long hair below it) ...
+GROW_DROP = 0.2  # ... at most this share of the figure's height below its lowest triangle
+HEAD_BAND = 0.12  # a region not confirmed grows no lower than this share of the height below the top (the head)
+FLOW_VIEWS = (0.0, 40.0, -40.0, 90.0, -90.0, 180.0)  # the baked colour's renders the surface's flow is read from
+
+
+def surface_tier(found: dict[str, Any]) -> str | None:
+    """Which hair surface a skipped hair pass still gets from find_hair's result (PL-446): "region" (found, or the
+    finder's outline decided the hair, or only the pictures' vote disagreed above SURFACE_AGREE_MIN: the whole surface
+    pass on those triangles), "colour" (the region was rejected but triangles exist: the surface on hair-coloured
+    texels near them only), or None (no triangles, a helmet, no face, bald, hair the colour of skin)."""
+    tris = found.get("tris")
+    if tris is None or not np.asarray(tris).any() or found.get("centres") is None:
+        return None
+    reason = found.get("reason")
+    if found.get("found"):
+        return "region"
+    if reason in ("helmet", "bald", "no_face", "not_hair_colour", "hair_like_skin"):
+        return None  # (hair that cannot be told from skin: treating it would give bare skin hair roughness)
+    if reason == "pictures_disagree" and float(found.get("agreement") or 0.0) >= SURFACE_AGREE_MIN:
+        return "region"
+    if (found.get("outline") or {}).get("used"):
+        return "region"  # (joined to clothing: treated within SURFACE_LAB_MAX of the hair colour, see surface_paint)
+    hi = found.get("hair_i")
+    if hi is None or not natural_hair(np.asarray(found["centres"])[int(hi)]):
+        return None  # the colour tier only treats a natural hair colour (a hood on a mixed crown is not hair)
+    return "colour"
+
+
+SURFACE_HEAD_SHARE_MIN = 0.15  # a region that was not confirmed must cover this share of the head band's surface
+
+
+def head_share(mesh: dict[str, np.ndarray], tris: np.ndarray) -> float:
+    """The share of the head band's surface (HEAD_BAND of the height from the top) the given triangles cover."""
+    v, f = mesh["verts"], mesh["faces"]
+    area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
+    y = v[f].mean(axis=1)[:, 1]
+    band = y >= float(v[:, 1].max()) - HEAD_BAND * float(v[:, 1].max() - v[:, 1].min())
+    return float(area[band & np.asarray(tris, dtype=bool)].sum() / max(float(area[band].sum()), 1e-12))
+
+
+HAIR_GROUP_LAB = 25.0  # another colour group this near the hair's, and a natural hair colour itself, is the hair too
+
+
+def hair_groups(centres: np.ndarray, hair_i: int) -> np.ndarray:
+    """Indices of find_hair's colour groups that are the hair: its own, and any other natural hair colour within
+    HAIR_GROUP_LAB of it (the light and dark strands of one head of hair)."""
+    c = np.asarray(centres, dtype=np.float64)
+    d = lab_dist(c, c[int(hair_i)])
+    return np.array([i for i in range(len(c)) if i == int(hair_i) or (d[i] < HAIR_GROUP_LAB and natural_hair(c[i]))])
+
+
+def grow_region(mesh: dict[str, np.ndarray], tris: np.ndarray, tex: np.ndarray, centres: np.ndarray, hair_i: int,
+                nb: list[np.ndarray] | None = None, head_only: bool = False) -> np.ndarray:
+    """The hair triangles grown through neighbours whose colour (at the triangle's middle) is within GROW_LAB of the
+    hair's and nearest one of the hair's own colour groups (hair_groups: hair painted with strong strands splits into a
+    light and a dark group) rather than skin or clothes (dark cloth can lie within GROW_LAB of dark hair), down to GROW_DROP of the figure's height below the lowest hair triangle: long
+    hair the finder stopped short on. (m,) bool."""
+    tris = np.asarray(tris, dtype=bool)
+    if not tris.any():
+        return tris
+    nb = nb if nb is not None else triangle_neighbours(mesh["faces"], mesh["verts"])
+    T = tex.shape[0]
+    uvc = face.uv_pixels(mesh["uv"][mesh["faces"]].mean(axis=1), T)
+    lab = face.to_lab(np.clip(face.sample(tex, uvc[:, 0], uvc[:, 1]), 0, 1))
+    y = mesh["verts"][mesh["faces"]].mean(axis=1)[:, 1]
+    H = float(mesh["verts"][:, 1].max() - mesh["verts"][:, 1].min())
+    d_hair = lab_dist(lab, centres[hair_i])
+    lbl, _ = nearest_centre(lab, centres)
+    own = np.isin(lbl, hair_groups(centres, hair_i))
+    floor = float(mesh["verts"][:, 1].max()) - HEAD_BAND * H if head_only else float(y[tris].min()) - GROW_DROP * H
+    allowed = (d_hair < GROW_LAB) & own & (y >= floor)
+    if head_only:
+        # a region that was not confirmed: its own triangles below the head band (a cloak, a tunic) are left out too
+        seeds = tris & (y >= floor)
+        return grow_tris(seeds, allowed | seeds, nb) if seeds.any() else seeds
+    return grow_tris(tris, allowed | tris, nb) | tris
+
+
+def baked_flow_pictures(mesh: dict[str, np.ndarray], tex: np.ndarray, centres: np.ndarray, hair_i: int,
+                        size: int = 512) -> list[dict[str, Any]]:
+    """The baked colour rendered round the head, as flow pictures for paint_hair: the surface's strands then follow
+    the strands already in the colour (a head bake has no painted close-up to read them from). 512 pixels over the top
+    of the figure is about 1.5 mm a pixel: enough for the strands' direction, at a quarter of 1024's time."""
+    head = face.find_head(mesh["verts"])
+    if head is None:
+        return []
+    out = []
+    for yaw in FLOW_VIEWS:
+        cam = hair_camera(head, yaw=yaw, size=size)  # framed to take long hair down the back too
+        view = face.render_view(mesh, tex, cam)
+        lbl, _ = nearest_centre(face.to_lab(np.clip(view["image"], 0, 1)), centres)
+        px = view["mask"] & np.isin(lbl, hair_groups(centres, hair_i))
+        if px.sum() > 200:
+            out.append({"name": f"baked_{int(yaw)}", "picture": view["image"], "hair_px": px, "cam": cam})
+    return out
 
 
 def face_protect(mesh: dict[str, np.ndarray], tex: np.ndarray) -> dict[str, Any]:
