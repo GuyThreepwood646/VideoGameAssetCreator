@@ -723,8 +723,8 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
     scarf = within(1.3, 2.5, 145, 180)                       # a red scarf the builder coloured on the back: clothing
     collar = within(1.3, 2.5, -135, -90)                     # the pictures painted a blue collar here: clothing
     rim = within(1.3, 2.5, 55, 100)                          # and a light metal rim here: clothing
-    leather = within(1.3, 2.5, -180, -140)                   # a tan leather band, of the skin's hue but much darker: clothing
-    builder = np.where(mark[:, None], [0.62, 0.44, 0.35], SKIN_RGB)
+    leather = within(1.3, 2.5, -180, -140)                   # a tan leather band, the skin's hue, 34 Lab off: clothing
+    builder = np.where(mark[:, None], [0.5, 0.35, 0.27], SKIN_RGB)   # 26 Lab from the skin, inside NECK_LAB
     builder = np.where(leather[:, None], [0.42, 0.28, 0.2], builder)
     builder = np.where(scarf[:, None], [0.7, 0.12, 0.12], builder)
     hanging = within(1.3, 2.5, 100, 145)                     # brown hair hanging beside the neck, under the hair map's reach
@@ -825,3 +825,17 @@ def test_blonde_hair_hanging_beside_a_pale_neck_is_left_alone(neck):
     bald = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, np.tile(SKIN_RGB, (len(pos), 1))), FRAME,
                           np.zeros(len(pos), bool), hb.real_scale(mesh))
     assert bald[inner(bare)].min() > 0.9                    # a bare crown: the skin is not taken for hair
+
+
+def test_a_deep_brown_neck_is_neck(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    skin = np.array([0.18, 0.12, 0.09])                     # little colour (Lab chroma about 10)
+    builder = np.where((below > 1.0)[:, None], skin * 0.7, skin)    # the neck in shadow, darker still
+    painted = np.tile(skin * 0.8, (len(pos), 1))
+    w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, np.tile(builder, (1, 1))), FRAME,
+                       np.zeros(len(pos), bool), hb.real_scale(mesh))
+    bare = (below > 1.5) & (below < 2.0) & (np.abs(turn) < 60) & (np.abs(np.hypot(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]) - R_NECK) < 0.002)
+    assert bare.any() and w[bare].min() > 0.9
