@@ -867,19 +867,33 @@ def _facing_out(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float])
 
 
 def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tuple[float, float],
-                pairs: np.ndarray) -> np.ndarray:
+                pairs: np.ndarray, bridge: np.ndarray | None = None) -> np.ndarray:
     """Of the candidate faces (those the cut crosses), the connected piece that is the innermost round the axis in
-    the most slices: the neck's own surface."""
+    the most slices: the neck's own surface. bridge: other faces the cut crosses that join candidates into one piece
+    and belong to it (a few faces of a head build's neck come out turned inward; left out, they split the ring into
+    pieces and the largest alone was taken, leaving the back of the neck open), never winners themselves; only those
+    on the neck's surface, within INNER_SLACK of the innermost candidate at their angle (a collar standing off the
+    neck has an inner wall facing in, and through it the collar joined the ring)."""
     idx = np.where(cand)[0]
     if not len(idx):
         return cand.copy()
-    lab = _components(len(faces), pairs, cand)
     c = verts[faces[idx]].mean(axis=1)
     r = np.hypot(c[:, 0] - axis[0], c[:, 2] - axis[1])
     k = _bin_of(c[:, 0], c[:, 2], axis, RING_BINS)
+    joined = cand
+    if bridge is not None and bridge.any():
+        inner = np.full(RING_BINS, np.nan)
+        np.fmin.at(inner, k, r)
+        bi = np.where(bridge)[0]
+        bc = verts[faces[bi]].mean(axis=1)
+        lim = _fill_round(inner)[_bin_of(bc[:, 0], bc[:, 2], axis, RING_BINS)] * (1.0 + INNER_SLACK)
+        on_neck = np.zeros(len(faces), dtype=bool)
+        on_neck[bi[np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < lim]] = True
+        joined = cand | on_neck
+    lab = _components(len(faces), pairs, joined)
     winners = [lab[idx[np.where(k == i)[0][np.argmin(r[k == i])]]] for i in range(RING_BINS) if (k == i).any()]
     vals, counts = np.unique(winners, return_counts=True)
-    return lab == vals[np.argmax(counts)]
+    return (lab == vals[np.argmax(counts)]) & joined
 
 
 def _barycentric(tri: np.ndarray, p: np.ndarray) -> np.ndarray:
@@ -1302,7 +1316,8 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     h_lo, h_hi = hv[h_faces][:, :, 1].min(axis=1), hv[h_faces][:, :, 1].max(axis=1)
     h_pairs = _face_pairs(hv, h_faces)
     h_out = _facing_out(hv, h_faces, axis)
-    h_cross = _ring_faces(hv, h_faces, near_axis(hc) & h_out & (h_lo < ring_h) & (h_hi > ring_h), axis, h_pairs)
+    h_crossing = near_axis(hc) & (h_lo < ring_h) & (h_hi > ring_h)
+    h_cross = _ring_faces(hv, h_faces, h_crossing & h_out, axis, h_pairs, h_crossing & ~h_out if same_frame else None)
     # grey surface is kept where it cannot be a collar: on the front half above the chin (stubble on the jaw), and on
     # the neck's innermost surface below it (stubble on the throat; a collar stands off the neck)
     front = (hc[:, 2] - axis[1]) * np.sign(kb["tip_z"] - axis[1]) > 0
