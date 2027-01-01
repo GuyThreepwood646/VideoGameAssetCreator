@@ -474,6 +474,29 @@ def test_a_failed_three_quarter_is_drawn_again_at_a_smaller_turn(ball, monkeypat
     assert "retried_as" not in views["quarter_right"]
 
 
+def test_a_laid_placed_quarter_keeps_its_side_when_the_45_degree_view_fails(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+    placed = hb.ViewSpec("head_quarter", mv.head_camera(FRAME, -18.0, size=256), "face")
+    specs = [specs[0], placed] + [s for s in specs[1:] if s.name != "quarter_right"]
+    specs.insert(3, hb.ViewSpec("quarter_right", mv.head_camera(FRAME, -45.0, size=256), "face"))
+    real = hb.draw_view
+
+    async def draw_view(spec, render, draw, note, **kw):
+        if spec.name.startswith("quarter_right"):
+            return None, [{"seed": 11, "ok": False}]
+        return await real(spec, render, draw, note, **kw)
+
+    async def draw(name, render, prompt, seed):
+        return np.where(render.mask[..., None], np.array([0.9, 0.7, 0.6]), mv.GREY)
+
+    monkeypatch.setattr(hb, "draw_view", draw_view)
+    _, info = asyncio.run(hb.bake(mesh, atlas, _colour_tex(atlas, 0.2), np.zeros(len(atlas.idx), bool), FRAME, specs, draw))
+    right = info["views"]["quarter_right"]
+    assert "front_claims" not in right and "retried_as" not in right     # 18 degrees is near 30: no retry, no claim
+    assert hb.retry_spec(specs[0], FRAME) is None and hb.retry_spec(placed, FRAME) is None
+
+
 def test_a_placed_quarter_turned_little_does_not_stand_in_for_the_45_degree_view():
     front = hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=64), None, None)
     for turn, drawn in ((-18.0, True), (-40.0, False)):

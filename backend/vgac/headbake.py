@@ -308,7 +308,8 @@ def _fill_nearest(col: np.ndarray, pos: np.ndarray, need: np.ndarray, have: np.n
 
 
 def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> list[ViewSpec]:
-    """The seven close-ups in the order they are drawn. A three-quarter with no head picture is drawn at 45 degrees."""
+    """The close-ups in the order they are drawn. A three-quarter with no head picture turned 30 degrees or more on its
+    side is drawn at 45 degrees."""
     yaw = frame.yaw_deg
     front = pictures[sp.HEAD_VIEW]
     size = front.camera.size
@@ -334,12 +335,14 @@ def _turn(camera: face.Camera, frame: headframe.HeadFrame) -> float:
     return float((camera.yaw_deg - frame.yaw_deg + 180) % 360 - 180)
 
 
-def retry_spec(spec: ViewSpec, frame: headframe.HeadFrame) -> ViewSpec | None:
+def retry_spec(spec: ViewSpec, frame: headframe.HeadFrame, laid: list[float] | None = None) -> ViewSpec | None:
     """A failed three-quarter drawn again at RETRY_TURN on the same side, where the face is less turned and the edit model
     keeps it in place more often; a real view then covers the temple and cheek, not the front's stretched edge. None
-    for a view already turned that little."""
+    for a view already turned that little, or when a face view laid on that side (laid: their turns) is already near it."""
     turn = _turn(spec.camera, frame)
     if spec.kind != "face" or spec.front or abs(turn) <= RETRY_TURN + 5:
+        return None
+    if any(t * turn > 0 and abs(abs(t) - RETRY_TURN) < 15 for t in laid or []):
         return None
     camera = mv.head_camera(frame, frame.yaw_deg + np.copysign(RETRY_TURN, turn), size=spec.camera.size)
     return ViewSpec(f"{spec.name}_at{int(RETRY_TURN)}", camera, "face", eyes=frame_eyes(frame))
@@ -592,17 +595,19 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         record[spec.name] = {"tries": tries, "used": tries[-1]["seed"] if picture is not None else None}
         return picture, render
 
+    laid_turns: list[float] = []            # the turns of the three-quarters laid so far
     for planned in specs:
         picture, render = await attempt(planned)
         spec = planned
-        if picture is None and (again := retry_spec(planned, frame)) is not None:
+        if picture is None and (again := retry_spec(planned, frame, laid_turns)) is not None:
             record[planned.name]["retried_as"] = again.name
             picture, render = await attempt(again)
             spec = again
         if picture is None:
             if planned.front:
                 raise Skip(FRONT_FAILED)
-            if planned.kind == "face" and front_laid is not None:
+            side_laid = any(t * _turn(planned.camera, frame) > 0 for t in laid_turns)
+            if planned.kind == "face" and front_laid is not None and not side_laid:   # a laid quarter beats the front there
                 await asyncio.to_thread(claim, planned.camera)
                 record[planned.name]["front_claims"] = True
             continue
@@ -622,6 +627,8 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
             show()
 
         await asyncio.to_thread(lay)
+        if spec.kind == "face" and not spec.front:
+            laid_turns.append(_turn(spec.camera, frame))
 
     def fill() -> tuple[np.ndarray, int]:
         col = work_flat[atlas.idx]
