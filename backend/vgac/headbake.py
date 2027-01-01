@@ -71,8 +71,9 @@ HEAD_MATCH_SIZE, HEAD_MATCH_BLUR = 256, 4.0     # the head is compared at this s
 FACE_CORE = (0.55, 1.05, 1.5)       # eye spacings: ahead of the skull's centre line, either side of it, below eye height. Inside
                                     # is the face, which every redraw paints as drawn; outside (neck, ears, the sides and back
                                     # of the head) a redraw paints only skin on the model's skin and hair on its hair
-NECK_FROM, NECK_TO = 1.0, (2.7, 3.0)    # eye spacings below eye height: outside the face, the neck from here down to where
-                                    # it goes into the clothing is painted afresh. The builder, the painter and the redraws
+NECK_FROM = 1.0                     # eye spacings below eye height: outside the face, the neck from here down to where the
+                                    # head region ends (headframe.BELOW_IN to BELOW_OUT, so a new layout keeps all of it,
+                                    # blend_head) is painted afresh. The builder, the painter and the redraws
                                     # all leave it in bands (a high collar and the shadow under the chin in the pictures,
                                     # the redraws' own collar, ragged hair at the nape)
 NECK_R, NECK_HAIR_R = 1.3, 1.15     # eye spacings from the skull's centre line: the neck's surface lies inside this, and hair
@@ -87,8 +88,8 @@ NECK_HUE, NECK_CHROMA = 12.0, 10.0  # the builder coloured a neck texel near the
                                     # at least: a mark of darker skin passes, a scarf or collar of another colour does not
 NECK_VOTE_M = 0.015                 # the neck is read over this much of the surface round each texel
 NECK_SHARE = (0.35, 0.65)           # and the share of neck round a texel over which the fresh paint fades in
-NECK_FILL_M = 0.03                  # the fresh paint is the face's skin from the cheeks to the jaw, averaged over this far
-NECK_FILL_K = 64
+NECK_FILL_CELL_M, NECK_FILL_K = 0.003, 64   # the fresh paint is the mean of the face's skin (cheeks to jaw) at the 64
+                                    # nearest points of a 3 mm grid, about 1.3 cm round the nearest
 KIND_MIN_PX = 2000                  # face pixels a redraw needs to read its own skin colour from (at SIZE); fewer, and the
                                     # colour read from the views before it is used
 SIDE_OUTLINE_MM = 120.0             # a side redraw's outline is judged this near the head's pixels (about two eye spacings):
@@ -232,52 +233,60 @@ def neck_cloth(rgb: np.ndarray) -> np.ndarray:
 def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: headframe.HeadFrame, hair: np.ndarray,
                 real: float) -> np.ndarray:
     """Per texel 0..1: how much of the neck's fresh skin paint it takes. The neck is found by its shape: below NECK_FROM,
-    outside the face, within NECK_R of the skull's centre line and not facing in towards it, not hair unless it lies on
-    the neck itself. Its colour only rules out clothing: the builder's must be of the skin's hue (it paints dark marks
+    outside the face, within NECK_R of the skull's centre line and not facing in towards it, not hair by the hair map
+    unless it lies on the neck itself, and never of the crown's hair colour. Its colour also rules out clothing: the builder's must be of the skin's hue (it paints dark marks
     onto the neck, which pass; a scarf does not), and the pictures' must not be blue or light grey (a high collar or a
     metal rim the builder coloured as skin). Read as the share of neck round each texel, so the paint fades out towards
     the face, the hair and the clothing."""
     s, pos = frame.spacing, atlas.pos
     below = (frame.eye_y - pos[:, 1]) / s
     r, _, _ = _in_frame(frame, pos)
-    near = np.flatnonzero((below > NECK_FROM - 0.3) & (below < NECK_TO[1]) & (r < (NECK_R + 0.5) * s))
+    near = np.flatnonzero((below > NECK_FROM - 0.3) & (below < headframe.BELOW_OUT) & (r < (NECK_R + 0.5) * s))
     out = np.zeros(len(pos))
     if not len(near):
         return out
     built = _lab(builder.reshape(-1, 3)[atlas.idx])
     skin_c = np.median(built[_cheeks(frame, pos)], 0)
+    # long hair hanging beside the neck: the hair map reads hair down to the chin only, and red or brown hair has the
+    # skin's hue; hair's own colour (read at the crown) rules it out, unless the crown is bare. A dark mark on the neck
+    # as near the hair's colour stays as it was: better than skin painted over hair
+    crown = (pos[:, 1] > frame.eye_y + 0.9 * s) & (r < 2.4 * s)
+    hair_c = np.median(built[crown], 0) if crown.any() else skin_c
+    hanging = ((np.linalg.norm(built - hair_c, axis=1) < HAIR_LAB) if np.linalg.norm(hair_c - skin_c) > SKIN_LAB
+               else np.zeros(len(pos), bool))
     hue = np.degrees(np.arctan2(built[:, 2], built[:, 1]) - np.arctan2(skin_c[2], skin_c[1]))
     skin_hued = (np.abs((hue + 180) % 360 - 180) < NECK_HUE) & (np.hypot(built[:, 1], built[:, 2]) > NECK_CHROMA)
     radial = np.stack([pos[:, 0] - frame.centre[0], np.zeros(len(pos)), pos[:, 2] - frame.centre[1]], 1)
     outward = (atlas.nrm * radial).sum(1) / np.maximum(r, 1e-12)
-    neck = ((below > NECK_FROM) & (below < NECK_TO[1]) & (r < NECK_R * s) & (outward > NECK_OUT)
-            & ~face_core(frame, pos) & (~hair | (r < NECK_HAIR_R * s))
+    neck = ((below > NECK_FROM) & (below < headframe.BELOW_OUT) & (r < NECK_R * s) & (outward > NECK_OUT)
+            & ~face_core(frame, pos) & (~hair | (r < NECK_HAIR_R * s)) & ~hanging
             & skin_hued & ~neck_cloth(painted.reshape(-1, 3)[atlas.idx]))
     share = EdgeFade(pos, near, NECK_VOTE_M / real).share(neck)
     out[near] = (face.smoothstep(*NECK_SHARE, share) * face.smoothstep(NECK_FROM - 0.1, NECK_FROM + 0.2, below[near])
-                 * (1 - face.smoothstep(*NECK_TO, below[near])))
+                 * (1 - face.smoothstep(headframe.BELOW_IN, headframe.BELOW_OUT, below[near])))
     return out
 
 
 def neck_paint(col: np.ndarray, pos: np.ndarray, weight: np.ndarray, have: np.ndarray, real: float) -> int:
     """The neck (weight per texel) painted with the skin of the texels in have (the face from the cheeks to the jaw, as
-    the redraws painted it), averaged over NECK_FILL_M round each neck texel: one smooth skin, shading into the jaw's.
-    col is per texel and changed. Returns the texels painted."""
+    the redraws painted it): each neck texel takes the mean of the nearest skin (NECK_FILL_K points of a NECK_FILL_CELL_M
+    grid), so the neck is one smooth skin, shading into the jaw's. col is per texel and changed. Returns the texels
+    painted."""
     need = np.flatnonzero(weight > 0.01)
     have = np.flatnonzero(have)
     if not len(need) or len(have) < NECK_FILL_K:
         return 0
-    cell = 0.003 / real
-    _, first = np.unique(np.floor(pos[have] / cell).astype(np.int64), axis=0, return_index=True)
+    _, first = np.unique(np.floor(pos[have] / (NECK_FILL_CELL_M / real)).astype(np.int64), axis=0, return_index=True)
     sub = have[np.sort(first)]
+    skin = col[sub].copy()
+    tree = cKDTree(pos[sub])
     k = min(NECK_FILL_K, len(sub))
-    dist, j = cKDTree(pos[sub]).query(pos[need], k=k, workers=-1)
-    dist, j = dist.reshape(len(need), k), j.reshape(len(need), k)
-    sig = NECK_FILL_M / real
-    w = np.exp(-0.5 * ((dist - dist[:, :1]) / sig) ** 2)    # from the nearest: a neck far from the jaw still takes its skin
-    fill = (col[sub][j] * w[..., None]).sum(1) / w.sum(1)[:, None]
-    a = weight[need, None]
-    col[need] = col[need] * (1 - a) + fill * a
+    for a in range(0, len(need), 1 << 15):              # in parts: (texels, k, 3) for a whole neck is large
+        part = need[a:a + (1 << 15)]
+        _, j = tree.query(pos[part], k=k, workers=-1)
+        fill = skin[j.reshape(len(part), k)].mean(1)
+        w = weight[part, None]
+        col[part] = col[part] * (1 - w) + fill * w
     return int(len(need))
 
 
@@ -614,7 +623,7 @@ def same_kind(picture: np.ndarray, subject: np.ndarray, hair_px: np.ndarray, che
     if face_skin.sum() >= least:
         skin_ref = np.median(lab[face_skin], 0)
     dark = lab[..., 0] < HAIR_L_DARK
-    hair_sel = hair_px & subject & dark
+    hair_sel = hair_px & subject         # the redraw's own hair colour, however light (blonde, red, white)
     hairlike = dark | (np.linalg.norm(lab - np.median(lab[hair_sel], 0), axis=2) < HAIR_NEAR if hair_sel.sum() >= least / 4
                        else False)
     if skin_ref is None:

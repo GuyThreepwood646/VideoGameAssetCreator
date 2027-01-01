@@ -614,6 +614,7 @@ def test_laydown_with_soften_of_one_gives_the_plain_numbers_chunk_by_chunk(ball,
 
 
 SKIN_RGB, HAIR_RGB, BLUE_RGB = np.array([0.8, 0.6, 0.5]), np.array([0.08, 0.06, 0.05]), np.array([0.1, 0.2, 0.7])
+BROWN_RGB = np.array([0.24, 0.11, 0.04])                  # dark brown hair, darker than the mark on the neck below
 
 
 def test_a_redraw_paints_only_skin_on_skin_and_hair_on_hair_outside_the_face():
@@ -675,11 +676,11 @@ R_NECK = 0.05                                           # 0.78 eye spacings
 
 
 def _neck(n=64, m=48):
-    """A neck: an upright tube round the frame's centre line from above eye height to 3.4 eye spacings below it, the
+    """A neck: an upright tube round the frame's centre line from the crown to 3.4 eye spacings below eye height, the
     inside of a collar ring (facing in) round its foot, and a triangle at the floor so the figure has a height."""
     cx, cz = FRAME.centre
     a, t = np.meshgrid(np.linspace(-np.pi, np.pi, n), np.linspace(0, 1, m), indexing="ij")
-    y = EYE_Y + 0.2 * S - t * 3.6 * S
+    y = EYE_Y + 1.2 * S - t * 4.6 * S                       # from the crown
     tube = np.stack([cx + R_NECK * np.sin(a), y, cz + R_NECK * np.cos(a)], -1).reshape(-1, 3)
     tube_uv = np.stack([(a + np.pi) / (2 * np.pi), 0.1 + 0.5 * t], -1).reshape(-1, 2)
     idx = np.arange(n * m).reshape(n, m)
@@ -719,23 +720,26 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
     turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
     within = lambda lo, hi, a0, a1: tube & (below > lo) & (below < hi) & (turn > a0) & (turn < a1)
     mark = within(1.6, 2.3, -20, 20)                        # the builder's darker skin on the front of the neck: neck
-    scarf = within(1.3, 2.5, 135, 180)                       # a red scarf the builder coloured on the back: clothing
+    scarf = within(1.3, 2.5, 145, 180)                       # a red scarf the builder coloured on the back: clothing
     collar = within(1.3, 2.5, -135, -90)                     # the pictures painted a blue collar here: clothing
-    rim = within(1.3, 2.5, 60, 105)                          # and a light metal rim here: clothing
+    rim = within(1.3, 2.5, 55, 100)                          # and a light metal rim here: clothing
     builder = np.where(mark[:, None], [0.45, 0.3, 0.22], SKIN_RGB)
     builder = np.where(scarf[:, None], [0.7, 0.12, 0.12], builder)
+    hanging = within(1.3, 2.5, 100, 145)                     # brown hair hanging beside the neck, under the hair map's reach
+    builder = np.where(hanging[:, None], BROWN_RGB, builder)
     builder[below < 1.0] = SKIN_RGB                          # the cheeks the skin colour is read from
+    builder[atlas.pos[:, 1] > EYE_Y + 0.9 * S] = BROWN_RGB   # the crown's hair
     painted = np.where(collar[:, None], BLUE_RGB, np.where(rim[:, None], [0.75, 0.75, 0.76], [0.5, 0.35, 0.3]))
     hair = tube & (below > 1.1) & (below < 1.3) & (np.abs(turn) > 150)   # hair painted on the nape itself: neck
     w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, hair, hb.real_scale(mesh))
     inner = lambda sel, m=0.012: sel & (EdgeShrink(pos, sel, m / hb.real_scale(mesh)))
-    bare = within(1.6, 2.4, -75, -35)
+    bare = within(1.6, 2.1, -75, -35)
     assert inner(bare, 0.004).any() and w[inner(bare, 0.004)].min() > 0.9
     assert inner(mark, 0.004).any() and w[inner(mark, 0.004)].min() > 0.9
-    for sel in (scarf, collar, rim):
-        assert inner(sel).any() and w[inner(sel)].max() < 0.1
+    for sel in (scarf, collar, rim, hanging):
+        assert inner(sel, 0.01).any() and w[inner(sel, 0.01)].max() < 0.1
     assert ring.any() and w[ring].max() < 0.05              # the inside of the collar faces in
-    assert w[below < hb.NECK_FROM - 0.1].max() == 0.0 and w[below > hb.NECK_TO[1]].max() == 0.0
+    assert w[below < hb.NECK_FROM - 0.1].max() == 0.0 and w[below > headframe.BELOW_OUT].max() == 0.0
     nape = hair & (np.abs(turn) > 160)
     assert nape.any() and np.median(w[nape]) > 0.3
 
@@ -763,3 +767,38 @@ def test_the_neck_takes_the_jaws_skin_smoothly(neck):
     assert n == (weight > 0.01).sum() and full.any()
     assert np.abs(col[full] - SKIN_RGB).max() < 0.02
     assert np.array_equal(col[weight == 0], before[weight == 0])
+
+
+def test_light_hair_drawn_on_the_hair_is_kept():
+    n = 64
+    subject, hair_px, check_px = np.ones((n, n), bool), np.zeros((n, n), bool), np.ones((n, n), bool)
+    hair_px[:32] = True
+    face_px = np.zeros((n, n), bool)
+    face_px[40:, 20:44] = True
+    check_px[face_px] = False
+    blonde = np.array([0.85, 0.72, 0.45])
+    pic = np.ones((n, n, 3)) * SKIN_RGB
+    pic[:32] = blonde
+    pic[:8, :8] = mv.GREY                                   # the background drawn on the hair: dropped
+    keep, _ = hb.same_kind(pic, subject, hair_px, check_px, face_px, None)
+    assert keep[8:32].all() and not keep[:8, :8].any()
+
+
+def test_the_bake_paints_the_neck_afresh_and_nothing_below_the_head(neck, monkeypatch):
+    mesh, atlas = neck
+    below = (EYE_Y - atlas.pos[:, 1]) / S
+    base = _colour_tex(atlas, np.array([0.3, 0.2, 0.2]))
+    weight = np.where((below > 1.5) & (below < 2.0), 1.0, 0.0)
+    monkeypatch.setattr(hb, "marks", lambda img: {"eyes": np.zeros((2, 2)), "mouth": np.zeros(2)})
+    spec = hb.ViewSpec("front", mv.head_camera(FRAME, 0.0, size=256), "face", front=True)
+    hair = np.zeros(len(atlas.idx), bool)
+
+    async def draw(name, render, prompt, seed):
+        return np.where(render.mask[..., None], SKIN_RGB, mv.GREY)
+
+    out, info = asyncio.run(hb.bake(mesh, atlas, base, hair, FRAME, [spec], draw, region=np.ones(len(atlas.idx)), neck=weight))
+    flat = out.reshape(-1, 3)[atlas.idx]
+    assert info["neck_painted"] == int((weight > 0.01).sum()) > 0
+    assert np.abs(flat[weight > 0.99] - SKIN_RGB).max() < 0.05      # the seen face's skin, all round the neck
+    floor = atlas.pos[:, 1] < 0.1
+    assert np.allclose(flat[floor], base.reshape(-1, 3)[atlas.idx][floor])
