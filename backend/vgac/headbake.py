@@ -11,7 +11,8 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
        already shows the earlier ones.
     4. The front and three-quarters are checked on eyes and mouth (against the placed head picture or the render they
        were drawn from, after lining a reframed redraw up to its render; a three-quarter where neither shows a face on
-       its eyes against the head frame's), the others on their outline and on following
+       its eyes against the head frame's; a front whose whole face was drawn a few millimetres off has the face moved back
+       into place), the others on their outline and on following
        the render's light and dark over the head (a side view can turn the head round with the shoulders in place); a
        second seed follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
        that fails twice is drawn again at 30 degrees, and failing that leaves its share of the face's skin to the front,
@@ -42,6 +43,11 @@ FRAME_EYE_MM = 12.0                 # and its eyes from the head frame's, when n
                                     # 5.8 to 8.3 mm, redraws that turned the face 15 mm and more)
 LINE_UP_SCALES, LINE_UP_ASPECT = (0.88, 1.12), 0.02     # how much larger or smaller a redraw may be framed, evenly
 LINE_UP_MIN = 0.3                   # the line-up's correlation; under it the redraw was drawn differently, not reframed
+FACE_SHIFT_MM = 6.0                 # a front redraw whose whole face sits up to this far off, eyes and mouth moved alike, has its
+                                    # face moved back into place (the edit model redraws the knight's face about 4 mm high on
+                                    # one seed; faces moved 7 mm and more were drawn differently)
+FACE_SHIFT_LEFT = 0.5               # what each mark may still miss after the move, as a share of its limit
+FACE_SHIFT_HOLD, FACE_SHIFT_FADE = 1.1, 2.0     # eye spacings from the face's middle: moved fully within, not at all beyond
 HAIR_OVER_FACE_MAX = 0.07           # share of the face's front that hair may cover
 CHIN = 1.9                          # eye spacings below eye height: hair is read above this only
 NECK_END = (1.9, 2.15)              # eye spacings below eye height: the bake fades out over this band
@@ -418,6 +424,31 @@ def line_up(picture: np.ndarray, render: mv.Render) -> tuple[np.ndarray, dict[st
     return np.clip(face.apply_alignment(picture, a), 0, 1), fit
 
 
+def shift_face(picture: np.ndarray, got: dict[str, Any], ref: dict[str, Any], mm: float
+               ) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """A front redraw that drew the face whole but a few millimetres off (eyes and mouth off by the same amount), with
+    the face moved onto ref's: the face and what is round it shift, fading out before the head's outline, which stays
+    where the render has it. None when the face is further off than FACE_SHIFT_MM, or its marks disagree on the move
+    (a face drawn differently, not moved)."""
+    import cv2  # noqa: PLC0415
+
+    src = np.vstack([got["eyes"], got["mouth"][None]])
+    dst = np.vstack([ref["eyes"], ref["mouth"][None]])
+    move = (dst - src).mean(0)
+    left = np.linalg.norm(dst - src - move, axis=1) * mm
+    if (np.linalg.norm(move) * mm > FACE_SHIFT_MM or max(left[:2]) > FACE_SHIFT_LEFT * EYE_MM
+            or left[2] > FACE_SHIFT_LEFT * MOUTH_MM):
+        return None
+    span = float(np.linalg.norm(dst[1] - dst[0]))
+    h, w = picture.shape[:2]
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    middle = dst.mean(0)
+    weight = 1.0 - face.smoothstep(FACE_SHIFT_HOLD * span, FACE_SHIFT_FADE * span, np.hypot(xs - middle[0], ys - middle[1]))
+    moved = cv2.remap(picture.astype(np.float32), xs - (move[0] * weight).astype(np.float32),
+                      ys - (move[1] * weight).astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return np.clip(moved, 0, 1).astype(picture.dtype), {"dx_mm": round(float(move[0] * mm), 1), "dy_mm": round(float(move[1] * mm), 1)}
+
+
 def hold_face(refs: dict[str, dict[str, Any]], got: dict[str, Any] | None, mm: float) -> dict[str, Any]:
     """check_face against each face it may hold (the placed head picture, the render it was drawn from): it passes on
     the first it holds, else the record of the nearest is kept."""
@@ -429,6 +460,21 @@ def hold_face(refs: dict[str, dict[str, Any]], got: dict[str, Any] | None, mm: f
         if best is None or _miss(r) < _miss(best):
             best = r
     return best if best is not None else check_face({}, None, mm)
+
+
+def _face_moved(picture: np.ndarray, result: dict[str, Any], refs: dict[str, dict[str, Any]],
+                mm: float) -> tuple[np.ndarray, dict[str, Any]]:
+    """A failed front redraw with its face moved onto the first face it may hold (shift_face) and checked again; the
+    picture and record as they were when no move holds."""
+    got = marks(picture)
+    for name, ref in refs.items():
+        moved = shift_face(picture, got, ref, mm) if got is not None else None
+        if moved is None:
+            continue
+        again = hold_face({name: ref}, marks(moved[0]), mm)
+        if again["ok"]:
+            return moved[0], {**again, "face_moved": moved[1], "before": {k: result.get(k) for k in ("eyes_off_mm", "mouth_off_mm", "held_to")}}
+    return picture, result
 
 
 def _miss(r: dict[str, Any]) -> float:
@@ -481,6 +527,8 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
                         picture, result = moved[0], again
                     else:
                         result["lined_up"] = {**moved[1], "ok": False}
+            if not result["ok"] and result.get("face_found") and spec.front:
+                picture, result = await asyncio.to_thread(_face_moved, picture, result, refs, render.mm_per_px)
         elif spec.front:
             result = {"ok": False, "why": "no face to compare with"}
         else:

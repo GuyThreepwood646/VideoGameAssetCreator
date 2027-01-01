@@ -308,6 +308,37 @@ def test_a_redraw_framed_larger_is_lined_up_before_its_check(monkeypatch):
     assert got is None and not tries[0]["ok"] and "lined_up" not in tries[0]
 
 
+def _face_moved_by(img, eyes=(0, 0), mouth=(0, 0)):
+    """_dotted's picture with the eyes and mouth drawn elsewhere on the same figure."""
+    out = img.copy()
+    out[52:69, 62:79], out[52:69, 178:195], out[192:209, 120:137] = 0.4, 0.4, 0.4
+    for (x, y), (dx, dy), col in (((70, 60), eyes, (0, 0, 1)), ((186, 60), eyes, (0, 0, 1)), ((128, 200), mouth, (1, 0, 0))):
+        out[y + dy - 4:y + dy + 5, x + dx - 4:x + dx + 5] = col
+    return out
+
+
+def test_a_front_whose_whole_face_sits_a_little_off_has_it_moved_back(monkeypatch):
+    img, mask = _dotted()
+    render = SimpleNamespace(image=img, mask=mask, mm_per_px=0.5)
+    monkeypatch.setattr(hb, "marks", _dot_marks)
+    monkeypatch.setattr(hb, "line_up", lambda picture, render: None)
+    front = hb.ViewSpec("front", None, "face", front=True)
+    high = _face_moved_by(img, (-4, -8), (-4, -8))              # 4.5 mm up and left: eyes 4.5 mm and mouth 4.5 mm off
+    draw, _ = _drawer([high])
+    got, tries = asyncio.run(hb.draw_view(front, render, draw, ""))
+    assert got is not None and tries[0]["ok"] and tries[0]["face_moved"] == {"dx_mm": 2.0, "dy_mm": 4.0}
+    assert tries[0]["before"]["eyes_off_mm"] == [4.5, 4.5] and max(tries[0]["eyes_off_mm"]) <= 1.0
+    assert np.abs(got[5:15] - high[5:15]).max() < 1e-6          # far from the face (the outline) nothing moves
+    far = _face_moved_by(img, (0, -14), (0, -14))               # 7 mm off: drawn differently, not moved
+    stretched = _face_moved_by(img, (0, -10), (0, 10))          # eyes up and mouth down: a different face
+    draw, _ = _drawer([far, stretched])
+    got, tries = asyncio.run(hb.draw_view(front, render, draw, ""))
+    assert got is None and not any("face_moved" in t for t in tries)
+    quarter = hb.ViewSpec("quarter_left", None, "face")         # three-quarters are not moved
+    draw, _ = _drawer([high, high])
+    assert asyncio.run(hb.draw_view(quarter, render, draw, ""))[0] is None
+
+
 def _specs(mesh, monkeypatch):
     pictures = {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=256), np.zeros((256, 256, 3)), None)}
     specs = hb.view_specs(FRAME, pictures)
