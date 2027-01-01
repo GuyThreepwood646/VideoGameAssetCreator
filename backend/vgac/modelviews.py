@@ -398,8 +398,12 @@ class Laydown:
         self.acc = np.zeros((len(atlas.idx), 3))
         self.wsum = np.zeros(len(atlas.idx))
 
-    def add(self, render: Render, picture: np.ndarray, mask: np.ndarray | None = None) -> float:
-        """Project one view (mask: the pixels that may paint, see cutout). Returns the share of texels it sees."""
+    def add(self, render: Render, picture: np.ndarray, mask: np.ndarray | None = None,
+            soften: Callable[[np.ndarray], np.ndarray] | None = None, power: float | None = None) -> float:
+        """Project one view (mask: the pixels that may paint, see cutout). soften, given the view's weight per texel,
+        returns a factor per texel that scales it (headbake fades a view out where it stops seeing); power replaces the
+        cosine's power for this view. Returns the share of texels it sees."""
+        power = self.power if power is None else power
         cam, n = render.camera, render.camera.size
         if picture.shape[:2] != (n, n):
             raise ValueError(f"the picture is {picture.shape[:2]}, its camera draws {n} pixels")
@@ -408,7 +412,7 @@ class Laydown:
         inside = face.erode(render.mask if mask is None else mask, self.edge_px)
         flat = picture.reshape(n * n, -1)
 
-        def part(s: slice) -> np.ndarray:
+        def weigh(s: slice) -> tuple[np.ndarray, np.ndarray]:
             # texel by texel, so the texels are worked by chunks on several threads (srcproject.by_chunks): the same numbers
             pos, nrm = a.pos[s], a.nrm[s]
             p, depth = cam.project(pos)
@@ -417,7 +421,9 @@ class Laydown:
             tol = 2.5 * (cam.scale / n) / np.maximum(np.abs(cos), 0.15)
             seen = ((p[:, 0] >= 0) & (p[:, 0] < n) & (p[:, 1] >= 0) & (p[:, 1] < n)
                     & (depth <= z[yi, xi] + tol) & (cos > self.cos_min))
-            w = np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** self.power, 0.0)
+            return np.where(seen & inside[yi, xi], np.clip(cos, 0, 1) ** power, 0.0), p
+
+        def lay(s: slice, w: np.ndarray, p: np.ndarray) -> np.ndarray:
             k = np.flatnonzero(w > 0)
             if len(k):
                 idx = k + (s.start or 0)  # each chunk adds to its own texels only
@@ -426,7 +432,12 @@ class Laydown:
             return w
 
         with sp.chunked():
-            w = sp.by_chunks(part, len(a.idx))
+            if soften is None:
+                w = sp.by_chunks(lambda s: lay(s, *weigh(s)), len(a.idx))
+            else:                               # the whole view's weights first, for soften to read; then laid
+                w = sp.by_chunks(lambda s: weigh(s)[0], len(a.idx))
+                w = w * soften(w)
+                sp.by_chunks(lambda s: lay(s, w[s], weigh(s)[1]), len(a.idx))
         return float((w > 0.05).mean())
 
     def apply(self, base: np.ndarray, region: np.ndarray | None = None,

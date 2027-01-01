@@ -366,3 +366,84 @@ def test_bake_matches_full_apply_reference(ball, monkeypatch):
 
     assert np.allclose(out, ref_out, atol=1e-5)
     assert info["texels_filled"] >= 0
+
+
+def _gap_bake(ball, monkeypatch, hair, fail="quarter_left"):
+    """Bake with the front drawing one colour and every other view another, one three-quarter failing."""
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+    real = hb.draw_view
+
+    async def draw_view(spec, render, draw, note):
+        if spec.name == fail:
+            return None, [{"seed": 11, "ok": False}]
+        return await real(spec, render, draw, note)
+
+    async def draw(name, render, prompt, seed):
+        col = np.array([0.5, 0.25, 0.1]) if name == "front" else np.array([0.9, 0.7, 0.6])
+        return np.where(render.mask[..., None], col, mv.GREY)
+
+    monkeypatch.setattr(hb, "draw_view", draw_view)
+    out, info = asyncio.run(hb.bake(mesh, atlas, _colour_tex(atlas, 0.2), hair, FRAME, specs, draw))
+    cam = {s.name: s.camera for s in specs}
+    return out.reshape(-1, 3)[atlas.idx], info, cam
+
+
+def test_the_front_takes_over_a_failed_three_quarters_skin(ball, monkeypatch):
+    mesh, atlas = ball
+    hair = np.zeros(len(atlas.idx), bool)
+    after, info, cam = _gap_bake(ball, monkeypatch, hair)
+    assert info["views"]["quarter_left"]["front_claims"] and "front_claims" not in info["views"]["quarter_right"]
+    front_cos = cam["front"].cos_to_camera(atlas.nrm, atlas.pos)
+    region = headframe.head_region(FRAME, atlas.pos) > 0.99
+
+    def share_of_front(quarter):       # where the quarter looks squarely and the front only at a slant
+        at = region & (cam[quarter].cos_to_camera(atlas.nrm, atlas.pos) > 0.9) & (front_cos > 0.35) & (front_cos < 0.6)
+        assert at.sum() > 20
+        return float(np.mean((0.9 - after[at, 0]) / 0.4))
+
+    assert share_of_front("quarter_left") > 0.5             # mostly the front's colour, not the side view's
+    assert share_of_front("quarter_right") < 0.3            # the quarter that held paints its own share, as before
+
+
+def test_the_front_leaves_the_hair_beside_a_failed_three_quarter_to_the_side_views(ball, monkeypatch):
+    mesh, atlas = ball
+    hair = atlas.pos[:, 1] > EYE_Y + 0.3 * S
+    after, _, cam = _gap_bake(ball, monkeypatch, hair)
+    with monkeypatch.context() as m:
+        m.setattr(hb, "GAP_CLAIM", 0.0)
+        before, _, _ = _gap_bake(ball, monkeypatch, hair)
+    front_cos = cam["front"].cos_to_camera(atlas.nrm, atlas.pos)
+    quarter_cos = cam["quarter_left"].cos_to_camera(atlas.nrm, atlas.pos)
+    gap = (headframe.head_region(FRAME, atlas.pos) > 0.99) & (quarter_cos > 0.75)
+    deep_hair = gap & (atlas.pos[:, 1] > EYE_Y + 0.5 * S) & (front_cos < 0.6)
+    skin = gap & ~hair & (quarter_cos > 0.9) & (front_cos > 0.35) & (front_cos < 0.6)
+    assert deep_hair.sum() > 20 and skin.sum() > 20
+    assert np.abs(after[deep_hair] - before[deep_hair]).max() < 0.02
+    assert np.abs(after[skin] - before[skin]).mean() > 0.1
+
+
+def test_laydown_power_and_soften(ball):
+    mesh, atlas = ball
+    camera = face.Camera(np.array([0.0, EYE_Y, 0.0]), 0.0, 0.3, 128)
+    render = mv.render_view(mesh, _colour_tex(atlas, 0.5), camera)
+    picture = np.ones((128, 128, 3))
+    plain, flat, none = (mv.Laydown(atlas, power=6.0) for _ in range(3))
+    plain.add(render, picture)
+    flat.add(render, picture, power=0.0)
+    none.add(render, picture, soften=lambda w: np.zeros(len(w)))
+    seen = plain.wsum > 0
+    assert seen.any() and np.allclose(flat.wsum[seen], 1.0) and not none.wsum.any()
+
+
+def test_laydown_with_soften_of_one_gives_the_plain_numbers_chunk_by_chunk(ball, monkeypatch):
+    mesh, atlas = ball
+    monkeypatch.setattr(sp, "CHUNK", 4096)          # several chunks on the small test atlas
+    camera = face.Camera(np.array([0.0, EYE_Y, 0.0]), 30.0, 0.3, 128)
+    render = mv.render_view(mesh, _colour_tex(atlas, 0.5), camera)
+    picture = np.random.default_rng(1).random((128, 128, 3))
+    plain, soft = mv.Laydown(atlas, power=6.0), mv.Laydown(atlas, power=6.0)
+    plain.add(render, picture)
+    soft.add(render, picture, soften=lambda w: np.ones(len(w)))
+    assert len(atlas.idx) > 3 * 4096 and plain.wsum.any()
+    assert np.array_equal(plain.wsum, soft.wsum) and np.array_equal(plain.acc, soft.acc)
