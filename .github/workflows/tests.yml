@@ -13,10 +13,11 @@ on:
 permissions:
   contents: read
 
-# A new push to the same pull request (or branch) cancels the run that is still going.
+# A new push to the same pull request cancels the run that is still going. Each push to master or release gets
+# its own group and always finishes, so a merge that lands right behind another is not reported as a failed run.
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # This job is skipped in two cases. A pull request from the maintainer's own work (branch named claude/ or RTF_/, opened
