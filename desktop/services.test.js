@@ -44,4 +44,17 @@ sup.startBackend();
 fs.writeSync = realWrite;
 assert.strictEqual(spawned.length, 1);
 assert.strictEqual(spawned[0].env.VGAC_START_ENGINES, '1');
-console.log('services.test.js: ok');
+// An engine B the backend started and that is stopped later is not asked for again.
+require('./procs').findProcesses = async () => []; // no PowerShell here
+(async () => {
+  const b = new Supervisor(cfg);
+  let started = 0;
+  b.backendUp = true;
+  b.gpuSource = 'backend';
+  b.gpus = { b: { enabled: true, state: 'running', owned: true, canStart: true } };
+  await b._applyStartable('comfyB', { ok: true }, () => started++);
+  b.gpus.b.state = 'stopped';
+  await b._applyStartable('comfyB', { ok: false }, () => started++);
+  assert.strictEqual(started, 0);
+  console.log('services.test.js: ok');
+})().catch((e) => { console.error(e); process.exit(1); });

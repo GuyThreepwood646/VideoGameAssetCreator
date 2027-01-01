@@ -18,7 +18,7 @@ Contents:
 
 ## How the app is put together
 
-The app is four services on your own PC. The starter (`VGAC.exe`) starts one thing itself, the backend, and shows the state of all four in a small status window. The backend starts ComfyUI; once the backend is up, the starter asks it to start engine B if card B is on.
+The app is four services on your own PC. The starter (`VGAC.exe`) starts one thing itself, the backend, and shows the state of all four in a small status window. The backend starts ComfyUI: every card that is on and set up gets its engine when the app starts, and an engine you stopped starts again the next time the app starts.
 
 | Service | Address | What it does |
 |---|---|---|

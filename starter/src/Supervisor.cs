@@ -219,12 +219,14 @@ namespace Vgac.Starter
             if (ev != null) ev(r);
         }
 
-        // Once per run, when the backend is up and card b is on but ComfyUI B is not there: ask the backend to start it.
+        // Once per run, when the backend is up and card b is on but ComfyUI B was never there (an engine seen starting or
+        // running and later stopped, by the Stop button or the idle stop, stays stopped): ask the backend to start it.
         // The backend starts, owns and records the engine; this program never runs a ComfyUI itself.
         void MaybeStartB(StatusInputs i, bool backendUp)
         {
-            if (autoStartedB || !backendUp || i.ComfyBUp || !gpusFromBackend || !i.B.Enabled || !i.B.CanStart) return;
-            if (i.B.State == "starting" || i.B.State == "running") return;
+            if (autoStartedB || !backendUp || !gpusFromBackend || !i.B.Enabled) return;
+            if (i.ComfyBUp || i.B.State == "starting" || i.B.State == "running") { autoStartedB = true; return; }
+            if (!i.B.CanStart) return;
             autoStartedB = true;
             StartViaBackend("b");
         }

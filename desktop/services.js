@@ -253,7 +253,9 @@ class Supervisor extends EventEmitter {
       if (!res.ok) {
         let why = `HTTP ${res.status}`;
         try { why = (await res.json()).detail || why; } catch (_) { /* not JSON */ }
-        this._set(instance === 'b' ? 'comfyB' : 'comfyA', 'error', `The app could not start it: ${why}`);
+        const note = instance === 'b' && this.cfg.comfyB.startScript
+          ? '. The start script in the settings (desktop.comfyB.startScript) is no longer used' : '';
+        this._set(instance === 'b' ? 'comfyB' : 'comfyA', 'error', `The app could not start it: ${why}${note}`);
       }
       return res.ok;
     } catch (e) {
@@ -269,6 +271,8 @@ class Supervisor extends EventEmitter {
     const cfg = this.cfg[key];
     const ok = okFn ? okFn(r) : r.ok;
     const eng = key === 'comfyB' ? this.backendEngine('b') : { state: null, owned: false, canStart: false };
+    // An engine seen starting or running is not asked for again: one stopped later (Stop, idle stop) stays stopped.
+    if (key === 'comfyB' && (ok || eng.state === 'starting' || eng.state === 'running')) this.autoStarted.comfyB = true;
     if (ok) {
       const owned = this.isOwned(key);
       const outside = eng.owned ? 'Running (started by the app)' : 'Running (started outside this launcher, left alone on quit)';
