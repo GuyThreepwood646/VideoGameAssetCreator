@@ -73,7 +73,7 @@ export function engineText(g: Gpu): string {
     case 'failed':
       return `Could not start: ${g.last_error || 'no reason was given'}`
     default:
-      return g.can_start ? 'Not running. Starts by itself when a step needs it.' : 'Not running, and the app cannot start it.'
+      return g.can_start ? 'Not running. The app starts it again when a step needs it, or the next time the app starts.' : 'Not running, and the app cannot start it.'
   }
 }
 

@@ -18,7 +18,7 @@ run:
   --card names an off card, or --quiet is given with one off) it prints why
   and exits 75 without running the command. A cleanly stopped engine (state
   stopped) counts as free with an empty queue: its port is not answering,
-  and the app starts that engine itself when a job arrives. It then takes a lock file under
+  and the app starts that engine itself when a job arrives (and again at its next start). It then takes a lock file under
   bakeoff/cards/locks/, appends a claim line to bakeoff/cards/claims.jsonl,
   waits while free memory is under 12 GB, runs the command with stdout and
   stderr passed through, and releases the lock. If that card's queue is empty

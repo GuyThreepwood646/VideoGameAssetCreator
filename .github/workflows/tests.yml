@@ -132,3 +132,4 @@ jobs:
       - run: node desktop/appbridge.test.js
       - run: node desktop/machine.test.js
       - run: node desktop/movegate.test.js
+      - run: node desktop/services.test.js

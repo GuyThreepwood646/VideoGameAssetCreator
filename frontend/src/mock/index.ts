@@ -119,7 +119,7 @@ const GPU_INFO: Record<'a' | 'b', { gpu: string; url: string; possible: GpuKind[
   b: { gpu: 'RTX 3080', url: 'http://127.0.0.1:8189', possible: [...GPU_KINDS], vram_total_mb: 10240, note: 'The other card can take over everything this card does.' },
 }
 const gpuState: Record<'a' | 'b', MockGpu> = {
-  // Both engines are the app's: a was started when a step needed it, b starts with its next step.
+  // Both engines are the app's: a is running, b is stopped and starts with its next step.
   a: { enabled: true, allowed: [...GPU_KINDS], free_after_job: false, engine: 'running', owned: true, idle: 0, last_error: '' },
   b: { enabled: true, allowed: [...GPU_KINDS], free_after_job: false, engine: 'stopped', owned: false, idle: 0, last_error: '' },
 }

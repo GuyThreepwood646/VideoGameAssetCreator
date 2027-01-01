@@ -709,7 +709,7 @@ export type Gpu = {
   keep_loaded_how?: 'app' | 'unsupported' | 'none'
   keep_loaded_flag?: string
   keep_loaded_applied?: boolean | null
-  // The card's ComfyUI: started by itself when a step needs it (when can_start), stopped only if the app started it
+  // The card's ComfyUI: started by itself with the app and when a step needs it (when can_start), stopped only if the app started it
   // (owned). "off" when the card is turned off in the app.
   state?: GpuEngineState
   owned?: boolean

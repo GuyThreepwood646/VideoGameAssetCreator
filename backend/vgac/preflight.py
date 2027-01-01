@@ -732,8 +732,8 @@ async def check_instance(settings: Settings, name: str, client: Any, disabled: s
             return [item(eng_id, "engines", eng_label, "fail", cp[0], cp[1], stages_here, tech,
                          f"instances.{name}.engine.comfy_dir")] + not_checked("the app has no ComfyUI to ask.")
         if starts:
-            return [item(eng_id, "engines", eng_label, "unknown", "Not running now; it starts when needed.", "",
-                         stages_here, tech)] + not_checked("the engine is not running; it starts when needed.")
+            return [item(eng_id, "engines", eng_label, "unknown", "Not running now; it starts with the app, or when a step needs it.", "",
+                         stages_here, tech)] + not_checked("the engine is not running; it starts with the app, or when a step needs it.")
         return [item(eng_id, "engines", eng_label, "unknown", "Not running now, and the app cannot start it.",
                      "On the System page, press Find or use my ComfyUI and press Use this one, so the app can start it.", stages_here,
                      tech)] + not_checked("the engine is not running.")

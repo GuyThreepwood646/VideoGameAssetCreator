@@ -40,7 +40,7 @@ The Python install is about 1 GB and takes a few minutes. `npm ci` takes under a
 | Frontend: type check and build | `cd frontend` then `npm run build` | under 10 seconds (it runs the type check first, then builds) |
 | Frontend: its own tests | `cd frontend` then `npm test` | a few seconds |
 | Starter (the .exe that starts the app) | `starter\build.cmd test` | about 1 minute |
-| Launcher (Electron) | `node desktop\appbridge.test.js`, `node desktop\machine.test.js` and `node desktop\movegate.test.js` | a second each |
+| Launcher (Electron) | `node desktop\appbridge.test.js`, `node desktop\machine.test.js`, `node desktop\movegate.test.js` and `node desktop\services.test.js` | a second each |
 
 Run the part you changed while you work, and all of them before you open a pull request. The backend run is long; if your change is small, run the files that cover it and say so in the pull request. A few backend tests skip on a machine without Blender or the downloaded animation packs. That is normal. A skip is not a failure, but a test that fails is.
 
