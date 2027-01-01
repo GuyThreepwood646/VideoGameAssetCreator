@@ -30,7 +30,15 @@ def test_wanted_only_for_people_on_the_bald_route_with_trellis():
 def test_head_build_is_off_unless_turned_on():
     for params in ({}, {"head_build": None}, {"head_build": False}):
         assert not headgraft.wanted("humanoid", params, True, "trellis")
+        assert not headgraft.wanted("humanoid", params, False, "trellis", "pixal3d")
     assert reference.stage_defaults("mesh").get("head_build") is None
+
+
+def test_wanted_with_the_four_view_builder_keeps_the_hair():
+    on = {"head_build": True}
+    assert headgraft.wanted("humanoid", on, False, "trellis", "pixal3d")  # hair built with the head, from four views
+    assert not headgraft.wanted("humanoid", on, False, "trellis", "trellis2")  # one haired crop built flat
+    assert not headgraft.wanted("quadruped", on, False, "trellis", "pixal3d")
 
 
 def test_crop_share_defaults_and_bounds():
@@ -68,6 +76,82 @@ def test_crop_refuses_a_picture_without_a_figure(tmp_path):
     Image.new("RGBA", (64, 64), (0, 0, 0, 0)).save(tmp_path / "empty.png")
     with pytest.raises(ValueError):
         headgraft.crop(tmp_path / "empty.png", tmp_path / "out.png")
+
+
+def _standing(path: Path, width: int, arms: bool, top: int = 100, height: int = 800) -> Path:
+    """A figure seen from one side, all views at one scale: a head 120 across, then a body `width` across, with arms
+    straight out at shoulder height when `arms` (a T pose seen from the front)."""
+    a = np.zeros((1024, 1024, 4), dtype=np.uint8)
+    yy, xx = np.mgrid[0:1024, 0:1024]
+    head = (xx - 500) ** 2 + (yy - (top + 60)) ** 2 < 60 ** 2
+    body = (np.abs(xx - 500) < width // 2) & (yy > top + 120) & (yy < top + height)
+    mask = head | body
+    if arms:
+        mask |= (np.abs(yy - (top + 150)) < 15) & (np.abs(xx - 500) < 480)
+    a[mask] = (200, 170, 150, 255)
+    Image.fromarray(a, "RGBA").save(path)
+    return path
+
+
+def _outline_box(path: Path) -> tuple[int, int]:
+    alpha = np.asarray(Image.open(path))[..., 3] > 127
+    ys, xs = np.where(alpha)
+    return int(ys.max() - ys.min() + 1), int(xs.max() - xs.min() + 1)
+
+
+def test_four_view_crops_keep_one_scale(tmp_path):
+    """The four-view graph frames each picture square on its outline's longer side: every crop's outline must be as
+    tall as the others and no wider than it is tall, whatever the view's width (a T pose from the front, a narrow
+    side), or the views would be built at different sizes."""
+    views = {"front": _standing(tmp_path / "f.png", 240, True), "left": _standing(tmp_path / "l.png", 90, False, top=104),
+             "back": _standing(tmp_path / "b.png", 240, True), "right": _standing(tmp_path / "r.png", 90, False, top=98)}
+    rec = headgraft.crop_views(views, tmp_path / "head", 0.26)
+    assert set(rec["views"]) == set(views)
+    boxes = {v: _outline_box(p) for v, p in rec["views"].items()}
+    heights = [h for h, _ in boxes.values()]
+    assert max(heights) - min(heights) <= 4, boxes
+    assert all(w <= h + 2 for h, w in boxes.values()), boxes
+    out = np.asarray(Image.open(rec["views"]["front"]))
+    assert out.shape == (1024, 1024, 4) and (out[out[..., 3] <= 127][:, :3] == 0).all()
+    assert rec["body_frame_px"] > rec["frame_px"] > 0
+
+
+def test_four_view_crops_refuse_an_empty_view(tmp_path):
+    views = {"front": _standing(tmp_path / "f.png", 240, True), "left": tmp_path / "l.png"}
+    Image.new("RGBA", (64, 64), (0, 0, 0, 0)).save(views["left"])
+    with pytest.raises(ValueError):
+        headgraft.crop_views(views, tmp_path / "head")
+
+
+def test_head_camera_angle_narrows_with_the_crop():
+    assert headgraft.head_fov(None, 300, 900) is None
+    assert headgraft.head_fov(40.0, 900, 900) == 40.0
+    narrow = headgraft.head_fov(40.0, 300, 900)
+    assert 13.0 < narrow < 14.0  # 2 atan(tan 20 / 3)
+    assert headgraft.head_fov(40.0, 1200, 900) == 40.0  # never wider than the whole figure's
+
+
+def test_hair_only_when_the_crown_is_not_skin():
+    skin = np.array([65.0, 14.0, 17.0])
+    lab = np.array([[20.0, 2.0, 3.0], [66.0, 13.0, 18.0], [70.0, 0.0, 2.0]])
+    assert headgraft.is_hair(lab, np.stack([skin, np.array([18.0, 2.0, 2.0])])).tolist() == [True, False, False]
+    assert not headgraft.is_hair(lab, np.stack([skin, skin])).any()  # a bald crown: no hair at all
+
+
+def test_head_of_a_four_view_head_build_is_its_top_share_whatever_its_units():
+    """face.find_head's width cap is in metres; a head build comes out about one unit tall, where the cap took a thin
+    band of hair at the crown for the head. The bald route keeps the capped head."""
+    rng = np.random.default_rng(1)
+    head = rng.normal(size=(400, 3)) * [0.2, 0.15, 0.2] + [0, 0.35, 0]
+    shoulders = rng.uniform([-0.6, -0.5, -0.15], [0.6, 0.0, 0.15], size=(400, 3))
+    verts = np.concatenate([head, shoulders])
+    h = headgraft._find_head(verts, headgraft.HEAD_MODEL_SHARE, whole_band=True)
+    top, bottom = verts[:, 1].max(), verts[:, 1].min()
+    assert abs(h.centre[1] - (top - 0.5 * headgraft.HEAD_MODEL_SHARE * (top - bottom))) < 1e-9
+    from vgac import face
+
+    capped = headgraft._find_head(verts, headgraft.HEAD_MODEL_SHARE)
+    assert np.allclose(capped.centre, face.find_head(verts, headgraft.HEAD_MODEL_SHARE).centre)
 
 
 # --- the flat-board check ---------------------------------------------------------------------------------------
@@ -236,6 +320,7 @@ def head_stage(tmp_path, monkeypatch):
     state = {"depth": [0.4], "graft": {"ok": True, "reason": None, "metrics": {"width_ratio": 0.97}}}
 
     async def fake_build(sc, name, n, seed, *a, dest=None, tag="", **k):
+        state["build_kw"] = k
         out = Path(dest)
         (out / "model.glb").write_text(f"head {seed}")
         Image.new("RGB", (8, 8)).save(out / "base_color.png")
@@ -246,8 +331,9 @@ def head_stage(tmp_path, monkeypatch):
     def fake_depth(_glb):
         return next(depths)
 
-    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir):
+    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir, same_frame=False):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
+        state["same_frame"] = same_frame
         g = dict(state["graft"])
         if g["ok"]:
             (Path(out_dir) / "graft.glb").write_text("graft")
@@ -260,7 +346,7 @@ def head_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(mesh_stage.headgraft, "depth_ratio", fake_depth)
     monkeypatch.setattr(mesh_stage, "finish_maps", lambda glb, maps, tex: {"atlas_used": 0.37})
 
-    def run():
+    def run(four: bool = False, body_fov: float | None = 40.0):
         nonlocal depths
         depths = iter(state["depth"])
         d = tmp_path / f"v{len(list(tmp_path.glob('v*')))}"
@@ -268,8 +354,13 @@ def head_stage(tmp_path, monkeypatch):
         (d / "model.glb").write_text("body glb")
         Image.new("RGB", (8, 8), (9, 9, 9)).save(d / "base_color.png")
         src = _figure(d / "bald.png")
+        views = None
+        if four:
+            views = {v: _standing(d / f"{v}.png", 240 if v in ("front", "back") else 90, v in ("front", "back"))
+                     for v in ("front", "left", "back", "right")}
         sc = _SC(d, {})
-        asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, 1024, True, 8, True, False))
+        asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, 1024, True, 8, True, False,
+                                           views=views, body_fov=body_fov if four else None))
         return sc
 
     return state, run
@@ -285,6 +376,26 @@ def test_joined_model_takes_the_body_builds_place(head_stage):
     assert sc.blender_calls == ["headjoin.py"]
     assert {"glb", "base_color", "body_glb", "head_glb", "head_input"} <= set(sc.registered)
     assert sc.version.params["head_build"] is True and sc.version.params["head_crop"] == headgraft.CROP_SHARE
+
+
+def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_frame(head_stage):
+    state, run = head_stage
+    sc = run(four=True, body_fov=40.0)
+    hb = sc.version.metrics["head_build"]
+    assert hb["used"] and hb["builder"] == "pixal3d" and hb["body_fov_deg"] == 40.0
+    assert 0 < hb["camera_fov_deg"] < 40.0  # narrowed to the crop
+    kw = state["build_kw"]
+    assert set(kw["views"]) == {"front", "left", "back", "right"} and kw["fov"] == hb["camera_fov_deg"]
+    assert state["same_frame"] is True
+    assert sc.registered["head_input"].name == "front_head.png"
+    assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
+
+
+def test_one_picture_head_is_built_as_before(head_stage):
+    state, run = head_stage
+    sc = run()
+    assert state["build_kw"].get("views") is None and state["build_kw"].get("fov") is None
+    assert state["same_frame"] is False and "builder" not in sc.version.metrics["head_build"]
 
 
 def test_a_flat_head_is_built_once_more_then_the_body_head_stays(head_stage):
