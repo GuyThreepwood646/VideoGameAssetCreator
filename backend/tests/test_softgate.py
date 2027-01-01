@@ -124,6 +124,14 @@ def test_a_hair_spot_on_the_head_keeps_its_old_rule_without_the_colour_test():
     assert "part of the body" in _decide("hair", {"on_body_part": 0.0, "on_back": 0.1, "hair_points": 30}, description="a baker")
 
 
+def test_a_word_that_is_absent_does_not_count():
+    for text in ("a ranger in a hooded-less tunic", "a hoodless ranger", "a knight with no hat", "a mage without a cloak", "hairless"):
+        assert not softgate.says(softgate.HAT, text) and not softgate.says(softgate.CAPE, text), text
+    assert softgate.says(softgate.HAT, "a wizard in a tall hat") and softgate.says(softgate.CAPE, "a hooded cloak")
+    assert _decide("hat tip", {}, description="a ranger in a hooded-less tunic") is not None
+    assert softgate.says(softgate.LONG_HAIR, "long auburn hair") and not softgate.says(softgate.LONG_HAIR, "no long hair, bald")
+
+
 def test_the_long_hair_and_cape_words():
     for words in ("long hair", "long wavy auburn hair", "hair down to her waist", "a braid", "a ponytail", "hair past her shoulders"):
         assert softgate.LONG_HAIR.search(words), words

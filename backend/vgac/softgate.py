@@ -47,6 +47,15 @@ LONG_HAIR = re.compile(r"\b(long|waist[- ]length|hip[- ]length|shoulder[- ]lengt
                        r"\W+(?:\w+\W+){0,3}?hair\b|\bhair\W+(?:\w+\W+){0,3}?(?:past|down|to|below)\W+(?:her|his|their|the)?\W*(?:shoulders?|waist|back|hips?)\b"
                        r"|\b(?:ponytail|braids?|plaits?|pigtails?)\b", re.I)
 CAPE = re.compile(r"\b(cape|cloak|cloaked|mantle|hood|hooded|shawl|poncho|scarf|robes?)\b", re.I)
+ABSENT = re.compile(r"\b(?:no|without)\s+\w+|\b\w+-?less\b", re.I)   # "no hat", "without a cape", "hooded-less", "hoodless"
+
+
+def says(words: re.Pattern[str], description: str | None) -> bool:
+    """Whether the description names one of the words as present: whole words only, and a word after "no" or "without",
+    or with "-less" or "less" on its end, is absent."""
+    return bool(words.search(ABSENT.sub(" ", description or "")))
+
+
 BACK_BONES = ("Spine1", "Spine2")   # what carries hair lying on the upper back
 # Weighted Lab gap (hair.lab_dist) between a back spot's surface and the crown hair. Measured on the library rigs
 # (bakeoff/hair-hanging/calibrate.py): real back hair 1.0 to 12.6, a bare back 14.1, a tunic 18 to 28.
@@ -208,15 +217,15 @@ def decide(spot: dict[str, Any], seen: dict[str, Any], *, allowed: list[str], bo
     metal, limit = seen.get("metal"), ARMOUR_SHARE if wears_armour else METAL_SHARE
     if metal is not None and metal >= limit:
         return f"{round(metal * 100)}% of the surface there is metal" + (" (the character wears armour)" if wears_armour else "")
-    if name == "hair" and not library_hair and not seen.get("hair_points") and not LONG_HAIR.search(description or ""):
+    if name == "hair" and not library_hair and not seen.get("hair_points") and not says(LONG_HAIR, description):
         return "no hair was found there"
-    if name == "hair" and (on_back or CAPE.search(description or "")):
+    if name == "hair" and (on_back or says(CAPE, description)):
         gap = seen.get("hair_colour_gap")      # a cloak or cape can hang where hair does: only hair's own colour passes
         if gap is None:
             return "the hair's colour there could not be compared with the hair on the head"
         if gap > HAIR_COLOUR_MAX:
             return "its colour does not match the hair on the head"
-    if name == "hat tip" and not HAT.search(description or ""):
+    if name == "hat tip" and not says(HAT, description):
         return "the description names no hat or hood"
     radius = (1 + SMOOTH) * float(spot["size"]) * height      # as far as the spot's fade runs
     if any(np.linalg.norm(np.subtract(p, spot["at"])) < radius for p in stiff_points):
