@@ -72,7 +72,7 @@ FACE_CORE = (0.55, 1.05, 1.5)       # eye spacings: ahead of the skull's centre 
                                     # is the face, which every redraw paints as drawn; outside (neck, ears, the sides and back
                                     # of the head) a redraw paints only skin on the model's skin and hair on its hair
 NECK_FROM = 1.0                     # eye spacings below eye height: outside the face, the neck from here down to where the
-                                    # head region ends (headframe.BELOW_IN to BELOW_OUT, so a new layout keeps all of it,
+                                    # head region ends (headframe.BELOW_IN to BELOW_OUT, which a new layout keeps,
                                     # blend_head) is painted afresh. The builder, the painter and the redraws
                                     # all leave it in bands (a high collar and the shadow under the chin in the pictures,
                                     # the redraws' own collar, ragged hair at the nape)
@@ -86,6 +86,7 @@ NECK_CLOTH_C, NECK_CLOTH_L = 8.0, 45.0  # and one painted this grey (Lab chroma 
                                     # a dark grey one is the neck in shadow
 NECK_HUE, NECK_CHROMA = 12.0, 10.0  # the builder coloured a neck texel near the face's skin hue (degrees) with this much colour
                                     # at least: a mark of darker skin passes, a scarf or collar of another colour does not
+CROWN_HAIR_SHARE = 0.5              # the hair map must find this much of the crown hair for hair's colour to be read there
 NECK_VOTE_M = 0.015                 # the neck is read over this much of the surface round each texel
 NECK_SHARE = (0.35, 0.65)           # and the share of neck round a texel over which the fresh paint fades in
 NECK_FILL_CELL_M, NECK_FILL_K = 0.003, 64   # the fresh paint is the mean of the face's skin (cheeks to jaw) at the 64
@@ -234,7 +235,7 @@ def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: hea
                 real: float) -> np.ndarray:
     """Per texel 0..1: how much of the neck's fresh skin paint it takes. The neck is found by its shape: below NECK_FROM,
     outside the face, within NECK_R of the skull's centre line and not facing in towards it, not hair by the hair map
-    unless it lies on the neck itself, and never of the crown's hair colour. Its colour also rules out clothing: the builder's must be of the skin's hue (it paints dark marks
+    unless it lies on the neck itself, and not of the crown's hair colour (when the crown has hair). Its colour also rules out clothing: the builder's must be of the skin's hue (it paints dark marks
     onto the neck, which pass; a scarf does not), and the pictures' must not be blue or light grey (a high collar or a
     metal rim the builder coloured as skin). Read as the share of neck round each texel, so the paint fades out towards
     the face, the hair and the clothing."""
@@ -248,12 +249,12 @@ def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: hea
     built = _lab(builder.reshape(-1, 3)[atlas.idx])
     skin_c = np.median(built[_cheeks(frame, pos)], 0)
     # long hair hanging beside the neck: the hair map reads hair down to the chin only, and red or brown hair has the
-    # skin's hue; hair's own colour (read at the crown) rules it out, unless the crown is bare. A dark mark on the neck
-    # as near the hair's colour stays as it was: better than skin painted over hair
+    # skin's hue; hair's own colour (read on the crown's hair) rules it out, unless the hair map finds the crown bare. A
+    # dark mark on the neck as near the hair's colour stays as it was: better than skin painted over hair
     crown = (pos[:, 1] > frame.eye_y + 0.9 * s) & (r < 2.4 * s)
-    hair_c = np.median(built[crown], 0) if crown.any() else skin_c
-    hanging = ((np.linalg.norm(built - hair_c, axis=1) < HAIR_LAB) if np.linalg.norm(hair_c - skin_c) > SKIN_LAB
-               else np.zeros(len(pos), bool))
+    haired = crown & hair
+    hanging = (np.linalg.norm(built - np.median(built[haired], 0), axis=1) < HAIR_LAB
+               if haired.sum() > CROWN_HAIR_SHARE * crown.sum() > 0 else np.zeros(len(pos), bool))
     hue = np.degrees(np.arctan2(built[:, 2], built[:, 1]) - np.arctan2(skin_c[2], skin_c[1]))
     skin_hued = (np.abs((hue + 180) % 360 - 180) < NECK_HUE) & (np.hypot(built[:, 1], built[:, 2]) > NECK_CHROMA)
     radial = np.stack([pos[:, 0] - frame.centre[0], np.zeros(len(pos)), pos[:, 2] - frame.centre[1]], 1)

@@ -731,6 +731,7 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
     builder[atlas.pos[:, 1] > EYE_Y + 0.9 * S] = BROWN_RGB   # the crown's hair
     painted = np.where(collar[:, None], BLUE_RGB, np.where(rim[:, None], [0.75, 0.75, 0.76], [0.5, 0.35, 0.3]))
     hair = tube & (below > 1.1) & (below < 1.3) & (np.abs(turn) > 150)   # hair painted on the nape itself: neck
+    hair |= pos[:, 1] > EYE_Y + 0.9 * S                      # the crown's hair, as the hair map finds it
     w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, hair, hb.real_scale(mesh))
     inner = lambda sel, m=0.012: sel & (EdgeShrink(pos, sel, m / hb.real_scale(mesh)))
     bare = within(1.6, 2.1, -75, -35)
@@ -740,7 +741,7 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
         assert inner(sel, 0.01).any() and w[inner(sel, 0.01)].max() < 0.1
     assert ring.any() and w[ring].max() < 0.05              # the inside of the collar faces in
     assert w[below < hb.NECK_FROM - 0.1].max() == 0.0 and w[below > headframe.BELOW_OUT].max() == 0.0
-    nape = hair & (np.abs(turn) > 160)
+    nape = hair & (np.abs(turn) > 160) & (below > 1.0)
     assert nape.any() and np.median(w[nape]) > 0.3
 
 
@@ -802,3 +803,23 @@ def test_the_bake_paints_the_neck_afresh_and_nothing_below_the_head(neck, monkey
     assert np.abs(flat[weight > 0.99] - SKIN_RGB).max() < 0.05      # the seen face's skin, all round the neck
     floor = atlas.pos[:, 1] < 0.1
     assert np.allclose(flat[floor], base.reshape(-1, 3)[atlas.idx][floor])
+
+
+def test_blonde_hair_hanging_beside_a_pale_neck_is_left_alone(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    blonde = np.array([0.85, 0.72, 0.45])                   # near the skin's colour (under SKIN_LAB), the skin's hue
+    crown = pos[:, 1] > EYE_Y + 0.9 * S
+    hanging = (below > 1.3) & (below < 2.1) & (turn > 100) & (turn < 160)
+    builder = np.where((crown | hanging)[:, None], blonde, SKIN_RGB)
+    painted = np.tile([0.7, 0.5, 0.42], (len(pos), 1))
+    inner = lambda sel: sel & EdgeShrink(pos, sel, 0.01 / hb.real_scale(mesh))
+    w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, crown, hb.real_scale(mesh))
+    assert inner(hanging).any() and w[inner(hanging)].max() < 0.1
+    bare = (below > 1.5) & (below < 2.0) & (turn > -60) & (turn < -20)
+    assert w[inner(bare)].min() > 0.9
+    bald = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, np.tile(SKIN_RGB, (len(pos), 1))), FRAME,
+                          np.zeros(len(pos), bool), hb.real_scale(mesh))
+    assert bald[inner(bare)].min() > 0.9                    # a bare crown: the skin is not taken for hair
