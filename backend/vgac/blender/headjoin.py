@@ -123,12 +123,14 @@ def _uv_on(g, uv, p):
     return (ua * w[0] + ub * w[1] + uc * w[2]) / n
 
 
-def drop_hidden(bm, uv):
+def drop_hidden(bm, uv, keep=()):
     """The head's faces nobody can see, deleted: a head build can come out as a thin shell whose inner wall lines
     the head and neck. headgraft keeps only the outer skin at the ring, so the inner wall would be left with an open
     edge over the ring for the filling below to cap. A head face (texture on the right half of the sheet) is hidden
     when the rays from just in front of it, along its normal and along each of the six axes, all hit the model.
-    Returns how many were deleted."""
+    With skin_fill only faces turned in toward the head's middle are inner wall (skin under hair faces out and is
+    kept: without it the hair's lower edge was closed by a flat cap that stood out at the nape), and `keep` (the
+    graft's strip) is never deleted. Returns how many were deleted."""
     import bmesh
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
@@ -139,9 +141,19 @@ def drop_hidden(bm, uv):
     eps = 1e-4 * (hi - lo).length
     axes = [Vector(d) for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
     hidden = []
+    keep = set(keep)
+    mid = None
+    if skin_fill:
+        head = [f.calc_center_median() for f in bm.faces if all(l[uv].uv.x > 0.5 for l in f.loops)]
+        if head:
+            mid = sum(head, Vector()) / len(head)
     for f in bm.faces:
-        if f.normal.length < 0.5 or not all(l[uv].uv.x > 0.5 for l in f.loops):
+        if f.normal.length < 0.5 or f in keep or not all(l[uv].uv.x > 0.5 for l in f.loops):
             continue
+        if mid is not None:
+            out = f.calc_center_median() - mid
+            if f.normal.x * out.x + f.normal.z * out.z > 0:
+                continue
         c = f.calc_center_median() + f.normal * eps
         if all(tree.ray_cast(c, d)[0] is not None for d in (f.normal, *axes)):
             hidden.append(f)
@@ -330,7 +342,7 @@ def close_shell(obj):
     bm.normal_update()
     if fill_nearest:
         _remember_source(bm, uv)
-    hidden = drop_hidden(bm, uv)
+    hidden = drop_hidden(bm, uv, bridge_faces or ())
     loose_faces = keep_largest(bm)
     bm.edges.ensure_lookup_table()
     before = sum(1 for e in bm.edges if e.is_boundary)
@@ -348,7 +360,9 @@ def close_shell(obj):
     bodies = [l for l in loops if not is_head(l[0])]
     rep = {"hidden_faces_dropped": hidden, "loose_faces_dropped": loose_faces, "open_edges_before": before, "head_loops": [len(l[0]) for l in heads][:8],
            "body_loops": [len(l[0]) for l in bodies][:8], "bridged": False}
-    if heads and bodies:
+    # (with skin_fill the graft's strip already joins the rings: what is left open on each side is a hole in that
+    # side's skin, and bridging a head hole to a body hole stood a flap out at the nape)
+    if heads and bodies and not skin_fill:
         try:
             res = bmesh.ops.bridge_loops(bm, edges=heads[0][0] + bodies[0][0], use_pairs=False, twist_offset=0)
             rep["bridged"] = bool(res.get("faces"))

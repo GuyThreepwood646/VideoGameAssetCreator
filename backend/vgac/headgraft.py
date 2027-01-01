@@ -56,6 +56,8 @@ RING_BINS = 36  # slices round the neck for the ring the two models are joined a
 TILTS = (0.0, 10.0, 20.0)  # degrees the ring's plane may rise toward the back (30 reached the hairline at the back)
 LEVELS = 9  # heights tried for the ring...
 RING_COVER = 0.9  # share of the slices round the axis a ring height must find surface in
+SINK_INSIDE = 0.9  # ... no wider there than this share of the body's ring at each angle
+NECK_SINK = 0.06  # four-view join at a collar: the head's neck runs on this far under the rim (share of top-to-chin)
 HAIR_AB_TOL = 12.0  # four-view join: hair under the chin is this close to the crown's hue (Lab a and b)
 HEAD_RING_LIFT = 0.75  # four-view join: the head's ring this share of the way from the cut up to the chin
 SKIN_NECK_WIDTH = 1.3  # four-view join: the neck itself is within this many times the neck's radius of its axis
@@ -976,7 +978,7 @@ def _zip(pb: np.ndarray, ph: np.ndarray, axis: tuple[float, float]) -> list[tupl
 
 def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarray, b_first: int, hv: np.ndarray,
            h_new: np.ndarray, h_first: int, axis: tuple[float, float],
-           patch: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+           patch: np.ndarray | None = None, sink: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The strip of triangles closing the gap between the body's ring and the head's ring: (vertices, body texture
     positions, faces), three vertices of its own per triangle (Blender joins them to the rings by position). Each
     triangle reads the body's texture through the whole body triangle (b_whole, per ring piece) that the ring piece it
@@ -986,7 +988,10 @@ def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarr
 
     With patch (three texture positions) every triangle reads that one small piece of texture instead: a plain
     tube of one colour (a four-view head's skin; positions on the head's half of the sheet are then the caller's to
-    place)."""
+    place). With sink (a height under the body's ring) the head's ring first runs straight down to that height, a
+    tube of the head's neck, and a funnel joins it out to the body's ring: where a collar stands off the neck the two
+    rings are far apart across and close in height, and one strip between them lay flat, standing out like a ruff;
+    the funnel is inside the collar."""
     lb = _ring_loop(bv, b_new, b_first)
     lh = _ring_loop(hv, h_new, h_first)
     if lb is None or lh is None:
@@ -996,10 +1001,26 @@ def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarr
     pb, ph = bv[loop_b], hv[loop_h]
     out_v, out_uv = [], []
     if patch is not None:
-        for tri in _zip(pb, ph, axis):
-            for c, (side, k) in enumerate(tri):
-                out_v.append(pb[k] if side == "b" else ph[k])
-                out_uv.append(patch[c])
+        pairs = [(pb, ph)]
+        if sink is not None:
+            pm = ph.copy()
+            pm[:, 1] = np.minimum(pm[:, 1], sink)
+            # inside the body's ring at every angle (where the collar hugs the neck the head's is the wider)
+            ab = np.arctan2(pb[:, 2] - axis[1], pb[:, 0] - axis[0])
+            rb = np.hypot(pb[:, 0] - axis[0], pb[:, 2] - axis[1])
+            o = np.argsort(ab)
+            am = np.arctan2(pm[:, 2] - axis[1], pm[:, 0] - axis[0])
+            rm = np.hypot(pm[:, 0] - axis[0], pm[:, 2] - axis[1])
+            lim = SINK_INSIDE * np.interp(am, ab[o], rb[o], period=2 * np.pi)
+            k = np.minimum(1.0, lim / np.maximum(rm, 1e-12))
+            pm[:, 0] = axis[0] + (pm[:, 0] - axis[0]) * k
+            pm[:, 2] = axis[1] + (pm[:, 2] - axis[1]) * k
+            pairs = [(pm, ph), (pb, pm)]
+        for lo, hi in pairs:
+            for tri in _zip(lo, hi, axis):
+                for c, (side, k) in enumerate(tri):
+                    out_v.append(lo[k] if side == "b" else hi[k])
+                    out_uv.append(patch[c])
         v = np.array(out_v)
         return v, np.array(out_uv), np.arange(len(v)).reshape(-1, 3)
     for tri in _zip(pb, ph, axis):
@@ -1486,7 +1507,8 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # or a torn dark band); other heads' read the body's
     patch = _skin_patch(huv2, h_faces[keep_h & front & is_skin(lab_h, kh["refs"][0]) & (hc[:, 1] < chin)]) \
         if same_frame else None
-    strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis, patch)
+    strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis, patch,
+                   (cut - NECK_SINK * H) if same_frame and rim is not None else None)
     if strip is None:
         return {"ok": False, "reason": "join", "metrics": metrics}
     s_v, s_uv, s_f = strip
