@@ -21,6 +21,8 @@ from .glb_compress import parse_glb
 
 SOFTNESS_PRESETS = {"off": 0.0, "subtle": 0.5, "bouncy": 1.0}
 SPOT_SOFTNESS = {"hat tip": 0.6, "hair": 0.7, "tail": 0.5, "belly": 0.6, "chest": 0.5, "seat": 0.5}
+HAIR_BACK_BAND = (0.68, 0.92)   # heights (share of the total) where hair lying on the back is looked for
+HAIR_BEHIND = 0.06              # how far behind the torso centre it reaches there, share of height (FLESH_DEPTH still applies)
 FLESH_DEPTH = 0.072  # minimum protrusion off torso midline (share of height)
 # A breast is measured against the chest wall, not the torso's middle (Nebel, fatty part modelling): how far each side
 # stands forward of the breastbone at the same height. Calibrated on the rigged humanoids of 2026-12-31: two with
@@ -117,15 +119,16 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
 
     found: list[tuple[float, dict[str, Any]]] = []
 
-    def _add_bulge(label: str, mask: np.ndarray, sign_z: float, kind: str = "flesh") -> None:
+    def _add_bulge(label: str, mask: np.ndarray, sign_z: float, kind: str = "flesh") -> bool:
+        """Adds the spot when the bulge is deep enough; says whether it did."""
         idx = np.flatnonzero(mask)
         if len(idx) < 10:
-            return
+            return False
         sub = pts[idx]
         proj = sign_z * (sub[:, 2] - cz)
         depth = float(np.percentile(proj, 98))
         if depth < FLESH_DEPTH * height:
-            return
+            return False
         top = sub[proj >= np.percentile(proj, 85)]
         center = top.mean(axis=0)
         pick = sub[np.linalg.norm(sub - center, axis=1).argmin()]
@@ -137,6 +140,7 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
             "size": round(size, 3),
             "softness": SPOT_SOFTNESS.get(label, 0.55),
         }))
+        return True
 
     # Belly: front torso between hips (0.48) and lower chest (0.64)
     belly_m = (t >= 0.48) & (t <= 0.64) & (pts[:, 2] > cz) & (np.abs(pts[:, 0] - cx) <= 0.70 * torso_w)
@@ -165,9 +169,15 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
                     "softness": SPOT_SOFTNESS["hat tip"],
                 }))
 
-    # Hair: rear head volume extending behind head centre (0.76 .. 0.92)
+    # Hair: rear head volume extending behind head centre (0.76 .. 0.92), as before. Only when that finds none, long hair
+    # lying on the upper back is looked for lower (HAIR_BACK_BAND, measured on the ranger: the hair reaches 0.065 to 0.075
+    # of the height behind the torso centre from 0.68 to 0.84). Looked for in both at once, the many back points would
+    # outweigh a bun or ponytail and pull its spot off the head. softgate decides whether it is hair.
     hair_m = (t >= 0.76) & (t <= 0.92) & (pts[:, 2] < cz - 0.08 * height) & (np.abs(pts[:, 0] - cx) <= 0.85 * torso_w)
-    _add_bulge("hair", hair_m, -1.0, "hanging")
+    if not _add_bulge("hair", hair_m, -1.0, "hanging"):
+        back_m = ((t >= HAIR_BACK_BAND[0]) & (t <= HAIR_BACK_BAND[1]) & (pts[:, 2] < cz - HAIR_BEHIND * height)
+                  & (np.abs(pts[:, 0] - cx) <= 0.85 * torso_w))
+        _add_bulge("hair", back_m, -1.0, "hanging")
 
     # Tail: slender midline protrusion extending far behind hips (0.30 .. 0.55)
     tail_m = (t >= 0.30) & (t <= 0.55) & (pts[:, 2] < cz - 0.16 * height) & (np.abs(pts[:, 0] - cx) <= 0.25 * torso_w)

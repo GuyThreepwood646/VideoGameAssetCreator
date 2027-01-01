@@ -152,6 +152,50 @@ def test_a_side_view_that_turned_the_head_round_gets_a_second_seed():
     assert got is turned and tries[0]["head_match"] is None
 
 
+def test_a_side_view_is_judged_on_the_head_and_shoulders_not_a_hand_at_the_edge():
+    n = 256
+    mask = np.zeros((n, n), bool)
+    mask[8:56, 8:56] = mask[56:150, 8:150] = True                   # the head and the shoulders
+    mask[200:250, 200:250] = True                                   # a raised hand at the picture's corner
+    img = np.where(mask[..., None], 0.5, mv.GREY) * np.ones(3)
+    img[8:56, 8:32], img[8:56, 32:56] = 0.1, 0.7
+    head = np.zeros((n, n), bool)
+    head[8:56, 8:56] = True
+    render = SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)
+    no_hand = img.copy()
+    no_hand[200:250, 200:250] = mv.GREY
+    assert not hb.check_outline(no_hand, mask)["ok"]                # the whole outline refuses it
+    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("side_left", None, "side"), render, _drawer([no_hand])[0], "",
+                                          head_px=head))
+    assert got is no_hand and tries[0]["outline"] >= mv.MIN_OUTLINE and tries[0]["head_match"] > 0.9
+    no_shoulder = img.copy()
+    no_shoulder[56:150, 80:150] = mv.GREY                           # an outline wrong beside the head still fails
+    assert asyncio.run(hb.draw_view(hb.ViewSpec("side_left", None, "side"), render, _drawer([no_shoulder] * 2)[0], "",
+                                    head_px=head))[0] is None
+    assert asyncio.run(hb.draw_view(hb.ViewSpec("back", None, "back"), render, _drawer([no_hand] * 2)[0], "",
+                                    head_px=head))[0] is None       # back and above keep the whole outline
+
+
+def test_the_side_outline_zone_is_in_millimetres_at_any_guide_size():
+    def scene(n, s):                                                # a head, shoulders and a hand 95 * s px from the head
+        mask = np.zeros((n, n), bool)
+        mask[8 * s:56 * s, 8 * s:56 * s] = mask[56 * s:100 * s, 8 * s:100 * s] = True
+        mask[8 * s:40 * s, 150 * s:180 * s] = True
+        img = np.where(mask[..., None], 0.5, mv.GREY) * np.ones(3)
+        head = np.zeros((n, n), bool)
+        head[8 * s:56 * s, 8 * s:56 * s] = True
+        no_hand = img.copy()
+        no_hand[8 * s:40 * s, 150 * s:180 * s] = mv.GREY
+        return mask, head, no_hand
+
+    mask, head, no_hand = scene(256, 1)                             # 2 mm a pixel: the hand is 190 mm out
+    assert hb.check_outline(no_hand, mask, head, 2.0)["ok"]
+    assert not hb.check_outline(no_hand, mask, head, 1.0)["ok"]     # at 1 mm a pixel it is 95 mm out, inside the zone
+    mask, head, no_hand = scene(2 * mv.SIZE, 2 * mv.SIZE // 256)    # a guide larger than the check size, read smaller
+    assert hb.check_outline(no_hand, mask, head, 2.0 * 256 / (2 * mv.SIZE))["ok"]
+    assert not hb.check_outline(no_hand, mask, head, 256 / (2 * mv.SIZE))["ok"]
+
+
 def test_the_side_views_say_which_way_the_face_looks():
     specs = {s.name: s for s in hb.view_specs(FRAME, {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=64), None, None)})}
     assert "left edge" in mv.head_prompt("side", "", specs["side_left"].where)
