@@ -188,6 +188,77 @@ def test_graft_without_the_crops_keeps_the_key_scale_and_the_body_chin(monkeypat
     assert abs(lo - (0.6 - headgraft.RING_LOW * 0.4)) < 1e-9 and abs(hi - (0.6 - headgraft.RING_HIGH * 0.4)) < 1e-9
 
 
+def _headjoin_funcs(*names):
+    """Functions of blender/headjoin.py that need no Blender, loaded on their own."""
+    import ast
+    path = Path(headgraft.__file__).parent / "blender" / "headjoin.py"
+    ns = {"np": np}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            exec(compile(ast.Module([node], []), str(path), "exec"), ns)
+    return ns
+
+
+def _raster_per_triangle(dst_uv, src_uv, tris, size):
+    out = {}
+    P = dst_uv * size - 0.5
+    for lp in tris:
+        x, y = P[lp, 0], P[lp, 1]
+        x0, x1 = max(0, int(np.floor(x.min()))), min(size - 1, int(np.ceil(x.max())))
+        y0, y1 = max(0, int(np.floor(y.min()))), min(size - 1, int(np.ceil(y.max())))
+        d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+        if x1 < x0 or y1 < y0 or abs(d) < 1e-12:
+            continue
+        for gy in range(y0, y1 + 1):
+            for gx in range(x0, x1 + 1):
+                l0 = ((y[1] - y[2]) * (gx - x[2]) + (x[2] - x[1]) * (gy - y[2])) / d
+                l1 = ((y[2] - y[0]) * (gx - x[2]) + (x[0] - x[2]) * (gy - y[2])) / d
+                b = np.clip([l0, l1, 1 - l0 - l1], 0, None)
+                if min(l0, l1, 1 - l0 - l1) >= -0.05:
+                    b = b / b.sum()
+                    out[(gy, gx)] = b @ src_uv[lp]  # a later triangle wins
+    return out
+
+
+def test_headjoin_raster_in_batches_matches_one_triangle_at_a_time():
+    raster = _headjoin_funcs("raster")["raster"]
+    rng = np.random.default_rng(3)
+    corners = rng.random((60, 2)) * 0.9 + 0.05
+    tris = [[i, (i + 7) % 60, (i + 19) % 60] for i in range(60)] + [[0, 0, 1]]  # crossing triangles and a flat one
+    dst = corners[np.array(tris).reshape(-1)]
+    src = rng.random(dst.shape)
+    loops = np.arange(dst.shape[0]).reshape(-1, 3)
+    rows, cols, su, sv, tri_of, bary = raster(dst, src, loops, 48)
+    got = {}
+    for r, c, u, v in zip(rows, cols, su, sv):
+        got[(r, c)] = np.array([u, v])
+    want = _raster_per_triangle(dst, src, loops, 48)
+    assert got.keys() == want.keys()
+    assert max(np.abs(got[k] - want[k]).max() for k in want) < 1e-12
+    assert np.allclose(bary.sum(axis=1), 1.0) and (np.diff(tri_of) >= 0).all()
+
+
+def test_headjoin_grow_of_the_new_texels_matches_shifting_the_whole_map():
+    grow = _headjoin_funcs("_grow")["_grow"]
+    rng = np.random.default_rng(4)
+    img = rng.random((40, 40, 4)).astype(np.float32)
+    filled = rng.random((40, 40)) < 0.05
+    img[~filled] = 0
+    ref, f = img.copy(), filled.copy()
+    for _ in range(6):
+        acc = np.zeros_like(ref)
+        cnt = np.zeros(f.shape, dtype=np.float32)
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            ff = np.roll(np.roll(f, dy, axis=0), dx, axis=1)
+            acc += np.roll(np.roll(ref, dy, axis=0), dx, axis=1) * ff[..., None]
+            cnt += ff
+        new = ~f & (cnt > 0)
+        ref[new] = acc[new] / cnt[new][:, None]
+        f |= new
+    ref[~f] = ref[f].mean(axis=0)
+    assert np.array_equal(grow(img, filled, 6), ref)
+
+
 def test_head_camera_angle_narrows_with_the_crop():
     assert headgraft.head_fov(None, 300, 900) is None
     assert headgraft.head_fov(40.0, 900, 900) == 40.0
@@ -386,6 +457,7 @@ class _SC:
 
     async def blender(self, script, args, log_name=None, timeout=0):
         self.blender_calls.append(script)
+        self.blender_args = list(args)
         out = Path(args[1])
         out.write_text("joined glb")
         Image.new("RGB", (8, 8), (1, 2, 3)).save(out.parent / "base_color.png")
@@ -469,6 +541,7 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
     assert set(kw["views"]) == {"front", "left", "back", "right"} and kw["fov"] == hb["camera_fov_deg"]
     assert state["same_frame"] is True
     assert state["outline_px"] == (hb["crop"]["figure_px"], hb["crop"]["frame_px"])
+    assert "--fill-nearest" in sc.blender_args  # holes in a Pixal3D head's skin are filled from the nearest surface
     assert sc.registered["head_input"].name == "front_head.png"
     assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
 
@@ -479,6 +552,7 @@ def test_one_picture_head_is_built_as_before(head_stage):
     assert state["build_kw"].get("views") is None and state["build_kw"].get("fov") is None
     assert state["same_frame"] is False and "builder" not in sc.version.metrics["head_build"]
     assert state["outline_px"] is None
+    assert "--fill-nearest" not in sc.blender_args
     assert sc.frees == 0
 
 
