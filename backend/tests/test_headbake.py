@@ -216,6 +216,29 @@ def _dot_marks(img):
     return {"eyes": eyes, "mouth": np.array([xs.mean(), ys.mean()])}
 
 
+def test_a_three_quarter_with_no_face_to_hold_to_is_held_to_the_head_frames_eyes(monkeypatch):
+    render = _render()
+    frame_px = np.array([[20.0, 20.0], [40.0, 20.0]])
+    camera = SimpleNamespace(project=lambda pos: (frame_px, np.zeros(2)))
+    spec = hb.ViewSpec("quarter_left", camera, "face", eyes=np.zeros((2, 3)))
+    near, far = render.image.copy(), render.image.copy()
+    found = {id(near): {"eyes": frame_px + [6, 0], "mouth": np.array([30.0, 40.0])},
+             id(far): {"eyes": frame_px + [20, 0], "mouth": np.array([30.0, 40.0])}}
+    monkeypatch.setattr(hb, "marks", lambda img: found.get(id(img)))     # the render shows no face
+    monkeypatch.setattr(hb, "line_up", lambda picture, render: None)
+    draw, _ = _drawer([near])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
+    assert got is near and tries[0]["held_to"] == "head frame" and tries[0]["eyes_off_mm"] == [6.0, 6.0]
+    draw, _ = _drawer([far, render.image.copy()])           # the face turned away, then no face at all
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
+    assert got is None and tries[0]["eyes_off_mm"] == [20.0, 20.0] and not tries[1]["face_found"]
+    cropped = np.full_like(render.image, mv.GREY)           # eyes in place but the head not drawn: the outline fails
+    found[id(cropped)] = found[id(near)]
+    draw, _ = _drawer([cropped, near])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
+    assert got is near and not tries[0]["ok"] and "eyes_off_mm" not in tries[0] and tries[1]["outline"] >= mv.MIN_OUTLINE
+
+
 def test_a_redraw_framed_larger_is_lined_up_before_its_check(monkeypatch):
     img, mask = _dotted()
     render = SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)

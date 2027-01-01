@@ -10,7 +10,8 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
     3. Seven close-ups in order (front, two three-quarters, left, right, behind, above), each drawn from a model that
        already shows the earlier ones.
     4. The front and three-quarters are checked on eyes and mouth (against the placed head picture or the render they
-       were drawn from, after lining a reframed redraw up to its render), the others on their outline and on following
+       were drawn from, after lining a reframed redraw up to its render; a three-quarter where neither shows a face on
+       its eyes against the head frame's), the others on their outline and on following
        the render's light and dark over the head (a side view can turn the head round with the shoulders in place); a
        second seed follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
        that fails twice leaves its share of the face's skin to the front, as far as the front sees it.
@@ -35,6 +36,9 @@ from scipy.spatial import cKDTree
 from . import face, facemarks, headframe, imaging, lipmarks, modelviews as mv, srcproject as sp
 
 EYE_MM, MOUTH_MM = 4.0, 5.0         # how far a redraw's eyes and mouth may sit from where they belong
+FRAME_EYE_MM = 12.0                 # and its eyes from the head frame's, when no picture shows a face to hold it to (the
+                                    # frame's far eye sits up to 6 mm off a three-quarter's painted one; good redraws read
+                                    # 5 to 8 mm, redraws that turned the face 15 mm and more)
 LINE_UP_SCALES, LINE_UP_ASPECT = (0.88, 1.12), 0.02     # how much larger or smaller a redraw may be framed, evenly
 LINE_UP_MIN = 0.3                   # the line-up's correlation; under it the redraw was drawn differently, not reframed
 HAIR_OVER_FACE_MAX = 0.07           # share of the face's front that hair may cover
@@ -83,6 +87,7 @@ class ViewSpec:
     where: str = ""
     placed: HeadPicture | None = None
     front: bool = False
+    eyes: np.ndarray | None = None  # (2, 3) the head frame's eyes, for a face view that no picture gives a face to hold to
 
 
 Draw = Callable[[str, mv.Render, str, int], Awaitable[np.ndarray]]     # (view name, render, prompt, seed) -> redraw
@@ -147,9 +152,8 @@ def hair_texels(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, on_
         raise Skip("the head's colours could not be read")
     hair_c, skin_c = np.median(lab[crown], 0), np.median(lab[cheeks], 0)
     a = np.radians(frame.yaw_deg)
-    ahead_v, side_v = np.array([np.sin(a), 0.0, np.cos(a)]), np.array([np.cos(a), 0.0, -np.sin(a)])
-    mid = np.array([frame.centre[0], eye_y, frame.centre[1]]) + ahead_v * headframe.BACK * s
-    near_eye = np.minimum(np.linalg.norm(pos - mid - side_v * s / 2, axis=1), np.linalg.norm(pos - mid + side_v * s / 2, axis=1)) < EYE_REACH * s
+    eyes = frame_eyes(frame)
+    near_eye = np.minimum(np.linalg.norm(pos - eyes[0], axis=1), np.linalg.norm(pos - eyes[1], axis=1)) < EYE_REACH * s
     raw = ((on_head > 0.3) & (np.linalg.norm(lab - hair_c, axis=1) < np.linalg.norm(lab - skin_c, axis=1))
            & ~(near_eye & (lab[:, 0] < FEATURE_L)) & (pos[:, 1] > eye_y - CHIN * s))
     head = np.nonzero(on_head > 0.3)[0]
@@ -160,6 +164,14 @@ def hair_texels(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, on_
     hair = np.zeros(len(lab), bool)
     hair[head] = vote > 0.5
     return hair
+
+
+def frame_eyes(frame: headframe.HeadFrame) -> np.ndarray:
+    """(2, 3) where the head frame puts the eyes."""
+    a, s = np.radians(frame.yaw_deg), frame.spacing
+    ahead_v, side_v = np.array([np.sin(a), 0.0, np.cos(a)]), np.array([np.cos(a), 0.0, -np.sin(a)])
+    mid = np.array([frame.centre[0], frame.eye_y, frame.centre[1]]) + ahead_v * headframe.BACK * s
+    return np.array([mid - side_v * s / 2, mid + side_v * s / 2])
 
 
 def _cheeks(frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
@@ -300,10 +312,11 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
     quarters = [(n, p) for n, p in sorted(pictures.items()) if n != sp.HEAD_VIEW][:2]
     specs = [ViewSpec("front", front.camera, "face", placed=front, front=True)]
     turns = [float((p.camera.yaw_deg - yaw + 180) % 360 - 180) for _, p in quarters]
-    specs += [ViewSpec(n, p.camera, "face", placed=p) for n, p in quarters]
+    eyes = frame_eyes(frame)
+    specs += [ViewSpec(n, p.camera, "face", placed=p, eyes=eyes) for n, p in quarters]
     for name, turn in (("quarter_left", 45.0), ("quarter_right", -45.0)):
         if not any(t * turn > 0 for t in turns):
-            specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn, size=size), "face"))
+            specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn, size=size), "face", eyes=eyes))
     facing = ", the face looking towards the {} edge of the picture"
     specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90, size=size), "side", facing.format("left")),
               ViewSpec("side_right", mv.head_camera(frame, yaw - 90, size=size), "side", facing.format("right")),
@@ -314,9 +327,12 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
 
 
 def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> dict[str, Any]:
+    """The redraw's eyes and mouth against ref's; a ref with no mouth (the head frame) is held on the eyes, to its eye_mm."""
     if got is None:
         return {"face_found": False, "ok": False}
     eyes = [round(float(np.linalg.norm(a - b) * mm), 1) for a, b in zip(got["eyes"], ref["eyes"])]
+    if ref.get("mouth") is None:
+        return {"face_found": True, "eyes_off_mm": eyes, "ok": bool(max(eyes) <= ref.get("eye_mm", EYE_MM))}
     mouth = round(float(np.linalg.norm(got["mouth"] - ref["mouth"]) * mm), 1)
     return {"face_found": True, "eyes_off_mm": eyes, "mouth_off_mm": mouth, "ok": bool(max(eyes) <= EYE_MM and mouth <= MOUTH_MM)}
 
@@ -380,7 +396,7 @@ def hold_face(refs: dict[str, dict[str, Any]], got: dict[str, Any] | None, mm: f
 def _miss(r: dict[str, Any]) -> float:
     if not r.get("face_found"):
         return float("inf")
-    return max(max(r["eyes_off_mm"]) / EYE_MM, r["mouth_off_mm"] / MOUTH_MM)
+    return max(max(r["eyes_off_mm"]) / EYE_MM, r.get("mouth_off_mm", 0.0) / MOUTH_MM)
 
 
 async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: str,
@@ -388,21 +404,31 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
     """Redraw one view, a second seed after a failed check. The front and three-quarters are held to the eyes and mouth
     of the head picture as the painter placed it, or of the render of the model they were drawn from: the paint's face
     can sit a few millimetres from the picture's, and a redraw that keeps the render's face lays it back where the
-    render had it. A redraw that holds neither is lined up to the render (line_up) and checked again; the front must
-    have a face to compare with. The others are held to their outline and, given the head's pixels, to the head's
-    light and dark (head_match)."""
+    render had it. A redraw that holds neither is lined up to the render (line_up) and checked again. When neither
+    shows a face, a three-quarter is held to its outline and the head frame's eyes (to FRAME_EYE_MM), and the front
+    cannot be checked.
+    The others are held to their outline and, given the head's pixels, to the head's light and dark (head_match)."""
     prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
     refs: dict[str, dict[str, Any]] = {}
     if spec.kind == "face":
         placed = marks(spec.placed.picture) if spec.placed is not None else None
         drawn_from = marks(render.image)
         refs = {k: m for k, m in (("head picture", placed), ("render", drawn_from)) if m is not None}
+        if not refs and not spec.front and spec.eyes is not None:
+            # long hair can hide the face from the finder on the render; the outline alone does not test the face
+            p, _ = spec.camera.project(spec.eyes)
+            refs = {"head frame": {"eyes": np.array(sorted(tuple(e) for e in p[:, :2])), "mouth": None, "eye_mm": FRAME_EYE_MM}}
     tries: list[dict[str, Any]] = []
     for seed in mv.SEEDS:
         started = time.monotonic()
         picture = await draw(spec.name, render, prompt, seed)
-        if refs:
+        outline = check_outline(picture, render.mask) if "head frame" in refs else None
+        if outline is not None and not outline["ok"]:
+            result = outline                    # the head frame's eyes are a loose hold: the outline must pass too
+        elif refs:
             result = hold_face(refs, marks(picture), render.mm_per_px)
+            if outline is not None:
+                result["outline"] = outline["outline"]
             if not result["ok"] and result.get("face_found"):
                 moved = await asyncio.to_thread(line_up, picture, render)
                 if moved is not None:
