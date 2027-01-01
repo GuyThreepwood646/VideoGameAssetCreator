@@ -1079,6 +1079,13 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         metrics["scale_from"] = "crop"
     t = np.array([kb["centre_x"] - kh["centre_x"] * s, kb["top"] - kh["top"] * s, kb["tip_z"] - kh["tip_z"] * s])
     hv = head["verts"] * s + t
+    if metrics.get("scale_from") == "crop":
+        # the body's chin as the scaled head has it: the body build's own reading is the one the crops overruled (a
+        # high collar read as the chin), and the neck ring, the collar and the keep rules are all measured from it
+        chin = float(kh["chin_bottom"] * s + t[1])
+        metrics["body_chin_read"] = round(float(kb["chin_bottom"]), 5)
+        kb = {**kb, "chin_bottom": chin}
+        H = kb["top"] - chin
     width_ratio = (kh["head_width"] * s) / max(kb["head_width"], 1e-9)
     metrics.update(scale=round(float(s), 5), move=[round(float(x), 5) for x in t], width_ratio=round(float(width_ratio), 4))
     if not (WIDTH_RANGE[0] <= width_ratio <= WIDTH_RANGE[1]):
