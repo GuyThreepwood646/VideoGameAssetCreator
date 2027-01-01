@@ -9,8 +9,9 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
        bake is skipped, because the redraws cannot hold the eyes and mouth in place.
     3. Seven close-ups in order (front, two three-quarters, left, right, behind, above), each drawn from a model that
        already shows the earlier ones.
-    4. The front and three-quarters are checked on eyes and mouth, the others on their outline; a second seed follows a
-       fail and a view that fails twice is left out. A front that fails twice skips the bake.
+    4. The front and three-quarters are checked on eyes and mouth (against the placed head picture or the render they
+       were drawn from, after lining a reframed redraw up to its render), the others on their outline; a second seed
+       follows a fail and a view that fails twice is left out. A front that fails twice skips the bake.
     5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
        no view sees take the nearest painted colour.
 
@@ -32,6 +33,8 @@ from scipy.spatial import cKDTree
 from . import face, facemarks, headframe, imaging, lipmarks, modelviews as mv, srcproject as sp
 
 EYE_MM, MOUTH_MM = 4.0, 5.0         # how far a redraw's eyes and mouth may sit from where they belong
+LINE_UP_SCALES, LINE_UP_ASPECT = (0.88, 1.12), 0.02     # how much larger or smaller a redraw may be framed, evenly
+LINE_UP_MIN = 0.3                   # the line-up's correlation; under it the redraw was drawn differently, not reframed
 HAIR_OVER_FACE_MAX = 0.07           # share of the face's front that hair may cover
 CHIN = 1.9                          # eye spacings below eye height: hair is read above this only
 NECK_END = (1.9, 2.15)              # eye spacings below eye height: the bake fades out over this band
@@ -328,20 +331,66 @@ def check_outline(picture: np.ndarray, guide_mask: np.ndarray) -> dict[str, Any]
     return {"outline": outline, "ok": bool(outline >= mv.MIN_OUTLINE)}
 
 
+def line_up(picture: np.ndarray, render: mv.Render) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """The redraw scaled and moved onto the render it was drawn from, when the edit model framed it a little larger or
+    smaller (it sometimes redraws the head up to a tenth larger and higher). Found on the whole figure's detail (hair,
+    clothing and outline as well as the face), so the face is still checked on its own afterwards. None when the two
+    do not match well enough to say, or when the redraw already sits where the render does."""
+    a = face.align(picture, render.image, render.mask, scales=LINE_UP_SCALES, max_aspect=LINE_UP_ASPECT)
+    if a["score"] < LINE_UP_MIN:
+        return None
+    if max(abs(a["sx"] - 1), abs(a["sy"] - 1)) < 0.005 and np.hypot(a["tx"], a["ty"]) < 1.5 * picture.shape[0] / mv.SIZE:
+        return None
+    fit = {k: a[k] for k in ("sx", "sy", "tx", "ty", "score")}
+    return np.clip(face.apply_alignment(picture, a), 0, 1), fit
+
+
+def hold_face(refs: dict[str, dict[str, Any]], got: dict[str, Any] | None, mm: float) -> dict[str, Any]:
+    """check_face against each face it may hold (the placed head picture, the render it was drawn from): it passes on
+    the first it holds, else the record of the nearest is kept."""
+    best: dict[str, Any] | None = None
+    for name, ref in refs.items():
+        r = {**check_face(ref, got, mm), "held_to": name}
+        if r["ok"]:
+            return r
+        if best is None or _miss(r) < _miss(best):
+            best = r
+    return best if best is not None else check_face({}, None, mm)
+
+
+def _miss(r: dict[str, Any]) -> float:
+    if not r.get("face_found"):
+        return float("inf")
+    return max(max(r["eyes_off_mm"]) / EYE_MM, r["mouth_off_mm"] / MOUTH_MM)
+
+
 async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: str) -> tuple[np.ndarray | None, list[dict[str, Any]]]:
     """Redraw one view, a second seed after a failed check. The front and three-quarters are held to the eyes and mouth
-    of the head picture as the painter placed it (the model's own render when that picture has no face); the front must
-    have one to compare with. The others are held to their outline."""
+    of the head picture as the painter placed it, or of the render of the model they were drawn from: the paint's face
+    can sit a few millimetres from the picture's, and a redraw that keeps the render's face lays it back where the
+    render had it. A redraw that holds neither is lined up to the render (line_up) and checked again; the front must
+    have a face to compare with. The others are held to their outline."""
     prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
-    ref = None
+    refs: dict[str, dict[str, Any]] = {}
     if spec.kind == "face":
-        ref = (marks(spec.placed.picture) if spec.placed is not None else None) or marks(render.image)
+        placed = marks(spec.placed.picture) if spec.placed is not None else None
+        drawn_from = marks(render.image)
+        refs = {k: m for k, m in (("head picture", placed), ("render", drawn_from)) if m is not None}
     tries: list[dict[str, Any]] = []
     for seed in mv.SEEDS:
         started = time.monotonic()
         picture = await draw(spec.name, render, prompt, seed)
-        if ref is not None:
-            result = check_face(ref, marks(picture), render.mm_per_px)
+        if refs:
+            result = hold_face(refs, marks(picture), render.mm_per_px)
+            if not result["ok"] and result.get("face_found"):
+                moved = await asyncio.to_thread(line_up, picture, render)
+                if moved is not None:
+                    again = hold_face(refs, marks(moved[0]), render.mm_per_px)
+                    again["lined_up"] = moved[1]
+                    if again["ok"]:
+                        picture, result = moved[0], again
+                    else:
+                        result["lined_up"] = {**moved[1], "ok": False}
         elif spec.front:
             result = {"ok": False, "why": "no face to compare with"}
         else:

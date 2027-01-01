@@ -136,15 +136,70 @@ def test_the_front_needs_a_face_to_compare_with(monkeypatch):
     assert asyncio.run(hb.draw_view(hb.ViewSpec("quarter", None, "face"), render, draw, ""))[0] is not None
 
 
-def test_the_front_and_quarters_are_held_to_the_placed_head_picture(monkeypatch):
+def test_the_front_and_quarters_are_held_to_the_placed_head_picture_or_the_render(monkeypatch):
     render = _render()
     placed = hb.HeadPicture(None, np.zeros((64, 64, 3)), render.mask)
     here = {"eyes": np.array([[10.0, 10.0], [30.0, 10.0]]), "mouth": np.array([20.0, 30.0])}
     moved = {"eyes": here["eyes"] + [8, 0], "mouth": here["mouth"]}
-    monkeypatch.setattr(hb, "marks", lambda img: here if img is placed.picture else moved)
-    draw, _ = _drawer([render.image, render.image])
-    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", placed=placed, front=True), render, draw, ""))
+    redraw = render.image.copy()
+    spec = hb.ViewSpec("front", None, "face", placed=placed, front=True)
+
+    def marks_by(faces):
+        monkeypatch.setattr(hb, "marks", lambda img: next(m for pic, m in faces if img is pic or pic is None))
+
+    marks_by([(placed.picture, here), (render.image, here), (None, moved)])      # the redraw moved the face off both
+    draw, _ = _drawer([redraw, redraw])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
     assert got is None and tries[0]["eyes_off_mm"] == [8.0, 8.0]
+    marks_by([(placed.picture, here), (None, moved)])                           # the paint's face sits off the picture's
+    draw, _ = _drawer([redraw])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
+    assert got is redraw and tries[0]["held_to"] == "render"
+    marks_by([(placed.picture, moved), (render.image, moved), (None, here)])
+    draw, _ = _drawer([redraw, redraw])
+    assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is None
+
+
+def _dotted(n=256, seed=3):
+    """A figure with blotchy detail on grey, and two blue eyes and a red mouth far from the middle."""
+    rng = np.random.default_rng(seed)
+    img = np.full((n, n, 3), mv.GREY)
+    mask = np.zeros((n, n), bool)
+    mask[20:240, 30:226] = True
+    img[mask] = face.blur(rng.random((n, n)), 3)[mask][:, None] * [0.6, 0.5, 0.4] + 0.2
+    for (x, y), col in (((70, 60), (0, 0, 1)), ((186, 60), (0, 0, 1)), ((128, 200), (1, 0, 0))):
+        img[y - 4:y + 5, x - 4:x + 5] = col
+    return img, mask
+
+
+def _dot_marks(img):
+    blue = (img[..., 2] > 0.8) & (img[..., 0] < 0.3)
+    red = (img[..., 0] > 0.8) & (img[..., 2] < 0.3)
+    if blue.sum() < 4 or red.sum() < 4:
+        return None
+    ys, xs = np.nonzero(blue)
+    left = xs < xs.mean()
+    eyes = np.array([[xs[left].mean(), ys[left].mean()], [xs[~left].mean(), ys[~left].mean()]])
+    ys, xs = np.nonzero(red)
+    return {"eyes": eyes, "mouth": np.array([xs.mean(), ys.mean()])}
+
+
+def test_a_redraw_framed_larger_is_lined_up_before_its_check(monkeypatch):
+    img, mask = _dotted()
+    render = SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)
+    monkeypatch.setattr(hb, "marks", _dot_marks)
+    larger = face.scale_image(img, 1.08, 1.08, 0.0, 10.0, (128.0, 128.0))
+    draw, _ = _drawer([larger])
+    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", front=True), render, draw, ""))
+    assert got is not None and tries[0]["ok"] and abs(tries[0]["lined_up"]["sx"] - 1 / 1.08) < 0.02
+    assert np.abs(got[mask] - img[mask]).mean() < np.abs(larger[mask] - img[mask]).mean() / 2      # laid as lined up
+    other, _ = _dotted(seed=4)                                  # drawn differently: nothing to line up to
+    other[52:69, 62:79], other[52:69, 178:195], other[192:209, 120:137] = mv.GREY, mv.GREY, mv.GREY
+    other[52:61, 74:83] = other[52:61, 190:199] = (0, 0, 1)
+    other[196:205, 132:141] = (1, 0, 0)
+    draw, _ = _drawer([other, other])
+    got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", front=True), render, draw, ""))
+    assert got is None and not tries[0]["ok"] and "lined_up" not in tries[0]
 
 
 def _specs(mesh, monkeypatch):
