@@ -43,9 +43,10 @@ BONES = {"belly": _TORSO[:3] + _LEGS, "chest": _TORSO[1:] + ("LeftShoulder", "Ri
 HAT = re.compile(r"\b(hat|hood|hooded|cap|beanie|nightcap|toque|bonnet|jester)\b", re.I)
 # Hair that lies on the back is carried by the top spine bones, not the head, and the hair pass never marks it (it stops
 # at REACH_BELOW, hair.py), so the words say the hair is long and the colour says the spot is hair and not cloth.
-LONG_HAIR = re.compile(r"\b(long|waist[- ]length|hip[- ]length|shoulder[- ]length|flowing|braid|braids|braided|ponytail|plait|pigtails?)"
-                       r"\W+(?:\w+\W+){0,3}?hair\b|\bhair\W+(?:\w+\W+){0,3}?(?:past|down|to|below)\W+(?:her|his|their|the)?\W*(?:shoulders?|waist|back|hips?)\b"
-                       r"|\b(?:ponytail|braids?|plaits?|pigtails?)\b", re.I)
+_WORDS = r"(?:(?!with\b|and\b|in\b|on\b)\w+[ -]+){0,3}"     # a few plain words, never across a comma, "with" or "and"
+LONG_HAIR = re.compile(rf"\b(?:long|waist[- ]length|hip[- ]length|shoulder[- ]length|flowing|braided)[ -]+{_WORDS}hair(?:ed)?\b"
+                       rf"|\bhair\s+(?:\w+\s+){{0,2}}?(?:past|below|reaching|to)\s+(?:her\s+|his\s+|their\s+|the\s+)?(?:shoulders?|waist|hips?)\b"
+                       r"|\b(?:ponytails?|plaits?|pigtails?|locks)\b", re.I)
 CAPE = re.compile(r"\b(cape|cloak|cloaked|mantle|hood|hooded|shawl|poncho|scarf|robes?)\b", re.I)
 ABSENT = re.compile(r"\b(?:no|without)\s+(?:(?:a|an|the|any)\s+)?\w+|\b\w+-?less\b", re.I)   # "no hat", "without a cape", "hooded-less", "hoodless"
 
@@ -57,9 +58,11 @@ def says(words: re.Pattern[str], description: str | None) -> bool:
 
 
 BACK_BONES = ("Spine1", "Spine2")   # what carries hair lying on the upper back
-# Weighted Lab gap (hair.lab_dist) between a back spot's surface and the crown hair. Measured on the library rigs
-# (bakeoff/hair-hanging/calibrate.py): real back hair 1.0 to 12.6, a bare back 14.1, a tunic 18 to 28.
-HAIR_COLOUR_MAX = 13.5
+# Weighted Lab gap (hair.lab_dist) between the surface at a hair spot and the hair on the back of the head. Measured on
+# the library rigs (bakeoff/hair-hanging/calibrate.py): the hair of the ranger 8.9, of the swimwear woman 5.1 to 7.4;
+# the ranger's tunic 26 to 29, the swimwear woman's bikini and skin 11.4 to 13.6. So the margin is about 1 each way,
+# and a cloak or skin that happens to be hair-coloured passes: the description's hair words are the main evidence.
+HAIR_COLOUR_MAX = 10.0
 
 
 def sidecar_of(anim_glb: Path) -> Path:
@@ -123,20 +126,26 @@ class Evidence:
         self.bone = np.array(joints, dtype=object)[mesh.joints[np.arange(len(mesh.points)), mesh.weights.argmax(1)]]
         self.named = any(n.startswith("mixamorig") for n in joints)
         self.mid, self.scale = _box(self.points)
-        self.metal = self.centres = self.area = self.hair = self.lab = None
+        self.metal = self.centres = self.area = self.hair = self.lab = self.tnorm = None
         self.head = self.points[np.array([str(n).split(":")[-1] == "Head" for n in self.bone], dtype=bool)]
         textured_mesh = face.load_mesh(textured) if textured else None
-        if textured_mesh is not None and metallic:
+        if textured_mesh is not None:
             v, f = textured_mesh["verts"], textured_mesh["faces"]
             mid, scale = _box(v)
             v = (v - mid) / scale
-            uv = textured_mesh["uv"][f].mean(1) % 1
-            met = face.read_rgb(metallic)[..., 0]
-            h, w = met.shape
-            self.metal = met[np.clip((1 - uv[:, 1]) * h, 0, h - 1).astype(int), np.clip(uv[:, 0] * w, 0, w - 1).astype(int)]
+            if metallic:
+                uv = textured_mesh["uv"][f].mean(1) % 1
+                met = face.read_rgb(metallic)[..., 0]
+                h, w = met.shape
+                self.metal = met[np.clip((1 - uv[:, 1]) * h, 0, h - 1).astype(int), np.clip(uv[:, 0] * w, 0, w - 1).astype(int)]
             self.centres = cKDTree(v[f].mean(1))
-            self.area = np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-            self.lab = _triangle_colours(textured, textured_mesh)
+            cross = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+            self.area = np.linalg.norm(cross, axis=1)
+            self.tnorm = cross / np.maximum(self.area, 1e-18)[:, None]
+            try:
+                self.lab = _triangle_colours(textured, textured_mesh)
+            except Exception:  # noqa: BLE001 - an unreadable texture must not cost the other spots their evidence
+                log.warning("soft motion: the texture of %s could not be read", textured, exc_info=True)
             if hair_points:
                 try:
                     pts = np.asarray(json.loads(Path(hair_points).read_text(encoding="utf-8")), float).reshape(-1, 3)
@@ -152,19 +161,26 @@ class Evidence:
         return bool(at[2] < centre[2] and abs(at[0] - centre[0]) <= width)
 
     def hair_colour_gap(self, here: np.ndarray, reach: float) -> float | None:
-        """How far the surface colour round a point is from the crown hair (the scalp above the ears, on the Head bone),
-        in hair.lab_dist units; None when the colours cannot be read there."""
+        """How far the colour of the surface at a point is from the hair on the back of the head (the Head bone's rear
+        half from mid-height up), in hair.lab_dist units; None when the colours cannot be read there. The surface at the
+        point is the triangles within `reach` that face the way the point's own surface does, weighted by area, so the
+        far side of the body and layers under a cape are not read."""
         if self.lab is None or self.centres is None or len(self.head) == 0:
             return None
         top = self.head[:, 1]
-        scalp = (top >= top.min() + 0.6 * np.ptp(top)) & (self.head[:, 2] <= self.head[:, 2].mean())   # above the ears, not the face
-        crown_pts = (self.head[scalp] - self.mid) / self.scale
-        near_crown = self.centres.query(crown_pts, distance_upper_bound=0.01)[1]
-        crown = np.unique(near_crown[near_crown < len(self.lab)])
-        spot = self.centres.query_ball_point(here, reach)
-        if len(crown) < 5 or len(spot) < 5:
+        rear = (top >= top.min() + 0.5 * np.ptp(top)) & (self.head[:, 2] <= self.head[:, 2].mean())
+        near_head = self.centres.query((self.head[rear] - self.mid) / self.scale, distance_upper_bound=0.01)[1]
+        head_tris = np.unique(near_head[near_head < len(self.lab)])
+        ids = np.asarray(self.centres.query_ball_point(here, reach), dtype=int)
+        if len(head_tris) < 5 or len(ids) < 5:
             return None
-        return float(hair.lab_dist(np.median(self.lab[spot], axis=0), np.median(self.lab[crown], axis=0)))
+        close = ids[np.linalg.norm(self.centres.data[ids] - here, axis=1) < 0.4 * reach]
+        way = (self.tnorm[close if len(close) else ids] * self.area[close if len(close) else ids, None]).sum(0)
+        ids = ids[self.tnorm[ids] @ (way / max(np.linalg.norm(way), 1e-12)) > 0.5]
+        if len(ids) < 5:
+            return None
+        spot = np.average(self.lab[ids], axis=0, weights=self.area[ids] + 1e-18)
+        return float(hair.lab_dist(spot, np.median(self.lab[head_tris], axis=0)))
 
     def at(self, spot: dict[str, Any]) -> dict[str, Any]:
         at = np.asarray(spot["at"], float)
@@ -182,7 +198,7 @@ class Evidence:
                 out["on_back"] = round(sum(n in BACK_BONES for n in names) / len(names), 2)
                 out["behind_head"] = self.behind_head(at)
         here = (self.points[dist.argmin()] - self.mid) / self.scale
-        if self.centres is not None:
+        if self.centres is not None and self.metal is not None:
             shares = []
             for reach in (1, 1 + SMOOTH):      # the spot itself, then as far as its fade runs
                 ids = self.centres.query_ball_point(here, reach * radius / self.scale)
@@ -217,10 +233,13 @@ def decide(spot: dict[str, Any], seen: dict[str, Any], *, allowed: list[str], bo
     metal, limit = seen.get("metal"), ARMOUR_SHARE if wears_armour else METAL_SHARE
     if metal is not None and metal >= limit:
         return f"{round(metal * 100)}% of the surface there is metal" + (" (the character wears armour)" if wears_armour else "")
-    if name == "hair" and not library_hair and not seen.get("hair_points") and not says(LONG_HAIR, description):
+    supported = library_hair or bool(seen.get("hair_points"))
+    if name == "hair" and not supported and not says(LONG_HAIR, description):
         return "no hair was found there"
-    if name == "hair" and (on_back or says(CAPE, description)):
-        gap = seen.get("hair_colour_gap")      # a cloak or cape can hang where hair does: only hair's own colour passes
+    # Words alone, or a spot on the back, must also match the hair's colour: a cloak or bare skin can lie where hair does.
+    # On an unnamed rig (no bone names) only words can be the evidence, so the colour test always runs.
+    if name == "hair" and (on_back or not supported):
+        gap = seen.get("hair_colour_gap")
         if gap is None:
             return "the hair's colour there could not be compared with the hair on the head"
         if gap > HAIR_COLOUR_MAX:
