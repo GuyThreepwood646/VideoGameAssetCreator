@@ -42,6 +42,7 @@ FLAT_RATIO = 0.1  # depth over width under this: a flat board
 WIDTH_RANGE = (0.85, 1.15)  # the scaled head's width over the body head's (the knight: 0.97)
 BODY_SPAN = 0.2  # side camera for a full figure: the top fifth of its height (head, neck, collar)
 HEAD_SPAN = 0.7  # side camera for a head-and-shoulders build
+HEAD_MODEL_SHARE = 0.45  # the head's share of a head-and-shoulders build's height
 SKIN_AB_TOL = 11.0  # skin: within this colour distance (Lab a and b) of the nose's colour...
 SKIN_L_TOL = 30.0  # ...and this much lighter or darker (light and shade); pale skin and polished silver differ in colour
 # far more than in lightness (the live knight: skin 65, 14, 17 against silver about 70, 0, 2)
@@ -72,7 +73,7 @@ MIN_DROPPED = 30
 HEAD_FACES_SHARE = 0.5  # the head build's triangle target over the body's: the joined model stays near the target
 
 REASONS = {
-    "no_picture": "the bald picture has no figure to crop",
+    "no_picture": "the picture has no figure to crop",
     "flat": "it came out flat",
     "no_keys": "its chin or neck could not be found",
     "size": "it was a different size from the body's head",
@@ -83,11 +84,77 @@ REASONS = {
 }
 
 
-def wanted(category: str | None, params: dict[str, Any], bald_route: bool, engine: str) -> bool:
-    """Whether the 3D step builds the head on its own: TRELLIS, the bald route (hair from the library), a person, and
-    the version has turned it on (head_build true). Off by default until Clean up keeps the face it gives."""
-    return (engine == "trellis" and bald_route and (category or "") in CATEGORIES
-            and params.get("head_build") is True)
+def wanted(category: str | None, params: dict[str, Any], bald_route: bool, engine: str, builder: str = "trellis2") -> bool:
+    """Whether the 3D step builds the head on its own: a person, and the version has turned it on (head_build true),
+    with TRELLIS on the bald route (hair from the library; one crop of the bald picture) or with the four-view builder
+    (Pixal3D; four crops of the side views, hair built with the head). Off by default until a trial shows Clean up
+    keeps the face it gives."""
+    if (category or "") not in CATEGORIES or params.get("head_build") is not True or engine != "trellis":
+        return False
+    return builder == "pixal3d" or bald_route
+
+
+def crop_views(views: dict[str, Path], dest_dir: Path | str, share: float = CROP_SHARE,
+               size: int = CROP_SIZE) -> dict[str, Any]:
+    """The four-view head build's inputs: each step 2 view cropped to the same head-and-shoulders band, at one scale.
+
+    The four-view graph frames each picture by its own outline (ImageCropToMask, square on the longer side), so the
+    views keep one scale only when each crop's outline has the same height and is no wider than it is tall: the band is
+    `share` of the front figure's height in every view (the views are drawn at one scale), starting a little above
+    each view's own top, the figure running on past its bottom edge, and the sides cleared beyond half the outline's
+    height from the head's middle (the shoulders and arms of a T pose). Writes <view>_head.png in dest_dir. Returns
+    {views: {view: path}, boxes, figure_px, frame_px (the outline's height in the source pixels), body_frame_px (the
+    front's framed side for the whole-figure build)}. ValueError when a view has no figure."""
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    arrs = {v: np.asarray(Image.open(p).convert("RGBA")) for v, p in views.items()}
+    fa = arrs["front"][..., 3] > 127 if "front" in arrs else next(iter(arrs.values()))[..., 3] > 127
+    rows, cols = np.where(fa.any(axis=1))[0], np.where(fa.any(axis=0))[0]
+    if len(rows) < 20:
+        raise ValueError("no figure in the front picture")
+    fig = int(rows[-1] - rows[0])
+    h = max(8, int(share * fig))
+    above = int(0.05 * h)
+    side = int(h * 1.1)
+    frame = side - above  # the outline's height in every crop: from the head's top to the crop's bottom edge
+    out: dict[str, Path] = {}
+    boxes: dict[str, list[int]] = {}
+    for v, a in arrs.items():
+        alpha = a[..., 3] > 127
+        vr = np.where(alpha.any(axis=1))[0]
+        if len(vr) < 20:
+            raise ValueError(f"no figure in the {v} picture")
+        top = int(vr[0])
+        band = alpha[top: top + max(2, int(0.12 * fig))]
+        xs = np.where(band.any(axis=0))[0]
+        cx = int((xs[0] + xs[-1]) / 2)
+        x0, y0 = cx - side // 2, top - above
+        canvas = np.zeros((side, side, 4), dtype=np.uint8)
+        sx0, sy0 = max(0, x0), max(0, y0)
+        sub = a[sy0: y0 + side, sx0: x0 + side]
+        canvas[sy0 - y0: sy0 - y0 + sub.shape[0], sx0 - x0: sx0 - x0 + sub.shape[1]] = sub
+        keep = np.abs(np.arange(side) - side // 2) <= frame // 2
+        canvas[:, ~keep] = 0
+        canvas[canvas[..., 3] <= 127] = 0
+        im = Image.fromarray(canvas, "RGBA").resize((size, size), Image.LANCZOS)
+        o = np.asarray(im).copy()
+        o[o[..., 3] <= 127] = 0
+        out[v] = dest_dir / f"{v}_head.png"
+        Image.fromarray(o, "RGBA").save(out[v])
+        boxes[v] = [int(x0), int(y0), int(x0 + side), int(y0 + side)]
+    body_frame = int(max(fig, int(cols[-1] - cols[0])))
+    return {"views": out, "boxes": boxes, "figure_px": fig, "frame_px": int(frame), "body_frame_px": body_frame,
+            "share": round(float(share), 3)}
+
+
+def head_fov(body_fov: float | None, frame_px: int, body_frame_px: int) -> float | None:
+    """The four-view head build's camera angle (degrees, horizontal): the whole-figure build's, narrowed to the head
+    crop. Each view is framed square on its outline's longer side, so the crop sees frame_px of what the whole figure's
+    frame saw as body_frame_px: tan(half angle) scales by their ratio. None when the body's angle is not known."""
+    if body_fov is None or body_frame_px <= 0 or frame_px <= 0:
+        return None
+    t = np.tan(np.radians(float(body_fov)) / 2.0) * min(1.0, frame_px / body_frame_px)
+    return round(float(np.degrees(2.0 * np.arctan(t))), 2)
 
 
 def crop_share(params: dict[str, Any]) -> float:
@@ -189,6 +256,16 @@ def profile_keys(mask: np.ndarray, faces_left: bool, top_row: int | None = None)
 
 
 # --- colours -----------------------------------------------------------------------------------------------------
+def _find_head(verts: np.ndarray, head_share: float) -> face.Head | None:
+    """The head of a full figure (face.find_head), or of a head-and-shoulders build (head_share HEAD_MODEL_SHARE or
+    more): the top share as it is. face.find_head's width cap is in metres, for a raised arm beside a full figure's
+    head; a head build comes out in the builder's units (about one tall), so the cap took a thin band of hair at the
+    crown for the head and the colours read there were black (Pixal3D knight, 2026-12-31)."""
+    if head_share >= HEAD_MODEL_SHARE:
+        return face._head_band(verts, head_share)
+    return face.find_head(verts, head_share)
+
+
 def face_lab(mesh: dict[str, np.ndarray], tex: np.ndarray, faces: np.ndarray | None = None) -> np.ndarray:
     """Each triangle's texture colour at its middle, in Lab (UVs v up, as face.load_mesh gives them)."""
     f = mesh["faces"] if faces is None else faces
@@ -202,9 +279,11 @@ def face_lab(mesh: dict[str, np.ndarray], tex: np.ndarray, faces: np.ndarray | N
 def _nose(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: face.Camera, head: face.Head) -> tuple[int, int]:
     pos = face.interpolate(mesh["verts"], mesh["faces"], view["raster"])
     nz = face.find_nose(view["raster"]["z"], view["mask"], pos, cam, head)
-    if nz is not None:
-        return int(nz[0]), int(nz[1])
     S = cam.size
+    # only inside the window the fallback searches: a fringe standing out in front of the brow was taken for the nose
+    # (Pixal3D knight's bob), and the skin colour read there was the hair's
+    if nz is not None and 0.3 * S <= nz[1] <= 0.73 * S and 0.34 * S <= nz[0] <= 0.66 * S:
+        return int(nz[0]), int(nz[1])
     z = np.where(view["mask"], view["raster"]["z"], np.inf)
     sub = z[int(0.3 * S): int(0.73 * S), int(0.34 * S): int(0.66 * S)]
     iy, ix = np.unravel_index(int(np.argmin(sub)), sub.shape)
@@ -214,7 +293,7 @@ def _nose(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: face.Camera, h
 def colour_refs(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float) -> np.ndarray:
     """[skin, crown] in Lab: the nose (always skin; a cheek can sit in a fringe's shadow) and the top of the head (hair,
     or skin on a bald head), on a front render of the head."""
-    head = face.find_head(mesh["verts"], head_share)
+    head = _find_head(mesh["verts"], head_share)
     cam = face.head_camera(head, 0, 1024)
     view = face.render_view(mesh, tex, cam)
     nx, ny = _nose(view, mesh, cam, head)
@@ -238,6 +317,14 @@ def is_skin(lab: np.ndarray, skin: np.ndarray) -> np.ndarray:
     return (np.abs(lab[:, 0] - skin[0]) < SKIN_L_TOL) & (np.linalg.norm(lab[:, 1:] - skin[1:], axis=1) < SKIN_AB_TOL)
 
 
+def is_hair(lab: np.ndarray, refs: np.ndarray) -> np.ndarray:
+    """Hair: near the crown's colour and not skin, when the crown is clearly not skin (nothing on a bald head)."""
+    skin, crown = refs
+    if np.linalg.norm(crown - skin) <= 15.0:
+        return np.zeros(len(lab), dtype=bool)
+    return (np.linalg.norm(lab - crown, axis=1) < HAIR_TOL) & ~is_skin(lab, skin)
+
+
 def is_head_colour(lab: np.ndarray, refs: np.ndarray) -> np.ndarray:
     """Skin, or hair: skin (is_skin), or near the crown's colour when the crown is clearly not skin (lightness in full:
     dark hair and grey armour differ mostly in lightness)."""
@@ -251,7 +338,7 @@ def is_head_colour(lab: np.ndarray, refs: np.ndarray) -> np.ndarray:
 def side_keys(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float, span_share: float) -> dict[str, Any]:
     """Keystone heights in model units from a side render: top, tip, chin_bottom, neck, and tip_z (the nose tip's
     forward position), centre_x and head_width. The face's outline is read from skin pixels only."""
-    head = face.find_head(mesh["verts"], head_share)
+    head = _find_head(mesh["verts"], head_share)
     span = span_share * head.height * 1.1
     tgt = np.array([head.centre[0], head.top - 0.5 * span + 0.04 * span, head.centre[2]])
     cam = face.Camera(target=tgt, yaw_deg=90, scale=span, size=1024)
@@ -321,7 +408,7 @@ def facing_yaw(mesh: dict[str, np.ndarray], head_share: float) -> float:
     turn within 8 degrees of it under which the head's depth seen from the front is most nearly mirror-symmetric with
     the nose tip in the middle. A symmetry search alone was fooled: a bald head seen from the side is nearly
     symmetric front to back too."""
-    head = face.find_head(mesh["verts"], head_share)
+    head = _find_head(mesh["verts"], head_share)
     v = mesh["verts"]
     fc = v[mesh["faces"]].mean(axis=1)
     sel = mesh["faces"][fc[:, 1] > head.top - 0.8 * head_share * head.height]
@@ -931,9 +1018,12 @@ NEUTRAL = {"base_color": (0.5, 0.5, 0.5), "metallic": (0.0, 0.0, 0.0), "roughnes
            "normal": (0.5, 0.5, 1.0), "ao": (1.0, 1.0, 1.0)}
 
 
-def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps: dict[str, Path], out_dir: Path) -> dict[str, Any]:
+def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps: dict[str, Path], out_dir: Path,
+          same_frame: bool = False) -> dict[str, Any]:
     """The head model put on the body model. Writes <out_dir>/graft.glb (one mesh, UVs on the double sheet) and
-    <out_dir>/graft_<key>.png (the sheets). Returns {ok, reason (a REASONS key or None), glb, maps, metrics}."""
+    <out_dir>/graft_<key>.png (the sheets). Returns {ok, reason (a REASONS key or None), glb, maps, metrics}.
+    same_frame: both were built from the same views (the four-view head build), so the head is turned as the body is;
+    read from the head-and-shoulders alone, a turned head under a fringe was read 19 degrees off (Pixal3D knight)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     body = face.load_mesh(body_glb)
@@ -942,16 +1032,17 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         return {"ok": False, "reason": "join", "metrics": {"error": "a model has no texture layout"}}
     # both turned to face the front (a three-quarter picture builds a turned model); the result is turned back by the
     # body's own turn, so the body ends where it was built
-    body_yaw, head_yaw = facing_yaw(body, 0.13), facing_yaw(head, 0.45)
-    body_centre = face.find_head(body["verts"], 0.13).centre
+    body_yaw = facing_yaw(body, 0.13)
+    head_yaw = body_yaw if same_frame else facing_yaw(head, HEAD_MODEL_SHARE)
+    body_centre = _find_head(body["verts"], 0.13).centre
     body = {**body, "verts": _turned(body["verts"], body_yaw, body_centre)}
-    head = {**head, "verts": _turned(head["verts"], head_yaw, face.find_head(head["verts"], 0.45).centre)}
+    head = {**head, "verts": _turned(head["verts"], head_yaw, _find_head(head["verts"], HEAD_MODEL_SHARE).centre)}
     body["vnormals"] = face.smooth_normals(body["verts"], body["faces"])
     head["vnormals"] = face.smooth_normals(head["verts"], head["faces"])
     btex = face.read_rgb(body_maps["base_color"])
     htex = face.read_rgb(head_maps["base_color"])
     kb = side_keys(body, btex, 0.13, BODY_SPAN)
-    kh = side_keys(head, htex, 0.45, HEAD_SPAN)
+    kh = side_keys(head, htex, HEAD_MODEL_SHARE, HEAD_SPAN)
     need = ("top", "tip", "chin_bottom", "neck", "tip_z")
     metrics: dict[str, Any] = {"body_rows": kb["rows"], "head_rows": kh["rows"], "body_yaw": body_yaw, "head_yaw": head_yaw}
     if any(kb.get(n) is None for n in need) or any(kh.get(n) is None for n in ("top", "tip", "chin_bottom", "tip_z")):
@@ -1021,6 +1112,10 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         grow = 1.0 + 2.0 * np.clip((p[:, 1] - base) / max(chin - base, 1e-9), 0.0, 1.0)
         return np.hypot(p[:, 0] - axis[0], p[:, 2] - axis[1]) < r_cyl[k] * grow * widen
 
+    # hair crossing the ring (long hair on the back and shoulders): recorded, as the body's hair below the ring and the
+    # head's above it meet there; the share of the body's hair near the neck that lies under the ring
+    b_hair = is_hair(lab_all, kb["refs"]) & (np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < kb["head_width"])
+    metrics.update(hair_below_ring=round(float((b_hair & (bc[:, 1] < cut)).sum() / max(int(b_hair.sum()), 1)), 4))
     b_lo, b_hi = bv[bf_all][:, :, 1].min(axis=1), bv[bf_all][:, :, 1].max(axis=1)
     b_pairs = _face_pairs(bv, bf_all)
     # the body's ring: of the pieces of surface the plane crosses inside the cone, the one that is innermost round
@@ -1048,6 +1143,10 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     h_skin = h_out & _in_layer(hc, _inner_profile(hv, h_faces[h_out], ring_h, chin, axis, kb["head_width"], SHEET_BINS),
                                axis, SHEET_SLACK)
     keep_top = (~h_grey | front) & (hc[:, 1] > chin) & (h_lo >= ring_h)
+    # a haired head keeps the hair at the back of its neck under the chin down to the ring (a bob's back reaches below
+    # the chin; cut at the chin, the nape showed skin where the body's own hair was dropped); in front the body's own
+    # hair stays (the head's made a flap across the chin of long hair lying on the chest)
+    keep_top |= is_hair(lab_h, kh["refs"]) & ~front & cone(hc, ring_h, 2.0) & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     h_neck = cone(hc, ring_h, 2.0) & (~h_grey | h_inner) & h_skin & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     lab = _components(len(h_faces), h_pairs, h_neck | h_cross | keep_top)
     ring_labels = np.unique(lab[h_cross])
@@ -1080,6 +1179,10 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     neck_drop = drop_b & (b_lo >= cut)
     drop_b = ~tidy(bv, bf_all, ~drop_b, only_largest=False, region=near_cut) | neck_drop
     b_cross &= ~drop_b
+    h_hair = is_hair(lab_h, kh["refs"])
+    metrics.update(head_neck_faces=int((keep_h & (hc[:, 1] <= chin)).sum()), head_ring_faces=int(h_cross.sum()),
+                   hair_under_chin=round(float((h_hair & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4),
+                   hair_under_chin_front=round(float((h_hair & front & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4))
     metrics.update(cut_y=round(float(cut), 5), gap=round(gap, 5), body_faces=int(len(bc)),
                    body_faces_dropped=int(drop_b.sum()), head_faces=int(len(hc)), head_faces_kept=int(keep_h.sum()),
                    neck_radius=[round(float(x), 4) for x in r_in])

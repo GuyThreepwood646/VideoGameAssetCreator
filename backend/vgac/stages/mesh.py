@@ -521,8 +521,9 @@ async def _trellis(sc: StageContext, params: dict[str, Any]) -> None:
         sc.set_metrics(texture_match=kept.get("match"))  # the kept build's own, which a shape rebuild may have replaced
     if shape is not None:
         sc.set_metrics(shape_rebuild=shape)
-    if views is None and headgraft.wanted(sc.asset.category, params, hairlib.is_library(sc), "trellis"):
-        await _head_build(sc, params, src, int(kept["seed"]), target_faces, tex, upsample, remesh, padding, keep_normal, tex_steps)
+    if headgraft.wanted(sc.asset.category, params, hairlib.is_library(sc), "trellis", builder):
+        await _head_build(sc, params, src, int(kept["seed"]), target_faces, tex, upsample, remesh, padding, keep_normal, tex_steps,
+                          views=views, body_fov=(kept["metrics"].get("camera_fov_deg") if views is not None else None))
 
 
 # --- The shape gate: build again when the model is torn (WP-83, decision D23) -----------------------------------
@@ -597,7 +598,9 @@ async def _shape_gate(sc: StageContext, kept: dict[str, Any], build_again, tries
 
 # --- The head built on its own (vgac/headgraft.py, docs/HEAD-BUILD-PLAN.md) -------------------------------------
 # On the bald route for people, a second build from a head-and-shoulders crop of the bald picture gives the face real
-# brows, eyes, nose and lips; it is joined to the body at the neck and the two textures are baked into one
+# brows, eyes, nose and lips; with the four-view builder, a second Pixal3D build from the four side views cropped to the
+# head at one scale (the camera angle narrowed to the crop), hair and all. Either is joined to the body at the neck and
+# the two textures are baked into one
 # (blender/headjoin.py), so the model that leaves this step is one mesh with one texture, as before. Any failure keeps
 # the body's own head (files as built) and records why; the body build is kept in body/ when the join is used.
 HEAD_DIR = "head"
@@ -605,7 +608,10 @@ BODY_DIR = "body"
 
 
 async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed: int, target_faces: int, tex: int, upsample: int,
-                      remesh: bool, padding: int, keep_normal: bool, tex_steps: int = DEFAULT_TEX_STEPS) -> None:
+                      remesh: bool, padding: int, keep_normal: bool, tex_steps: int = DEFAULT_TEX_STEPS,
+                      views: dict[str, Path] | None = None, body_fov: float | None = None) -> None:
+    """views: the four side views of a four-view build (the head is built from them cropped, with the same builder);
+    body_fov: that build's camera angle, narrowed for the head crop (None: the head crop's own estimate)."""
     from ..jobs import JobCancelled
 
     t0 = time.time()
@@ -617,19 +623,33 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
     hdir.mkdir(parents=True, exist_ok=True)
     try:
         sc.progress(0.76, "Building the head on its own")
+        names: dict[str, str] | None = None
+        fov: float | None = None
         try:
-            rec["crop"] = await asyncio.to_thread(headgraft.crop, src, hdir / "head_input.png", share)
+            if views is not None:
+                cv = await asyncio.to_thread(headgraft.crop_views, views, hdir, share)
+                rec["crop"] = {k: v for k, v in cv.items() if k != "views"}
+                head_input = cv["views"]["front"]
+            else:
+                rec["crop"] = await asyncio.to_thread(headgraft.crop, src, hdir / "head_input.png", share)
+                head_input = hdir / "head_input.png"
         except ValueError:
             rec["reason"] = "no_picture"
             return
-        name = await sc.stage_input(hdir / "head_input.png", f"vgac_{sc.version.id[:8]}_head_in.png")
+        if views is not None:
+            names = {v: await sc.stage_input(p, f"vgac_{sc.version.id[:8]}_head_in_{v}.png") for v, p in cv["views"].items()}
+            name = names["front"]
+            fov = headgraft.head_fov(body_fov, cv["frame_px"], cv["body_frame_px"])
+            rec.update(builder="pixal3d", camera_fov_deg=fov, body_fov_deg=body_fov)
+        else:
+            name = await sc.stage_input(head_input, f"vgac_{sc.version.id[:8]}_head_in.png")
         # No target (no platform limit) leaves the head's build whole too; the 2000 floor is for a counted target only.
         head_faces = max(2000, int(target_faces * headgraft.HEAD_FACES_SHARE)) if target_faces else 0
         built = None
         tries: list[dict[str, Any]] = []
         for n, s in enumerate((seed, texcolour.try_seed(seed, 1))):
             res = await _trellis_build(sc, name, n, s, head_faces, tex, upsample, remesh, padding, keep_normal, None,
-                                       dest=hdir, tag="head", tex_steps=tex_steps)
+                                       dest=hdir, tag="head", tex_steps=tex_steps, views=names, fov=fov)
             ratio = await asyncio.to_thread(headgraft.depth_ratio, hdir / "model.glb")
             tries.append({"seed": s, "depth_ratio": ratio, "elapsed": res.get("elapsed")})
             if ratio is not None and ratio >= headgraft.FLAT_RATIO:
@@ -642,7 +662,8 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
             return
         sc.progress(0.79, "Joining the head to the body")
         body_maps = {k: sc.dir / f"{k}.png" for k in TEXTURE_KEYS if (sc.dir / f"{k}.png").is_file()}
-        g = await heavywork.to_thread(headgraft.graft, sc.dir / "model.glb", body_maps, hdir / "model.glb", built["maps"], hdir / "graft")
+        g = await heavywork.to_thread(headgraft.graft, sc.dir / "model.glb", body_maps, hdir / "model.glb", built["maps"], hdir / "graft",
+                                      views is not None)
         rec.update({k: v for k, v in g["metrics"].items() if not k.endswith("_rows")})
         if not g["ok"]:
             rec["reason"] = g["reason"]
@@ -682,7 +703,7 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
             sc.register(key, sc.dir / ("model.glb" if key == "glb" else f"{key}.png"))
         sc.register("body_glb", bdir / "model.glb")
         sc.register("head_glb", hdir / "model.glb")
-        sc.register("head_input", hdir / "head_input.png")
+        sc.register("head_input", head_input)
         rec["used"] = True
     except JobCancelled:
         raise
@@ -731,7 +752,7 @@ async def _trellis_build(sc: StageContext, name: str, n: int, seed: int, target_
     out = Path(dest) if dest is not None else sc.dir
     if tag:
         prefix = sc.prefix(tag if n == 0 else f"{tag}{n + 1}")
-        message = "TRELLIS.2 convert, the head on its own" + ("" if n == 0 else f", build {n + 1}")
+        message = ("Pixal3D four-view build" if views else "TRELLIS.2 convert") + ", the head on its own" + ("" if n == 0 else f", build {n + 1}")
         base, span = 0.76, 0.02
     else:
         prefix = sc.prefix() if n == 0 else sc.prefix(f"try{n + 1}")
