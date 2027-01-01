@@ -308,6 +308,51 @@ def test_a_redraw_framed_larger_is_lined_up_before_its_check(monkeypatch):
     assert got is None and not tries[0]["ok"] and "lined_up" not in tries[0]
 
 
+SMALL_FACE = ((100, 100), (156, 100), (128, 160))       # eyes and mouth of a face well inside _dotted's figure
+
+
+def _small_face(eyes=(0, 0), mouth=(0, 0)):
+    """_dotted's figure with a smaller face, its eyes and mouth moved by the given pixels."""
+    img, mask = _dotted()
+    img[52:69, 62:79], img[52:69, 178:195], img[192:209, 120:137] = 0.4, 0.4, 0.4
+    for (x, y), (dx, dy), col in zip(SMALL_FACE, (eyes, eyes, mouth), ((0, 0, 1), (0, 0, 1), (1, 0, 0))):
+        img[y + dy - 4:y + dy + 5, x + dx - 4:x + dx + 5] = col
+    return img, mask
+
+
+def test_a_front_whose_whole_face_sits_a_little_off_has_it_moved_back(monkeypatch):
+    import cv2
+    img, mask = _small_face()
+    render = SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)
+    monkeypatch.setattr(hb, "marks", _dot_marks)
+    monkeypatch.setattr(hb, "line_up", lambda picture, render: None)
+    front = hb.ViewSpec("front", None, "face", front=True)
+    high = _small_face((-2, -4), (-2, -4))[0]                  # 4.5 mm up and left, eyes and mouth alike
+    draw, _ = _drawer([high])
+    got, tries = asyncio.run(hb.draw_view(front, render, draw, ""))
+    assert got is not None and tries[0]["ok"] and (tries[0]["face_moved"]["dx_mm"], tries[0]["face_moved"]["dy_mm"]) == (2.0, 4.0)
+    assert tries[0]["before"]["eyes_off_mm"] == [4.5, 4.5] and max(tries[0]["eyes_off_mm"]) <= 1.0
+    core = np.ones(mask.shape, np.uint8)                        # beyond the fade round the eyes and mouth nothing moves,
+    cv2.fillPoly(core, [np.array(SMALL_FACE, np.int32)], 0)     # the figure's outline included
+    beyond = cv2.distanceTransform(core, cv2.DIST_L2, 5) > hb.FACE_SHIFT_FADE * 56 + 2
+    edge = mask & ~face.erode(mask, 2)
+    assert (beyond & mask).sum() > 20000 and np.abs(got[beyond] - high[beyond]).max() < 1e-6
+    assert np.abs(got[edge] - high[edge]).max() < 1e-6
+    far = _small_face((0, -7), (0, -7))[0]                      # more than a tenth of an eye spacing off: not moved
+    stretched = _small_face((0, -5), (0, 5))[0]                 # eyes up and mouth down: a different face
+    draw, _ = _drawer([far, stretched])
+    got, tries = asyncio.run(hb.draw_view(front, render, draw, ""))
+    assert got is None and not any("face_moved" in t for t in tries)
+    wide = img.copy()                                           # a move that would shift the outline is refused
+    monkeypatch.setattr(hb, "FACE_SHIFT_FADE", 3.0)
+    draw, _ = _drawer([high, high])
+    assert asyncio.run(hb.draw_view(front, SimpleNamespace(image=wide, mask=mask, mm_per_px=1.0), draw, ""))[0] is None
+    monkeypatch.setattr(hb, "FACE_SHIFT_FADE", 0.45)
+    quarter = hb.ViewSpec("quarter_left", None, "face")         # three-quarters are not moved
+    draw, _ = _drawer([high, high])
+    assert asyncio.run(hb.draw_view(quarter, render, draw, ""))[0] is None
+
+
 def _specs(mesh, monkeypatch):
     pictures = {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=256), np.zeros((256, 256, 3)), None)}
     specs = hb.view_specs(FRAME, pictures)
