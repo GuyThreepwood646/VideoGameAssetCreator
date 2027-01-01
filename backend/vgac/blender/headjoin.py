@@ -44,6 +44,9 @@ strip_faces = int(_common.opt("--strip", 0))
 # four-view head builds: the faces that fill holes take their texture texel by texel from the nearest point of the
 # surface as it came in, where a Pixal3D head's outer skin has small holes that its inner wall hid
 fill_nearest = _common.flag("--fill-nearest")
+# ... and where a filled or bridging face touches the head (or the strip, which the graft put on the head's half of
+# the sheet), from the nearest point of the head's side only: next to it the body's surface is a collar's dark inside
+skin_fill = fill_nearest and _common.flag("--skin-fill")
 SMOOTH_FACTOR = 0.5
 SMOOTH_STEPS = 3
 REPAIR_ROUNDS = 4
@@ -253,15 +256,27 @@ def _remember_source(bm, uv):
     SOURCE["uv"] = np.array([[tuple(l[uv].uv) for l in f.loops] for f in tris], dtype=np.float64)
     SOURCE["tree"] = BVHTree.FromPolygons([tuple(p) for p in SOURCE["co"].reshape(-1, 3)],
                                           [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(tris))])
+    if skin_fill:
+        head = np.flatnonzero(SOURCE["uv"][:, :, 0].mean(axis=1) >= 0.5)
+        SOURCE["head"] = head
+        SOURCE["head_tree"] = BVHTree.FromPolygons([tuple(p) for p in SOURCE["co"][head].reshape(-1, 3)],
+                                                   [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(head))])
 
 
-def _nearest_uv(points):
-    """Texture positions (on the incoming sheet) of the nearest points of the incoming surface to `points`."""
+def _nearest_uv(points, head_only=None):
+    """Texture positions (on the incoming sheet) of the nearest points of the incoming surface to `points` (where
+    head_only is set, of the head's side of it)."""
     from mathutils import Vector
     tree, co, tuv = SOURCE["tree"], SOURCE["co"], SOURCE["uv"]
     idx = np.empty(len(points), dtype=np.int64)
     loc = np.empty((len(points), 3))
     for i, p in enumerate(points):
+        if head_only is not None and head_only[i] and len(SOURCE.get("head", ())):
+            hit = SOURCE["head_tree"].find_nearest(Vector(p))
+            if hit[2] is not None:
+                idx[i] = SOURCE["head"][hit[2]]
+                loc[i] = tuple(hit[0])
+                continue
         hit = tree.find_nearest(Vector(p))
         idx[i] = hit[2] if hit[2] is not None else 0
         loc[i] = tuple(hit[0]) if hit[0] is not None else p
@@ -363,8 +378,15 @@ def close_shell(obj):
                 at.setdefault(l.vert, l[uv].uv.copy())
     mapped = 0
     fill_layer = bm.faces.layers.int.get(FILL_ATTR) if fill_nearest else None
+    head_verts = {v for f in old if f.is_valid and sum(l[uv].uv.x for l in f.loops) / len(f.loops) >= 0.5
+                  for v in f.verts} if skin_fill else set()
+    skin_faces = 0
     for f in new:
         f.select = True
+        if skin_fill and any(v in head_verts for v in f.verts):
+            f[fill_layer] = 2  # its texels from the nearest point of the head's side (laid out by _own_pieces)
+            skin_faces += 1
+            continue
         base = _body_face(f, old, uv)
         if base is not None:
             for l in f.loops:
@@ -385,6 +407,8 @@ def close_shell(obj):
         for l in f.loops:
             l[uv].uv = pick
     rep["strip_faces_mapped"] = mapped
+    if skin_fill:
+        rep["skin_fill_faces"] = skin_faces
     if fill_nearest:
         rep["fill_pieces"] = _own_pieces([f for f in new if f.is_valid and f[fill_layer]], old, uv)
     for f in bm.faces:
@@ -563,10 +587,12 @@ cache = {}
 fill_texels = {}
 fill_without = {}
 fills = np.zeros(len(me.polygons), dtype=bool)
+skin_fills = fills
 if fill_nearest and FILL_ATTR in me.attributes:
     fv = np.zeros(len(me.polygons), dtype=np.int32)
     me.attributes[FILL_ATTR].data.foreach_get("value", fv)
     fills = fv > 0
+    skin_fills = fv == 2
     me.attributes.remove(me.attributes[FILL_ATTR])
 loop_vert = np.empty(len(me.loops), dtype=np.int64)
 me.loops.foreach_get("vertex_index", loop_vert)
@@ -585,7 +611,7 @@ for key in ("base_color", "metallic", "roughness", "ao", "normal"):
             m = fills[r[4]]
             corners = vco[loop_vert[tris[r[4][m]]]]  # (n, 3 corners, xyz)
             points = (r[5][m][:, :, None] * corners).sum(axis=1)
-            nuv = _nearest_uv(points)
+            nuv = _nearest_uv(points, skin_fills[r[4][m]] if skin_fill else None)
             r[2][m], r[3][m] = nuv[:, 0], nuv[:, 1]
             fill_texels[size] = int(m.sum())
         cache[size] = r
