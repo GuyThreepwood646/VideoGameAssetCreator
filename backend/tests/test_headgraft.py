@@ -937,7 +937,7 @@ def test_neck_check_fails_a_long_open_edge_in_the_neck_band_and_passes_a_small_g
     ang = np.degrees(np.arctan2(c[:, 2], c[:, 0])) % 360
     band = (c[:, 1] > 0.4) & (c[:, 1] < 0.6)
     assert headgraft.neck_check(v, f, (0.0, 0.0), 0.3, 0.7, 3.0)["ok"]
-    # one face missing (a crumpled spot): a loop of three edges, passes
+    # two faces missing (a crumpled spot): a loop of a few edges, passes
     small = f[~(band & (ang > 100) & (ang < 110) & (np.arange(len(f)) % 2 == 0))]
     assert headgraft.neck_check(v, small, (0.0, 0.0), 0.3, 0.7, 3.0)["ok"]
     # a strip of the neck missing round a quarter of it (a ring piece not joined): fails

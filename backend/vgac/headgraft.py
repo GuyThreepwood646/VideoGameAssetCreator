@@ -912,7 +912,8 @@ def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tu
 
 
 def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
-    """The open edge loops of a mesh (vertices welded by position), as arrays of welded positions, longest first."""
+    """The open edge loops of a mesh (vertices welded by position): (welded positions, open edges) per connected run of
+    open edges, most edges first (loops touching at a corner count as one)."""
     _, inv = np.unique(np.round(verts, 7), axis=0, return_inverse=True)
     inv = inv.reshape(-1)
     f = inv[faces]
@@ -937,8 +938,9 @@ def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
             lab[max(ra, rb)] = min(ra, rb)
     ends = np.unique(one)
     roots = np.array([find(x) for x in ends])
-    loops = [pos[ends[roots == g]] for g in np.unique(roots)]
-    return sorted(loops, key=len, reverse=True)
+    edge_root = np.array([find(a) for a in one[:, 0]])
+    loops = [(pos[ends[roots == g]], int((edge_root == g).sum())) for g in np.unique(roots)]
+    return sorted(loops, key=lambda x: x[1], reverse=True)
 
 
 def neck_check(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float], lo: float, hi: float,
@@ -947,12 +949,14 @@ def neck_check(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float], 
     no open edge loop of LOOP_MAX edges or more there, most of its length in the band. The strip closes the ring, so a
     clean join leaves only small gaps (a few edges, where a build's surface is crumpled); a long one is a piece of the
     ring that was missed (the Blender join capped it flat: a fin) or a torn-off piece of the head build's neck.
-    Returns {ok, loops (lengths of the failing loops)}."""
+    Any long open edge there counts, not only ones at the ring: where long hair or a collar of the head build is cut
+    off in the band its hem shows torn (the ranger's long hair did), and the body's own head is the better result.
+    Returns {ok, loops (open edges of the failing loops)}."""
     bad = []
-    for lp in _open_loops(verts, faces):
+    for lp, n in _open_loops(verts, faces):
         inb = (lp[:, 1] > lo - 1e-9) & (lp[:, 1] < hi) & (np.hypot(lp[:, 0] - axis[0], lp[:, 2] - axis[1]) < near)
-        if len(lp) >= LOOP_MAX and inb.mean() > 0.5:
-            bad.append(int(len(lp)))
+        if n >= LOOP_MAX and inb.mean() > 0.5:
+            bad.append(n)
     return {"ok": not bad, "loops": bad}
 
 
@@ -1509,7 +1513,13 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     hv2[used_h, 2] = axis[1] + (p[:, 2] - axis[1]) * scale
     ratio = q
     metrics.update(neck_fit=[round(float(ratio.min()), 4), round(float(ratio.max()), 4)])
-    jaw = chin + JAW_SHARE * max(float(kb["tip"]) - chin, 0.0) if same_frame and kb.get("tip") is not None else None
+    jaw = None
+    if same_frame:
+        # the nose tip in the frame the cut and the chin are in: tilted, and levelled with the rim at the front
+        tip_t = _tilted_height(float(kb["tip"]), float(kb["tip_z"]), tilt, pivot)
+        if rim is not None:
+            tip_t -= float(_rim_shift(rim, np.array([[axis[0], 0.0, kb["tip_z"]]]))[0])
+        jaw = chin + JAW_SHARE * max(tip_t - chin, 0.0)
 
     # skin tone: the colour just over the head's ring against the body's own neck at the same height, per channel,
     # applied to the whole head (a head build's colour can drift as a whole, greyer or warmer than the body's, which
