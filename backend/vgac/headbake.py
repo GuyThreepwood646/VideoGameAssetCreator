@@ -10,8 +10,9 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
     3. Seven close-ups in order (front, two three-quarters, left, right, behind, above), each drawn from a model that
        already shows the earlier ones.
     4. The front and three-quarters are checked on eyes and mouth (against the placed head picture or the render they
-       were drawn from, after lining a reframed redraw up to its render), the others on their outline; a second seed
-       follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
+       were drawn from, after lining a reframed redraw up to its render), the others on their outline and on following
+       the render's light and dark over the head (a side view can turn the head round with the shoulders in place); a
+       second seed follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
        that fails twice leaves its share of the face's skin to the front, as far as the front sees it.
     5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
        no view sees take the nearest painted colour.
@@ -51,6 +52,9 @@ FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the hea
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
 HAIR_NEAR = 20.0                    # or this close (Lab) to the pictures' hair colour
 FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many eye spacings of an eye are the eye, not hair
+HEAD_MATCH_MIN = 0.4                # a side, back or above redraw's head must follow its render's light and dark this well
+                                    # (side redraws that turned the head round, face where the back of the hair is, read
+                                    # -0.14 to 0.01; redraws that keep the head read 0.73 and over)
 NO_EYES, NO_FRAME = "no eyes in the front head picture", "no front head picture was painted"
 HAIR_OVER_FACE = "hair over the face"
 FRONT_FAILED = "the front close-up did not hold the eyes and mouth"
@@ -297,8 +301,9 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
     for name, turn in (("quarter_left", 45.0), ("quarter_right", -45.0)):
         if not any(t * turn > 0 for t in turns):
             specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn, size=size), "face"))
-    specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90, size=size), "side"),
-              ViewSpec("side_right", mv.head_camera(frame, yaw - 90, size=size), "side"),
+    facing = ", the face looking towards the {} edge of the picture"
+    specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90, size=size), "side", facing.format("left")),
+              ViewSpec("side_right", mv.head_camera(frame, yaw - 90, size=size), "side", facing.format("right")),
               ViewSpec("back", mv.head_camera(frame, yaw + 180, size=size), "back", ", seen from directly behind"),
               ViewSpec("above", mv.head_camera(frame, yaw + 180, tilt=62.0, size=size, above_eyes=0.6), "back",
                        ", seen from above and behind")]
@@ -311,6 +316,25 @@ def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> di
     eyes = [round(float(np.linalg.norm(a - b) * mm), 1) for a, b in zip(got["eyes"], ref["eyes"])]
     mouth = round(float(np.linalg.norm(got["mouth"] - ref["mouth"]) * mm), 1)
     return {"face_found": True, "eyes_off_mm": eyes, "mouth_off_mm": mouth, "ok": bool(max(eyes) <= EYE_MM and mouth <= MOUTH_MM)}
+
+
+def head_match(picture: np.ndarray, guide: np.ndarray, head_px: np.ndarray) -> float | None:
+    """How closely the redraw's head follows the render's broad light and dark (correlation of blurred lightness over the
+    head's pixels). The outline check passes a side view that turned the head round while the shoulders stayed put,
+    which would lay the face over the back of the hair. None when either is too even to say."""
+    import cv2  # noqa: PLC0415
+
+    n = 256
+    def light(img: np.ndarray) -> np.ndarray:
+        small = cv2.resize(np.clip(img, 0, 1).astype(np.float32), (n, n), interpolation=cv2.INTER_AREA)
+        return cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB)[..., 0], (0, 0), 4)
+    m = cv2.resize(head_px.astype(np.float32), (n, n), interpolation=cv2.INTER_AREA) > 0.5
+    if m.sum() < 200:
+        return None
+    a, b = light(guide)[m], light(picture)[m]
+    if a.std() < 1.0 or b.std() < 1.0:
+        return None
+    return round(float(np.corrcoef(a, b)[0, 1]), 3)
 
 
 def check_outline(picture: np.ndarray, guide_mask: np.ndarray) -> dict[str, Any]:
@@ -352,12 +376,14 @@ def _miss(r: dict[str, Any]) -> float:
     return max(max(r["eyes_off_mm"]) / EYE_MM, r["mouth_off_mm"] / MOUTH_MM)
 
 
-async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: str) -> tuple[np.ndarray | None, list[dict[str, Any]]]:
+async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: str,
+                    head_px: np.ndarray | None = None) -> tuple[np.ndarray | None, list[dict[str, Any]]]:
     """Redraw one view, a second seed after a failed check. The front and three-quarters are held to the eyes and mouth
     of the head picture as the painter placed it, or of the render of the model they were drawn from: the paint's face
     can sit a few millimetres from the picture's, and a redraw that keeps the render's face lays it back where the
     render had it. A redraw that holds neither is lined up to the render (line_up) and checked again; the front must
-    have a face to compare with. The others are held to their outline."""
+    have a face to compare with. The others are held to their outline and, given the head's pixels, to the head's
+    light and dark (head_match)."""
     prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
     refs: dict[str, dict[str, Any]] = {}
     if spec.kind == "face":
@@ -383,6 +409,9 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
             result = {"ok": False, "why": "no face to compare with"}
         else:
             result = check_outline(picture, render.mask)
+            match = head_match(picture, render.image, head_px) if head_px is not None and result["ok"] else None
+            if match is not None:
+                result.update(head_match=match, ok=match >= HEAD_MATCH_MIN)
         tries.append({"seed": seed, "seconds": round(time.monotonic() - started, 1), **result})
         if result["ok"]:
             return picture, tries
@@ -493,9 +522,15 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         down.add(render, picture, mask, soften=soften, power=GAP_POWER)
         show()
 
+    def head_px(render: mv.Render) -> np.ndarray:
+        return render.mask & (_render_scalar(render.raster, region_tex) > 0.5)
+
+    region_tex = np.zeros((side, side), dtype=np.float64)
+    region_tex.ravel()[atlas.idx] = on_head
     for spec in specs:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
-        picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.")
+        picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.",
+                                         head_px=None if spec.kind == "face" else await asyncio.to_thread(head_px, render))
         record[spec.name] = {"tries": tries, "used": tries[-1]["seed"] if picture is not None else None}
         if picture is None:
             if spec.front:

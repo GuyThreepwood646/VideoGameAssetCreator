@@ -126,6 +126,32 @@ def test_a_failed_view_gets_a_second_seed_then_is_left_out():
     assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is None
 
 
+def test_a_side_view_that_turned_the_head_round_gets_a_second_seed():
+    n = 256
+    mask = np.zeros((n, n), bool)
+    mask[8:250, 8:250] = True
+    img = np.where(mask[..., None], 0.5, mv.GREY) * np.ones(3)     # the shoulders, the same in both
+    img[8:56, 8:32], img[8:56, 32:56] = 0.1, 0.8                    # the head: dark hair on the left, pale face on the right
+    head = np.zeros((n, n), bool)
+    head[8:56, 8:56] = True
+    render = SimpleNamespace(image=img, mask=mask, mm_per_px=1.0)
+    turned = img.copy()
+    turned[8:56, 8:32], turned[8:56, 32:56] = 0.8, 0.1              # the face drawn where the back of the hair is
+    spec = hb.ViewSpec("side_right", None, "side")
+    draw, seeds = _drawer([turned, render.image.copy()])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, "", head_px=head))
+    assert seeds == [11, 12] and tries[0]["outline"] >= mv.MIN_OUTLINE and tries[0]["head_match"] < 0
+    assert not tries[0]["ok"] and tries[1]["ok"] and tries[1]["head_match"] > 0.9 and got is not None
+    draw, _ = _drawer([turned])                             # without the head's pixels only the outline is read
+    assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is turned
+
+
+def test_the_side_views_say_which_way_the_face_looks():
+    specs = {s.name: s for s in hb.view_specs(FRAME, {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=64), None, None)})}
+    assert "left edge" in mv.head_prompt("side", "", specs["side_left"].where)
+    assert "right edge" in mv.head_prompt("side", "", specs["side_right"].where)
+
+
 def test_the_front_needs_a_face_to_compare_with(monkeypatch):
     render = _render()
     monkeypatch.setattr(hb, "marks", lambda img: None)
@@ -208,6 +234,7 @@ def _specs(mesh, monkeypatch):
     for s in specs:
         s.camera = face.Camera(s.camera.target, s.camera.yaw_deg, s.camera.scale, 256, s.camera.tilt_deg)
     monkeypatch.setattr(hb, "marks", lambda img: {"eyes": np.zeros((2, 2)), "mouth": np.zeros(2)})
+    monkeypatch.setattr(hb, "HEAD_MATCH_MIN", -1.0)        # flat-colour redraws have no light and dark to follow
     return specs
 
 
@@ -374,10 +401,10 @@ def _gap_bake(ball, monkeypatch, hair, fail="quarter_left"):
     specs = _specs(mesh, monkeypatch)
     real = hb.draw_view
 
-    async def draw_view(spec, render, draw, note):
+    async def draw_view(spec, render, draw, note, **kw):
         if spec.name == fail:
             return None, [{"seed": 11, "ok": False}]
-        return await real(spec, render, draw, note)
+        return await real(spec, render, draw, note, **kw)
 
     async def draw(name, render, prompt, seed):
         col = np.array([0.5, 0.25, 0.1]) if name == "front" else np.array([0.9, 0.7, 0.6])
