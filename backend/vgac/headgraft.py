@@ -99,6 +99,29 @@ def wanted(category: str | None, params: dict[str, Any], bald_route: bool, engin
     return builder == "pixal3d" or bald_route
 
 
+def _head_middle(alpha: np.ndarray, top: int, fig: int) -> float:
+    """The head's middle across a view: the outline's run through the crown, from 0.04 to 0.09 of the figure's
+    height under its top (the head from the brow to the mouth), widest on each side. The graph takes each crop's
+    middle as the same axis, so a hand raised beside the head, a hair tip or a pauldron in the head's band, apart from
+    the head, must not move it (they moved the knight's right view 20 px and its front 15 px, a tenth of the crop, and
+    the head built shallow front to back). Anything touching the head in those rows (a ponytail, a hood) still counts,
+    as before; the crown is taken to be the highest thing, as the crop's top already is."""
+    crown = np.where(alpha[top: top + 3].any(axis=0))[0]
+    cx = int(round(float(crown.mean())))
+    lefts, rights = [], []
+    for r in range(top + max(1, int(0.04 * fig)), min(alpha.shape[0], top + max(2, int(0.09 * fig)))):
+        row = alpha[r]
+        if not row[cx]:
+            continue
+        gap = np.where(~row[:cx])[0]
+        lefts.append(int(gap[-1]) + 1 if len(gap) else 0)
+        gap = np.where(~row[cx:])[0]
+        rights.append(cx + int(gap[0]) - 1 if len(gap) else len(row) - 1)
+    if not lefts:
+        return float(cx)
+    return (min(lefts) + max(rights)) / 2.0
+
+
 def crop_views(views: dict[str, Path], dest_dir: Path | str, share: float = CROP_SHARE,
                size: int = CROP_SIZE) -> dict[str, Any]:
     """The four-view head build's inputs: each step 2 view cropped to the same head-and-shoulders band, at one scale.
@@ -130,9 +153,7 @@ def crop_views(views: dict[str, Path], dest_dir: Path | str, share: float = CROP
         if len(vr) < 20:
             raise ValueError(f"no figure in the {v} picture")
         top = int(vr[0])
-        band = alpha[top: top + max(2, int(0.12 * fig))]
-        xs = np.where(band.any(axis=0))[0]
-        cx = int((xs[0] + xs[-1]) / 2)
+        cx = int(round(_head_middle(alpha, top, fig)))
         x0, y0 = cx - side // 2, top - above
         canvas = np.zeros((side, side, 4), dtype=np.uint8)
         sx0, sy0 = max(0, x0), max(0, y0)

@@ -41,6 +41,9 @@ maps_json = _common.opt("--maps", None)
 tex_size = int(_common.opt("--tex", 2048))
 padding_px = int(_common.opt("--padding", max(4, tex_size // 256)))
 strip_faces = int(_common.opt("--strip", 0))
+# four-view head builds: the faces that fill holes take their texture texel by texel from the nearest point of the
+# surface as it came in, where a Pixal3D head's outer skin has small holes that its inner wall hid
+fill_nearest = _common.flag("--fill-nearest")
 SMOOTH_FACTOR = 0.5
 SMOOTH_STEPS = 3
 REPAIR_ROUNDS = 4
@@ -236,17 +239,82 @@ def repair(bm, old, rep):
         rep["repair_rounds"] = n + 1
 
 
+FILL_ATTR = "vgac_fill"
+SOURCE = {}
+
+
+def _remember_source(bm, uv):
+    """The surface as it came in (inner walls and all), for fill_nearest: a tree to find the nearest point on it, and
+    each triangle's corners and texture positions."""
+    from mathutils.bvhtree import BVHTree
+    bm.faces.ensure_lookup_table()
+    tris = [f for f in bm.faces if len(f.verts) == 3]
+    SOURCE["co"] = np.array([[tuple(v.co) for v in f.verts] for f in tris], dtype=np.float64)
+    SOURCE["uv"] = np.array([[tuple(l[uv].uv) for l in f.loops] for f in tris], dtype=np.float64)
+    SOURCE["tree"] = BVHTree.FromPolygons([tuple(p) for p in SOURCE["co"].reshape(-1, 3)],
+                                          [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(tris))])
+
+
+def _nearest_uv(points):
+    """Texture positions (on the incoming sheet) of the nearest points of the incoming surface to `points`."""
+    from mathutils import Vector
+    tree, co, tuv = SOURCE["tree"], SOURCE["co"], SOURCE["uv"]
+    idx = np.empty(len(points), dtype=np.int64)
+    loc = np.empty((len(points), 3))
+    for i, p in enumerate(points):
+        hit = tree.find_nearest(Vector(p))
+        idx[i] = hit[2] if hit[2] is not None else 0
+        loc[i] = tuple(hit[0]) if hit[0] is not None else p
+    a, b, c = co[idx, 0], co[idx, 1], co[idx, 2]
+    v0, v1, v2 = b - a, c - a, loc - a
+    d00, d01, d11 = (v0 * v0).sum(1), (v0 * v1).sum(1), (v1 * v1).sum(1)
+    d20, d21 = (v2 * v0).sum(1), (v2 * v1).sum(1)
+    den = np.where(np.abs(d00 * d11 - d01 * d01) < 1e-20, 1.0, d00 * d11 - d01 * d01)
+    s_ = np.clip((d11 * d20 - d01 * d21) / den, 0, 1)
+    t_ = np.clip((d00 * d21 - d01 * d20) / den, 0, 1)
+    w0 = np.clip(1 - s_ - t_, 0, None)
+    n = (w0 + s_ + t_)[:, None]
+    w = np.stack([w0, s_, t_], axis=1) / np.where(n == 0, 1, n)
+    return (w[:, :, None] * tuv[idx]).sum(axis=1)
+
+
+def _own_pieces(fills, old, uv):
+    """Each filled face given its own texture piece, laid flat at the texture density of the faces as they came in
+    (a fill's corners share one position, or lie on different pieces: no texels of its own), so the copy can give its
+    texels the colours of the nearest incoming surface. Returns how many."""
+    num = den = 0.0
+    for f in old:
+        if f.is_valid and len(f.loops) == 3:
+            a, b, c = (l[uv].uv for l in f.loops)
+            num += abs((b - a).cross(c - a)) / 2
+            den += f.calc_area()
+    k = (num / den) ** 0.5 if den > 0 and num > 0 else 1.0
+    for f in fills:
+        a, b, c = (l.vert.co for l in f.loops[:3])
+        # from the corners: a face made by the fills has no normal yet
+        e1 = (b - a).normalized()
+        e2 = (b - a).cross(c - a).cross(e1).normalized()
+        for l in f.loops:
+            d = l.vert.co - a
+            l[uv].uv = (0.5 + d.dot(e1) * k, 0.5 + d.dot(e2) * k)
+    return len(fills)
+
+
 def close_shell(obj):
     """One closed surface: the body's ring and the head's ring are bridged, and small tears are filled. All faces are
     triangles on return and the new ones are selected. Returns a report."""
     import bmesh
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    if fill_nearest:
+        bm.faces.layers.int.new(FILL_ATTR)  # made first: a new layer invalidates the faces already held
     bm.faces.ensure_lookup_table()
     bridge_faces = list(bm.faces[len(bm.faces) - strip_faces:]) if 0 < strip_faces <= len(bm.faces) else None
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-6)  # glTF splits vertices at texture seams
     uv = bm.loops.layers.uv.active
     bm.normal_update()
+    if fill_nearest:
+        _remember_source(bm, uv)
     hidden = drop_hidden(bm, uv)
     loose_faces = keep_largest(bm)
     bm.edges.ensure_lookup_table()
@@ -294,6 +362,7 @@ def close_shell(obj):
             for l in f.loops:
                 at.setdefault(l.vert, l[uv].uv.copy())
     mapped = 0
+    fill_layer = bm.faces.layers.int.get(FILL_ATTR) if fill_nearest else None
     for f in new:
         f.select = True
         base = _body_face(f, old, uv)
@@ -302,6 +371,8 @@ def close_shell(obj):
                 l[uv].uv = _uv_on(base, uv, l.vert.co)
             mapped += 1
             continue
+        if fill_nearest:
+            f[fill_layer] = 1  # a filled hole: its texels are read from the nearest incoming surface in the copy
         corners = [at[v] for v in f.verts if v in at]
         if not corners:
             continue
@@ -314,6 +385,8 @@ def close_shell(obj):
         for l in f.loops:
             l[uv].uv = pick
     rep["strip_faces_mapped"] = mapped
+    if fill_nearest:
+        rep["fill_pieces"] = _own_pieces([f for f in new if f.is_valid and f[fill_layer]], old, uv)
     for f in bm.faces:
         f.smooth = True
     rep["new_faces"] = len(new)
@@ -344,38 +417,59 @@ def _tris(me):
 
 
 def raster(dst_uv, src_uv, tris, size):
-    """Every texel of the new layout that a triangle covers: (row, column, source u, source v), rows from the bottom
-    (Blender's image order). A texel whose centre is within a small margin of a triangle counts, so neighbouring
-    triangles leave no gaps."""
-    rows, cols, su, sv, tri_of = [], [], [], [], []
+    """Every texel of the new layout that a triangle covers: (row, column, source u, source v, triangle, its three
+    weights), rows from
+    the bottom (Blender's image order), in triangle order so a texel two triangles share takes the later one's value.
+    A texel whose centre is within a small margin of a triangle counts, so neighbouring triangles leave no gaps. The
+    triangles are tested in batches of like-sized boxes (a loop over 50 000 triangles took minutes per size)."""
     P = dst_uv * size - 0.5
-    for t, lp in enumerate(tris):
-        x, y = P[lp, 0], P[lp, 1]
-        x0, x1 = max(0, int(np.floor(x.min()))), min(size - 1, int(np.ceil(x.max())))
-        y0, y1 = max(0, int(np.floor(y.min()))), min(size - 1, int(np.ceil(y.max())))
-        if x1 < x0 or y1 < y0:
-            continue
-        d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
-        if abs(d) < 1e-12:
-            continue
-        gx, gy = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
-        l0 = ((y[1] - y[2]) * (gx - x[2]) + (x[2] - x[1]) * (gy - y[2])) / d
-        l1 = ((y[2] - y[0]) * (gx - x[2]) + (x[0] - x[2]) * (gy - y[2])) / d
-        l2 = 1.0 - l0 - l1
-        m = (l0 >= -0.05) & (l1 >= -0.05) & (l2 >= -0.05)
-        if not m.any():
-            continue
-        b = np.stack([l0[m], l1[m], l2[m]], axis=1)
-        b = np.clip(b, 0.0, None)
-        b /= b.sum(axis=1, keepdims=True)
-        s = src_uv[lp]
-        rows.append(gy[m])
-        cols.append(gx[m])
-        su.append(b @ s[:, 0])
-        sv.append(b @ s[:, 1])
-        tri_of.append(np.full(int(m.sum()), t))
+    X, Y = P[tris, 0], P[tris, 1]
+    x0 = np.maximum(0, np.floor(X.min(axis=1))).astype(np.int64)
+    x1 = np.minimum(size - 1, np.ceil(X.max(axis=1))).astype(np.int64)
+    y0 = np.maximum(0, np.floor(Y.min(axis=1))).astype(np.int64)
+    y1 = np.minimum(size - 1, np.ceil(Y.max(axis=1))).astype(np.int64)
+    d = (Y[:, 1] - Y[:, 2]) * (X[:, 0] - X[:, 2]) + (X[:, 2] - X[:, 1]) * (Y[:, 0] - Y[:, 2])
+    ok = (x1 >= x0) & (y1 >= y0) & (np.abs(d) >= 1e-12)
+    span = np.maximum(x1 - x0, y1 - y0) + 1
+    S = src_uv[tris]
+    rows, cols, su, sv, tri_of, bary = [], [], [], [], [], []
+    k = 4
+    done = np.zeros(len(tris), dtype=bool)
+    while not done[ok].all():
+        group = np.where(ok & ~done & (span <= k))[0]
+        done[group] = True
+        step = max(1, int(4_000_000 // (k * k)))
+        for a in range(0, len(group), step):
+            t = group[a:a + step]
+            gx = x0[t, None, None] + np.arange(k)[None, None, :]
+            gy = y0[t, None, None] + np.arange(k)[None, :, None]
+            box = (gx <= x1[t, None, None]) & (gy <= y1[t, None, None])
+            xs, ys, dd = X[t][:, :, None, None], Y[t][:, :, None, None], d[t, None, None]
+            l0 = ((ys[:, 1] - ys[:, 2]) * (gx - xs[:, 2]) + (xs[:, 2] - xs[:, 1]) * (gy - ys[:, 2])) / dd
+            l1 = ((ys[:, 2] - ys[:, 0]) * (gx - xs[:, 2]) + (xs[:, 0] - xs[:, 2]) * (gy - ys[:, 2])) / dd
+            l2 = 1.0 - l0 - l1
+            m = box & (l0 >= -0.05) & (l1 >= -0.05) & (l2 >= -0.05)
+            if not m.any():
+                continue
+            ti, yi, xi = np.nonzero(m)
+            b = np.stack([l0[m], l1[m], l2[m]], axis=1)
+            b = np.clip(b, 0.0, None)
+            b /= b.sum(axis=1, keepdims=True)
+            s = S[t[ti]]
+            rows.append(gy[ti, yi, 0])
+            cols.append(gx[ti, 0, xi])
+            su.append((b * s[:, :, 0]).sum(axis=1))
+            sv.append((b * s[:, :, 1]).sum(axis=1))
+            tri_of.append(t[ti])
+            bary.append(b)
+        k *= 2
+    if not rows:
+        e = np.zeros(0, dtype=np.int64)
+        return e, e, np.zeros(0), np.zeros(0), e, np.zeros((0, 3))
     cat = np.concatenate
-    return cat(rows), cat(cols), cat(su), cat(sv), cat(tri_of)
+    tri_of = cat(tri_of)
+    order = np.argsort(tri_of, kind="stable")
+    return cat(rows)[order], cat(cols)[order], cat(su)[order], cat(sv)[order], tri_of[order], cat(bary)[order]
 
 
 def _read(path):
@@ -402,22 +496,27 @@ def _sample(img, u, v):
 
 
 def _grow(img, filled, steps):
-    """Texels outside the pieces take the mean of their filled neighbours, `steps` texels out; the rest takes the
-    map's mean (so smaller mip levels do not darken toward the edges)."""
+    """Texels outside the pieces take the mean of their filled neighbours (the eight round them, wrapping at the
+    edges), `steps` texels out; the rest takes the map's mean (so smaller mip levels do not darken toward the edges).
+    Only the new texels of each step are averaged (shifting whole 4096-texel maps eight times a step took minutes)."""
     img = img.copy()
     filled = filled.copy()
+    h, w = filled.shape
+    offs = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
     for _ in range(steps):
-        acc = np.zeros_like(img)
         cnt = np.zeros(filled.shape, dtype=np.float32)
-        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-            f = np.roll(np.roll(filled, dy, axis=0), dx, axis=1)
-            acc += np.roll(np.roll(img, dy, axis=0), dx, axis=1) * f[..., None]
-            cnt += f
+        for dy, dx in offs:
+            cnt += np.roll(np.roll(filled, dy, axis=0), dx, axis=1)
         new = ~filled & (cnt > 0)
         if not new.any():
             break
-        img[new] = acc[new] / cnt[new][:, None]
-        filled |= new
+        ys, xs = np.nonzero(new)
+        acc = np.zeros((len(ys), img.shape[2]), dtype=img.dtype)
+        for dy, dx in offs:
+            ny, nx = (ys - dy) % h, (xs - dx) % w
+            acc += img[ny, nx] * filled[ny, nx][:, None]
+        img[ys, xs] = acc / cnt[ys, xs][:, None]
+        filled[ys, xs] = True
     if filled.any():
         img[~filled] = img[filled].mean(axis=0)
     return img
@@ -461,6 +560,19 @@ t1 = time.time()
 out_dir = os.path.dirname(dst)
 written, images, sizes = {}, {}, {}
 cache = {}
+fill_texels = {}
+fill_without = {}
+fills = np.zeros(len(me.polygons), dtype=bool)
+if fill_nearest and FILL_ATTR in me.attributes:
+    fv = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[FILL_ATTR].data.foreach_get("value", fv)
+    fills = fv > 0
+    me.attributes.remove(me.attributes[FILL_ATTR])
+loop_vert = np.empty(len(me.loops), dtype=np.int64)
+me.loops.foreach_get("vertex_index", loop_vert)
+vco = np.empty(len(me.vertices) * 3, dtype=np.float64)
+me.vertices.foreach_get("co", vco)
+vco = vco.reshape(-1, 3)
 for key in ("base_color", "metallic", "roughness", "ao", "normal"):
     if key not in maps:
         continue
@@ -468,8 +580,18 @@ for key in ("base_color", "metallic", "roughness", "ao", "normal"):
     # AO keeps its own resolution (half the sheet, as the body's AO is half the texture size)
     size = int(tex_size) if key != "ao" else max(64, min(int(tex_size), sheet.shape[0] // 2))
     if size not in cache:
-        cache[size] = raster(dst_uv, src_uv, tris, size)
-    rows, cols, su, sv, tri_of = cache[size]
+        r = list(raster(dst_uv, src_uv, tris, size))
+        if fill_nearest and fills.any():
+            m = fills[r[4]]
+            corners = vco[loop_vert[tris[r[4][m]]]]  # (n, 3 corners, xyz)
+            points = (r[5][m][:, :, None] * corners).sum(axis=1)
+            nuv = _nearest_uv(points)
+            r[2][m], r[3][m] = nuv[:, 0], nuv[:, 1]
+            fill_texels[size] = int(m.sum())
+        cache[size] = r
+    rows, cols, su, sv, tri_of, _ = cache[size]
+    if fill_nearest and size not in fill_without:
+        fill_without[size] = int((fills & ~np.isin(np.arange(len(fills)), tri_of)).sum())
     vals = _sample(sheet, su, sv)
     if key == "normal":
         vals[sel[tri_of]] = (0.5, 0.5, 1.0, 1.0)  # the bridge: no detail of its own
@@ -492,7 +614,8 @@ mesh.select_set(True)
 bpy.context.view_layer.objects.active = mesh
 bpy.ops.export_scene.gltf(filepath=dst, export_format="GLB", use_selection=True, export_apply=True)
 report = {"faces": len(mesh.data.polygons), "tex": tex_size, "padding_px": padding_px, "margin_px": margin_px,
-          "copy": {"maps": written, "sizes": sizes, "seconds": copy_seconds}, "closing": closing,
+          "copy": {"maps": written, "sizes": sizes, "seconds": copy_seconds, "fill_faces": int(fills.sum()),
+                   "fill_texels": fill_texels, "fill_faces_without_texels": fill_without}, "closing": closing,
           "seconds": round(time.time() - t0, 1)}
 with open(os.path.splitext(dst)[0] + "_report.json", "w") as f:
     json.dump(report, f, indent=1, default=str)
