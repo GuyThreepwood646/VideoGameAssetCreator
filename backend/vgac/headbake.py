@@ -385,18 +385,20 @@ def head_match(picture: np.ndarray, guide: np.ndarray, head_px: np.ndarray) -> f
 
 
 def check_outline(picture: np.ndarray, guide_mask: np.ndarray, near: np.ndarray | None = None,
-                  mm_per_px: float = 1.0) -> dict[str, Any]:
-    """How well the redraw keeps the render's outline. Given near (the head's pixels, at the guide's size) it is read
-    only within SIDE_OUTLINE_MM of them, on the head, neck and shoulders: a hand or weapon further out is not the head's."""
+                  mm_per_px: float | None = None) -> dict[str, Any]:
+    """How well the redraw keeps the render's outline. Given near (the head's pixels, at the guide's size) and the
+    guide's mm_per_px it is read only within SIDE_OUTLINE_MM of them, on the head, neck and shoulders: a hand or weapon
+    further out is not the head's."""
     full = guide_mask.shape[0]
     picture, guide_mask = mv.at_check_size(picture), mv.at_check_size(guide_mask)
     got = mv.redraw_mask(picture, guide_mask)
+    near = mv.at_check_size(near) if near is not None else None
     if near is not None and near.any():
         import cv2  # noqa: PLC0415
 
-        r = max(1, round(SIDE_OUTLINE_MM / (mm_per_px * full / guide_mask.shape[0])))
-        zone = cv2.dilate(mv.at_check_size(near).astype(np.uint8),
-                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))).astype(bool)
+        assert mm_per_px is not None, "the zone round the head is in millimetres"
+        r = SIDE_OUTLINE_MM / (mm_per_px * full / guide_mask.shape[0])
+        zone = cv2.distanceTransform((~near).astype(np.uint8), cv2.DIST_L2, 5) <= r
         got, guide_mask = got & zone, guide_mask & zone
     outline = round(sp.iou(got, guide_mask), 4)
     return {"outline": outline, "ok": bool(outline >= mv.MIN_OUTLINE)}
