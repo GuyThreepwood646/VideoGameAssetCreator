@@ -90,6 +90,66 @@ def test_hair_and_hat_need_evidence():
     assert _decide("hat tip", {}, description="a knight in a helmet") is not None
 
 
+# What Evidence.at read on the swimwear woman's V3 rig (library asset cbe83334, rig 1ab8cef7): the hair lies on Spine1 and
+# Spine2, behind the head, and is close in colour to the hair on the crown.
+SWIM_SEEN = {"on_body_part": 0.0, "on_back": 0.88, "behind_head": True, "metal": 0.36, "hair_colour_gap": 5.0}
+SWIM = ("A realistic adult woman for a video game, full-body front T-pose in a two-piece bikini, long loose wavy auburn hair "
+        "falling down her back behind the shoulders")
+
+
+def test_long_hair_on_the_back_is_kept_when_its_colour_matches_the_crown():
+    assert _decide("hair", SWIM_SEEN, description=SWIM) is None
+    assert _decide("hair", {**SWIM_SEEN, "hair_colour_gap": 12.6}, description="a ranger with long wavy auburn hair down past her shoulders") is None
+
+
+def test_a_bare_back_gets_no_hair_spot():
+    assert "no hair" in _decide("hair", SWIM_SEEN, description="a woman in a two-piece bikini, bare feet")
+    assert "no hair" in _decide("hair", SWIM_SEEN, description="a bald monk in a robe")
+
+
+@pytest.mark.parametrize("description", ["a ranger in a green cloak with long brown hair", "an elf with long hair and a hooded cape"])
+def test_a_cape_over_long_hair_must_match_the_hairs_colour(description):
+    gap = softgate.HAIR_COLOUR_MAX
+    assert "does not match" in _decide("hair", {**SWIM_SEEN, "hair_colour_gap": gap + 5}, description=description)
+    assert _decide("hair", {**SWIM_SEEN, "hair_colour_gap": gap - 5}, description=description) is None
+    assert "could not be compared" in _decide("hair", {k: v for k, v in SWIM_SEEN.items() if k != "hair_colour_gap"}, description=description)
+
+
+def test_hair_on_the_back_must_hang_behind_the_head():
+    assert "behind the head" in _decide("hair", {**SWIM_SEEN, "behind_head": False}, description=SWIM)
+
+
+def test_a_hair_spot_on_the_head_keeps_its_old_rule_without_the_colour_test():
+    assert _decide("hair", {"on_body_part": 1.0, "hair_points": 30}, description="a baker") is None
+    assert "part of the body" in _decide("hair", {"on_body_part": 0.0, "on_back": 0.1, "hair_points": 30}, description="a baker")
+
+
+def test_the_long_hair_and_cape_words():
+    for words in ("long hair", "long wavy auburn hair", "hair down to her waist", "a braid", "a ponytail", "hair past her shoulders"):
+        assert softgate.LONG_HAIR.search(words), words
+    for words in ("short hair", "a bald man", "a baker in an apron", "a long sword and a hat"):
+        assert not softgate.LONG_HAIR.search(words), words
+    assert softgate.CAPE.search("a hooded cloak") and not softgate.CAPE.search("a baker")
+
+
+def _body_with_back(hair_depth: float) -> np.ndarray:
+    """A 1.8 m slab body (torso 0.08 thick each side of its centre) with a flat patch of hair behind the upper back."""
+    x, y = np.meshgrid(np.linspace(-0.2, 0.2, 41), np.linspace(0, 1.8, 181))
+    body = np.stack([x, y, np.where((y > 1.22) & (y < 1.55), -0.08 - hair_depth, -0.08)], -1).reshape(-1, 3)
+    return np.vstack([body, body * [1, 1, 0] + [0, 0, 0.08]])
+
+
+@pytest.mark.parametrize(("depth", "expected"), [(0.07 * 1.8, True), (0.0, False)], ids=["hair on the back", "bare back"])
+def test_the_suggestion_finds_hair_lying_on_the_back_and_not_a_bare_back(monkeypatch, tmp_path, depth, expected):
+    pts = _body_with_back(depth)
+    monkeypatch.setattr(soft_tissue, "parse_glb", lambda data: (None, None))
+    monkeypatch.setattr(soft_tissue, "_extract_positions", lambda doc, binary: pts)
+    glb = tmp_path / "m.glb"
+    glb.write_bytes(b"x")
+    names = [s["name"] for s in soft_tissue.suggest_spots(glb)]
+    assert ("hair" in names) is expected
+
+
 def test_a_stiff_part_stops_a_spot():
     assert "stiff" in _decide("belly", {}, stiff_points=[[0, 1.05, 0]])
 
