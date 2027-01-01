@@ -3,9 +3,9 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import type { SurfaceHit, ViewerModel, ViewerTool } from '../viewerTool'
-import { dab, editedNormals, holdPoint, outward, pieces, REACH_SHARE, topology, type ShapeBrush, type Topology } from './shapeMath'
+import { dab, editedNormals, holdPoint, outward, pieces, REACH_SHARE, topology, typicalArea, untangle, type ShapeBrush, type Topology } from './shapeMath'
 
-export type ShapeMode = ShapeBrush | 'remove'
+export type ShapeMode = ShapeBrush | 'untangle' | 'remove'
 export type ShapeSettings = {
   mode: ShapeMode
   radius: number // metres on the model
@@ -18,6 +18,7 @@ export const SHAPE_LABEL: Record<ShapeMode, string> = {
   push: 'push in',
   smooth: 'smooth the shape',
   flatten: 'flatten',
+  untangle: 'untangle',
   remove: 'remove part',
 }
 
@@ -39,6 +40,7 @@ type Part = {
   pieceOf: Int32Array
   triangles: number[] // per piece
   reach?: Reach // made on the first push or pull
+  typical?: number // typicalArea of the model as loaded, made on the first untangle
 }
 
 // What push and pull need of the model as loaded: its surface to cast rays at, each point's outward direction, and the
@@ -250,6 +252,26 @@ export class ShapeSession {
     return null
   }
 
+  // Untangles the knot under a hit as one step. Returns why nothing moved, or null.
+  untangleAt(hit: SurfaceHit, radius: number): string | null {
+    const part = this.parts.find((p) => p.mesh === hit.mesh)
+    if (!part) return 'That part cannot be shaped.'
+    if (part.typical === undefined) part.typical = typicalArea(part.t, part.original)
+    const inverse = part.mesh.matrixWorld.clone().invert()
+    const scale = part.mesh.matrixWorld.getMaxScaleOnAxis() || 1
+    const centre = hit.point.clone().applyMatrix4(inverse)
+    const facing = hit.normal.clone().transformDirection(inverse)
+    const held = part.pos.slice()
+    const { moved, tangled } = untangle(part.t, part.pos, [centre.x, centre.y, centre.z], [facing.x, facing.y, facing.z], radius / scale, part.typical, part.removed)
+    if (!tangled) return 'No tangled triangles under the brush. Untangle only moves crumpled, folded triangles; use Smooth to even out a lump.'
+    if (!moved.length) return 'The tangle under the brush reaches past its edge on every side, so there is nothing to hold it in place. Make the brush bigger than the knot.'
+    const before = new Float32Array(moved.length * 3)
+    moved.forEach((p, k) => before.set(held.subarray(part.t.copies[p][0] * 3, part.t.copies[p][0] * 3 + 3), k * 3))
+    this.show(part)
+    this.record({ label: SHAPE_LABEL.untangle, part, points: moved, before, after: pointsAt(part, moved), removedPoints: [] })
+    return null
+  }
+
   // What a save sends, or null when the shape is the model's own.
   saveBody(): ReshapeBody | null {
     const meshes: ReshapeMesh[] = []
@@ -325,8 +347,8 @@ export class ShapeSession {
       down: (hit) => {
         const settings = getSettings()
         if (!hit) return
-        if (settings.mode === 'remove') {
-          const why = this.removeAt(hit)
+        if (settings.mode === 'remove' || settings.mode === 'untangle') {
+          const why = settings.mode === 'remove' ? this.removeAt(hit) : this.untangleAt(hit, settings.radius)
           if (why) hooks.notice(why)
           else hooks.changed()
           return
