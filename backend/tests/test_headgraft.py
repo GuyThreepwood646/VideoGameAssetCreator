@@ -333,6 +333,7 @@ def head_stage(tmp_path, monkeypatch):
 
     async def fake_build(sc, name, n, seed, *a, dest=None, tag="", **k):
         state["build_kw"] = k
+        state["upsample"] = a[2]  # after head_faces, tex
         sc.events.append(("build", seed))
         out = Path(dest)
         (out / "model.glb").write_text(f"head {seed}")
@@ -360,7 +361,7 @@ def head_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(mesh_stage, "finish_maps", lambda glb, maps, tex: {"atlas_used": 0.37})
     monkeypatch.setattr(mesh_stage, "OOM_FREE_SETTLE_SECONDS", 0)
 
-    def run(four: bool = False, body_fov: float | None = 40.0):
+    def run(four: bool = False, body_fov: float | None = 40.0, upsample: int = 1024):
         nonlocal depths
         depths = iter(state["depth"])
         d = tmp_path / f"v{len(list(tmp_path.glob('v*')))}"
@@ -373,7 +374,7 @@ def head_stage(tmp_path, monkeypatch):
             views = {v: _standing(d / f"{v}.png", 240 if v in ("front", "back") else 90, v in ("front", "back"))
                      for v in ("front", "left", "back", "right")}
         sc = _SC(d, {})
-        asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, 1024, True, 8, True, False,
+        asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, upsample, True, 8, True, False,
                                            views=views, body_fov=body_fov if four else None))
         return sc
 
@@ -411,6 +412,14 @@ def test_one_picture_head_is_built_as_before(head_stage):
     assert state["build_kw"].get("views") is None and state["build_kw"].get("fov") is None
     assert state["same_frame"] is False and "builder" not in sc.version.metrics["head_build"]
     assert sc.frees == 0
+
+
+def test_four_view_head_build_caps_the_upsample_and_one_picture_keeps_it(head_stage):
+    state, run = head_stage
+    sc = run(four=True, upsample=1536)
+    assert state["upsample"] == headgraft.HEAD_UPSAMPLE_MAX and sc.version.metrics["head_build"]["upsample"] == 1024
+    sc = run(upsample=1536)
+    assert state["upsample"] == 1536 and "upsample" not in sc.version.metrics["head_build"]
 
 
 def test_four_view_head_build_frees_the_card_first(head_stage):
