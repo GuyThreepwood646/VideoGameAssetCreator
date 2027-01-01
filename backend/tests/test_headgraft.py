@@ -792,6 +792,60 @@ def test_strip_closes_the_gap_between_two_rings_of_different_counts():
     assert ring_lo < ring_hi
 
 
+def test_strip_with_a_patch_and_a_sink_runs_the_neck_down_inside_the_body_ring():
+    bv, buv, bf = _tube(40, 4, 1.0, 0.0, 1.0)
+    hv, huv, hf = _tube(23, 4, 0.9, 0.9, 2.0, centre=(0.05, 0.0))
+    cb = (bv[bf][:, :, 1].min(axis=1) < 0.6) & (bv[bf][:, :, 1].max(axis=1) > 0.6)
+    ch = (hv[hf][:, :, 1].min(axis=1) < 1.3) & (hv[hf][:, :, 1].max(axis=1) > 1.3)
+    bv2, buv2, b_new, b_par = headgraft._split(bv, buv, bf[cb], 0.6, keep_above=False)
+    hv2, _, h_new, _ = headgraft._split(hv, huv, hf[ch], 1.3, keep_above=True)
+    patch = np.array([[0.6, 0.6], [0.7, 0.6], [0.6, 0.7]])
+    sv, suv, sf = headgraft._strip(bv2, buv2, b_new, bf[cb][b_par], len(bv), hv2, h_new, len(hv), (0.0, 0.0),
+                                   patch, 0.4)
+    assert len(sf) == (2 * 23 + 2 * 23) + (2 * 40 + 2 * 23)  # the tube down, then the funnel out to the body ring
+    tri_uv = suv[sf]
+    assert np.allclose(tri_uv, patch[None])  # every triangle reads the one patch, corner for corner
+    low = sv[:, 1] < 0.6 - 1e-6
+    assert low.any() and np.isclose(sv[low, 1], 0.4).all()
+    assert (np.hypot(sv[low, 0], sv[low, 2]) <= headgraft.SINK_INSIDE * 1.0 + 1e-6).all()
+    tri = sv[sf]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    c = tri.mean(axis=1)
+    tube = np.arange(len(sf)) < 2 * 23 + 2 * 23
+    assert ((n[tube, 0] * c[tube, 0] + n[tube, 2] * c[tube, 2]) > 0).all()  # the tube faces out
+    assert (n[~tube, 1] > 0).all()  # the funnel faces up, out of the collar
+    # closed by position with both rings' cut edges
+    allv = np.concatenate([bv2, hv2, sv])
+    faces = np.concatenate([b_new, h_new + len(bv2), sf + len(bv2) + len(hv2)])
+    _, w = np.unique(np.round(allv * 1e9), axis=0, return_inverse=True)
+    w = w.reshape(-1)[faces]
+    e = np.sort(np.concatenate([w[:, [0, 1]], w[:, [1, 2]], w[:, [2, 0]]]), axis=1)
+    _, counts = np.unique(e, axis=0, return_counts=True)
+    assert (counts <= 2).all()
+
+
+def test_rim_shift_follows_the_collar_round_the_neck_and_wraps():
+    bins = 12
+    mids = -np.pi + (np.arange(bins) + 0.5) * 2 * np.pi / bins
+    tops = 1.0 + 0.1 * np.cos(mids)  # high at +x, low at -x
+    rim = headgraft._rim_offsets(tops, (0.0, 0.0))
+    assert abs(float(np.median(rim["off"]))) < 1e-12
+    at = lambda a: float(headgraft._rim_shift(rim, np.array([[np.cos(a), 0.0, np.sin(a)]]))[0])
+    assert at(0.0) > 0.05 and at(np.pi) < -0.05
+    # no jump across the back (angle +-pi), where the slices wrap
+    assert abs(at(np.pi - 1e-6) - at(-np.pi + 1e-6)) < 1e-4
+
+
+def test_skin_patch_is_the_largest_face_drawn_in_and_none_without_one():
+    uv = np.array([[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [0.5, 0.5], [0.9, 0.5], [0.5, 0.9]])
+    p = headgraft._skin_patch(uv, np.array([[0, 1, 2], [3, 4, 5]]))
+    big = uv[3:6]
+    assert np.allclose(p.mean(axis=0), big.mean(axis=0))
+    assert np.allclose(p - p.mean(axis=0), 0.6 * (big - big.mean(axis=0)))
+    assert headgraft._skin_patch(uv, np.zeros((0, 3), dtype=int)) is None
+    assert headgraft._skin_patch(np.zeros((3, 2)), np.array([[0, 1, 2]])) is None  # no texture area
+
+
 def test_ring_ratio_matches_each_vertex_to_the_body_surface_at_its_angle():
     a = np.linspace(-np.pi, np.pi, 30, endpoint=False)
     ring = np.stack([0.8 * np.cos(a), np.zeros_like(a), 0.8 * np.sin(a)], axis=1)
