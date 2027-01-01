@@ -647,9 +647,21 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
         head_faces = max(2000, int(target_faces * headgraft.HEAD_FACES_SHARE)) if target_faces else 0
         built = None
         tries: list[dict[str, Any]] = []
+        if views is not None:
+            # The four-view body build leaves its models and cached results on the card, and the head build's remesh
+            # then runs out of memory on a 10 GB card; freeing first costs only the reload of the models.
+            await _free_card(sc)
         for n, s in enumerate((seed, texcolour.try_seed(seed, 1))):
-            res = await _trellis_build(sc, name, n, s, head_faces, tex, upsample, remesh, padding, keep_normal, None,
-                                       dest=hdir, tag="head", tex_steps=tex_steps, views=names, fov=fov)
+            try:
+                res = await _trellis_build(sc, name, n, s, head_faces, tex, upsample, remesh, padding, keep_normal, None,
+                                           dest=hdir, tag="head", tex_steps=tex_steps, views=names, fov=fov)
+            except ComfyError as e:
+                if not is_out_of_memory(e):
+                    raise
+                rec["out_of_memory_retry"] = True
+                await _free_card(sc)
+                res = await _trellis_build(sc, name, n, s, head_faces, tex, upsample, remesh, padding, keep_normal, None,
+                                           dest=hdir, tag="head", tex_steps=tex_steps, views=names, fov=fov)
             ratio = await asyncio.to_thread(headgraft.depth_ratio, hdir / "model.glb")
             tries.append({"seed": s, "depth_ratio": ratio, "elapsed": res.get("elapsed")})
             if ratio is not None and ratio >= headgraft.FLAT_RATIO:
