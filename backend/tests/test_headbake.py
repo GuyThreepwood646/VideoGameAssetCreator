@@ -466,8 +466,9 @@ def test_bake_matches_full_apply_reference(ball, monkeypatch):
     flat = work.reshape(-1, 3).copy()
     col = flat[atlas.idx]
     seen = np.clip(down.wsum / hb.FULL_AT, 0, 1)
-    hb._fill_nearest(col, atlas.pos, np.nonzero((region > 0.5) & (seen < 0.5))[0],
-                     np.nonzero((region > 0.5) & (seen >= 1.0))[0], hb.FILL_REACH_M / hb.real_scale(mesh))
+    for kind in (hair, ~hair):          # skin from skin, hair from hair
+        hb._fill_nearest(col, atlas.pos, np.nonzero((region > 0.5) & (seen < 0.5) & kind)[0],
+                         np.nonzero((region > 0.5) & (seen >= 1.0) & kind)[0], hb.FILL_REACH_M / hb.real_scale(mesh))
     flat[atlas.idx] = col
     ref_out = flat.reshape(work.shape)
 
@@ -607,3 +608,158 @@ def test_laydown_with_soften_of_one_gives_the_plain_numbers_chunk_by_chunk(ball,
     soft.add(render, picture, soften=lambda w: np.ones(len(w)))
     assert len(atlas.idx) > 3 * 4096 and plain.wsum.any()
     assert np.array_equal(plain.wsum, soft.wsum) and np.array_equal(plain.acc, soft.acc)
+
+
+# --- another kind off the neck and ears, and the neck painted afresh ------------------------------------------------
+
+
+SKIN_RGB, HAIR_RGB, BLUE_RGB = np.array([0.8, 0.6, 0.5]), np.array([0.08, 0.06, 0.05]), np.array([0.1, 0.2, 0.7])
+
+
+def test_a_redraw_paints_only_skin_on_skin_and_hair_on_hair_outside_the_face():
+    n = 64
+    subject = np.ones((n, n), bool)
+    hair_px = np.zeros((n, n), bool)
+    hair_px[:16] = True                                     # the model's hair along the top
+    check_px = np.ones((n, n), bool)
+    check_px[16:40, 16:48] = False                          # the face, painted as drawn
+    pic = np.ones((n, n, 3)) * SKIN_RGB
+    pic[:16, :32] = HAIR_RGB                                # hair on the hair: kept
+    pic[:16, 32:] = SKIN_RGB                                # skin on the hair (an ear drawn over it): dropped
+    pic[44:, :20] = BLUE_RGB                                # the redraw's collar up the neck: dropped
+    pic[44:, 20:40] = mv.GREY                               # the background beside an ear: dropped
+    pic[20:30, 20:30] = BLUE_RGB                            # inside the face nothing is checked
+    keep, ref = hb.same_kind(pic, subject, hair_px, check_px, ~check_px & ~hair_px, None)
+    assert keep[:16, :32].all() and not keep[:16, 32:].any()
+    assert not keep[44:, :40].any() and keep[44:, 40:].all()
+    assert keep[20:30, 20:30].all()
+    assert np.linalg.norm(ref - hb._lab(SKIN_RGB[None])[0]) < 5       # read off the redraw's own face
+
+
+def test_a_view_with_no_face_is_judged_on_the_skin_read_from_an_earlier_one():
+    n = 64
+    subject, hair_px, check_px = np.ones((n, n), bool), np.zeros((n, n), bool), np.ones((n, n), bool)
+    no_face = np.zeros((n, n), bool)
+    pic = np.ones((n, n, 3)) * SKIN_RGB
+    pic[32:] = BLUE_RGB
+    ref = hb._lab(SKIN_RGB[None])[0]
+    keep, got = hb.same_kind(pic, subject, hair_px, check_px, no_face, ref)
+    assert keep[:32].all() and not keep[32:].any() and got is ref
+    keep, _ = hb.same_kind(pic, subject, hair_px, check_px, no_face, None)
+    assert keep.all()                                       # no skin colour known: nothing to judge it by
+
+
+def test_the_bake_keeps_a_redraws_collar_off_the_models_skin(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = [s for s in _specs(mesh, monkeypatch) if s.name in ("front", "back")]
+    base = _colour_tex(atlas, np.array([0.7, 0.5, 0.4]))
+    hair = np.zeros(len(atlas.idx), bool)
+    region = headframe.head_region(FRAME, atlas.pos)
+
+    async def draw(name, render, prompt, seed):
+        return np.where(render.mask[..., None], SKIN_RGB if name == "front" else BLUE_RGB, mv.GREY)
+
+    _, ahead, _ = hb._in_frame(FRAME, atlas.pos)
+    back = (region > 0.99) & (ahead < -0.8 * S)
+    blue = lambda out: (np.abs(out.reshape(-1, 3)[atlas.idx[back]] - BLUE_RGB).max(1) < 0.1).mean()
+    plain, _ = asyncio.run(hb.bake(mesh, atlas, base.copy(), hair, FRAME, specs, draw, region=region))
+    assert back.sum() > 100 and blue(plain) > 0.8          # without the builder's skin, the back takes the blue
+    out, info = asyncio.run(hb.bake(mesh, atlas, base.copy(), hair, FRAME, specs, draw, region=region,
+                                    skin=np.ones(len(atlas.idx), bool)))
+    assert blue(out) == 0.0 and info["views"]["back"]["other_kind"] > 0.9
+    core = (region > 0.99) & hb.face_core(FRAME, atlas.pos) & (ahead > 1.3 * S)
+    assert core.any() and np.abs(out.reshape(-1, 3)[atlas.idx[core]] - SKIN_RGB).max() < 0.05
+
+
+R_NECK = 0.05                                           # 0.78 eye spacings
+
+
+def _neck(n=64, m=48):
+    """A neck: an upright tube round the frame's centre line from above eye height to 3.4 eye spacings below it, the
+    inside of a collar ring (facing in) round its foot, and a triangle at the floor so the figure has a height."""
+    cx, cz = FRAME.centre
+    a, t = np.meshgrid(np.linspace(-np.pi, np.pi, n), np.linspace(0, 1, m), indexing="ij")
+    y = EYE_Y + 0.2 * S - t * 3.6 * S
+    tube = np.stack([cx + R_NECK * np.sin(a), y, cz + R_NECK * np.cos(a)], -1).reshape(-1, 3)
+    tube_uv = np.stack([(a + np.pi) / (2 * np.pi), 0.1 + 0.5 * t], -1).reshape(-1, 2)
+    idx = np.arange(n * m).reshape(n, m)
+    q = idx[:-1, :-1], idx[1:, :-1], idx[1:, 1:], idx[:-1, 1:]
+    tube_f = np.concatenate([np.stack([q[0], q[2], q[1]], -1).reshape(-1, 3), np.stack([q[0], q[3], q[2]], -1).reshape(-1, 3)])
+    ring = np.stack([cx + 1.15 * S * np.sin(a[:, :8]), EYE_Y - (2.0 + 0.1 * t[:, :8] / t[0, 7]) * S,
+                     cz + 1.15 * S * np.cos(a[:, :8])], -1).reshape(-1, 3)
+    ring_uv = np.stack([(a[:, :8] + np.pi) / (2 * np.pi), 0.7 + 0.1 * t[:, :8] / t[0, 7]], -1).reshape(-1, 2)
+    ridx = np.arange(n * 8).reshape(n, 8) + len(tube)
+    r = ridx[:-1, :-1], ridx[1:, :-1], ridx[1:, 1:], ridx[:-1, 1:]
+    ring_f = np.concatenate([np.stack([r[0], r[1], r[2]], -1).reshape(-1, 3), np.stack([r[0], r[2], r[3]], -1).reshape(-1, 3)])
+    at = len(tube) + len(ring)
+    ahead = FRAME.centre[1] + 1.2 * S                       # the cheeks, where the face's skin colour is read
+    cheeks = [[cx - 0.5 * S, EYE_Y - 0.5 * S, ahead], [cx + 0.5 * S, EYE_Y - 0.5 * S, ahead],
+              [cx + 0.5 * S, EYE_Y - 1.2 * S, ahead], [cx - 0.5 * S, EYE_Y - 1.2 * S, ahead]]
+    verts = np.concatenate([tube, ring, [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0]], cheeks])
+    uvs = np.concatenate([tube_uv, ring_uv, [[0.0, 0.0], [0.05, 0.0], [0.0, 0.05]],
+                          [[0.85, 0.95], [0.95, 0.95], [0.95, 0.85], [0.85, 0.85]]])
+    c = at + 3
+    faces = np.concatenate([tube_f, ring_f, [[at, at + 1, at + 2], [c, c + 2, c + 1], [c, c + 3, c + 2]]])
+    return {"verts": verts, "faces": faces, "uv": uvs, "vnormals": face.smooth_normals(verts, faces)}
+
+
+@pytest.fixture(scope="module")
+def neck():
+    mesh = _neck()
+    return mesh, sp.Atlas(mesh, SIDE)
+
+
+def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    r, ahead, side = hb._in_frame(FRAME, pos)
+    tube = np.abs(r - R_NECK) < 0.002
+    ring = r > 1.1 * S
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    within = lambda lo, hi, a0, a1: tube & (below > lo) & (below < hi) & (turn > a0) & (turn < a1)
+    mark = within(1.6, 2.3, -20, 20)                        # the builder's darker skin on the front of the neck: neck
+    scarf = within(1.3, 2.5, 135, 180)                       # a red scarf the builder coloured on the back: clothing
+    collar = within(1.3, 2.5, -135, -90)                     # the pictures painted a blue collar here: clothing
+    rim = within(1.3, 2.5, 60, 105)                          # and a light metal rim here: clothing
+    builder = np.where(mark[:, None], [0.45, 0.3, 0.22], SKIN_RGB)
+    builder = np.where(scarf[:, None], [0.7, 0.12, 0.12], builder)
+    builder[below < 1.0] = SKIN_RGB                          # the cheeks the skin colour is read from
+    painted = np.where(collar[:, None], BLUE_RGB, np.where(rim[:, None], [0.75, 0.75, 0.76], [0.5, 0.35, 0.3]))
+    hair = tube & (below > 1.1) & (below < 1.3) & (np.abs(turn) > 150)   # hair painted on the nape itself: neck
+    w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, hair, hb.real_scale(mesh))
+    inner = lambda sel, m=0.012: sel & (EdgeShrink(pos, sel, m / hb.real_scale(mesh)))
+    bare = within(1.6, 2.4, -75, -35)
+    assert inner(bare, 0.004).any() and w[inner(bare, 0.004)].min() > 0.9
+    assert inner(mark, 0.004).any() and w[inner(mark, 0.004)].min() > 0.9
+    for sel in (scarf, collar, rim):
+        assert inner(sel).any() and w[inner(sel)].max() < 0.1
+    assert ring.any() and w[ring].max() < 0.05              # the inside of the collar faces in
+    assert w[below < hb.NECK_FROM - 0.1].max() == 0.0 and w[below > hb.NECK_TO[1]].max() == 0.0
+    nape = hair & (np.abs(turn) > 160)
+    assert nape.any() and np.median(w[nape]) > 0.3
+
+
+def EdgeShrink(pos, sel, reach):
+    """Per point: in sel and every sel-less point is further than reach away."""
+    from scipy.spatial import cKDTree
+
+    out_pts = pos[~sel]
+    d, _ = cKDTree(out_pts).query(pos, k=1)
+    return d > reach
+
+
+def test_the_neck_takes_the_jaws_skin_smoothly(neck):
+    mesh, atlas = neck
+    below = (EYE_Y - atlas.pos[:, 1]) / S
+    rng = np.random.default_rng(1)
+    col = rng.uniform(0.1, 0.6, (len(atlas.idx), 3))         # streaks and patches
+    jaw = below < 0.9
+    col[jaw] = SKIN_RGB
+    weight = np.clip((below - 1.0) / 0.5, 0, 1) * (below < 3.0)
+    before = col.copy()
+    n = hb.neck_paint(col, atlas.pos, weight, jaw, hb.real_scale(mesh))
+    full = weight > 0.999
+    assert n == (weight > 0.01).sum() and full.any()
+    assert np.abs(col[full] - SKIN_RGB).max() < 0.02
+    assert np.array_equal(col[weight == 0], before[weight == 0])
