@@ -896,17 +896,24 @@ def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tu
     bi = np.where(bridge & ~cand)[0]
     bc = verts[faces[bi]].mean(axis=1)
     lim = _fill_round(own)[_bin_of(bc[:, 0], bc[:, 2], axis, RING_BINS)] * (1.0 + BRIDGE_SLACK)
+    bi = bi[(np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < lim)]
     joined = cand.copy()
-    joined[bi[np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < lim]] = True
+    joined[bi] = True
     lab = _components(len(faces), pairs, joined)
-    return lab == np.bincount(lab[ring]).argmax()
+    got = lab == np.bincount(lab[ring]).argmax()
+    # pieces it joins stand on the neck too: a collar linked through one turned face stays out
+    far = got & cand & ~ring
+    far[idx] &= r >= _fill_round(own)[k] * (1.0 + INNER_SLACK)
+    return got & ~far
 
 
 def _turned_neck(faces: np.ndarray, ring: np.ndarray, out: np.ndarray, layer: np.ndarray,
                  pairs: np.ndarray) -> np.ndarray:
     """The faces of a head build's neck that came out turned inward, to be turned back: the inward ring faces (joined
     into the ring by _ring_faces) and the inward faces joined to them on the neck's own layer above (a patch can run
-    up the neck; left turned, it had no place in the kept neck and left a hole over the ring)."""
+    up the neck; left turned, it had no place in the kept neck and left a hole over the ring). A thin shell's inner wall
+    is not told apart by its place (a build's neck at the ring is often a crumpled double skin, layers a few per
+    cent apart), only by sharing no edge with the patch."""
     seeds = ring & ~out
     if not seeds.any():
         return seeds
