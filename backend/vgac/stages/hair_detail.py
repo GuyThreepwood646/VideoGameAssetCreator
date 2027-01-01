@@ -204,15 +204,19 @@ def start_finder(sc: StageContext, rec: dict[str, Any], params: dict[str, Any]) 
         return None
     job = asyncio.ensure_future(asyncio.to_thread(hair_outline.find, sc.settings, pictures(sc), sc.dir / "hair" / "outline",
                                                   getattr(sc, "ctx", None)))
-    job.add_done_callback(lambda j: j.cancelled() or j.exception())  # a result nobody takes (the head bake applied) is let go quietly
+    job.add_done_callback(lambda j: j.cancelled() or j.exception())  # a result nobody takes (the step failed first) is let go quietly
     return job
 
 
 async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str, Any], params: dict[str, Any],
-               skin_metal: float | None = None, finder: "asyncio.Future[Any] | None" = None) -> dict[str, Any]:
+               skin_metal: float | None = None, finder: "asyncio.Future[Any] | None" = None,
+               surface_only: str | None = None) -> dict[str, Any]:
     """Step 1, before the face pass. Returns {plan: {points (Path), gain} or None, record (metrics so far), found}.
     skin_metal: the share of the face's skin the 3D builder marked as metal (skinmetal.clear), which says whether a metal
-    crown means a helmet. finder: start_finder's job, when it was started ahead."""
+    crown means a helmet. finder: start_finder's job, when it was started ahead. surface_only (a reason, such as
+    "head_bake_applied"): the colour pass must not run, so even hair found with confidence gets only its surface
+    (no plan, no relayout); the reason is recorded as the skip.
+    Whenever there is no plan, the result carries "surface": find_hair's result for surface() (PL-446)."""
     t0 = time.time()
     reason = skip_reason(sc.asset.category, rec, params)
     if reason:
@@ -240,6 +244,10 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
     except Exception as e:  # noqa: BLE001  (never fails the clean-up step)
         return {"plan": None, "record": {"ran": False, "skipped": "error", "error": str(e)[:300]}, "t0": t0}
     measures = {k: v for k, v in found.items() if k not in ("tris", "centres", "tri_label", "found", "reason", "hair_i", "skin_i")}
+    if surface_only:
+        return {"plan": None, "files": {}, "surface": found, "skin_metal": skin_metal,
+                "record": {"ran": False, "skipped": surface_only, "find": measures, "find_reason": found.get("reason"),
+                           "find_seconds": round(time.time() - t0, 1)}, "t0": t0}
     if not found.get("found"):
         files: dict[str, Path] = {}
         if found.get("tris") is not None and np.asarray(found["tris"]).any():
@@ -248,10 +256,7 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
                 files["hair_mask"] = await asyncio.to_thread(skipped_mask, glb, Path(base), found["tris"], out_dir / "hair_mask.png")
             except Exception:  # noqa: BLE001
                 pass
-        # the finder's outline decided the hair (its triangles are kept for the matte step, see matte_skipped)
-        hair_tris = found.get("tris") if (found.get("outline") or {}).get("used") else None
-        groups = {k: found[k] for k in ("centres", "hair_i", "skin_i")} if found.get("centres") is not None else None
-        return {"plan": None, "files": files, "hair_tris": hair_tris, "hair_groups": groups,
+        return {"plan": None, "files": files, "surface": found, "skin_metal": skin_metal,
                 "record": {"ran": False, "skipped": found.get("reason") or "error", "find": measures,
                            "find_seconds": round(time.time() - t0, 1)}, "t0": t0}
     pts = out_dir / "hair_points.json"
@@ -306,48 +311,139 @@ def material_plan(sc: Any, mesh: dict[str, np.ndarray], found: dict[str, Any], b
     return {"points": p, "record": rec}
 
 
-MATTE_MIN_TEXELS = 50  # fewer hair texels than this and the matte is not worth a new map
+SURFACE_MAPS = ("normal", "roughness", "metallic")
+SURFACE_PAINT_MAX = 2048  # the surface is worked out at most at this size; larger maps take its change scaled up
 
 
-async def matte_skipped(sc: StageContext, glb: Path, maps: dict[str, Path], tris: np.ndarray,
-                        groups: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The hair pass did not run, but the finder's outline found the hair (tris). Those texels get a
-    matte roughness (hair.MATTE_ROUGHNESS), so the glossy sheen and the hairline band go whether or not the pass runs.
-    With the finder's colour groups (groups: centres, hair_i, skin_i) the stray locks next to the found hair (on the
-    face's triangles, beside the eyes) lose the metal the 3D step marked on them (hair.clear_hair_metal with keep_hair),
-    so a skipped pass leaves no metal fleck by the face; the found hair keeps its own metal and its dark look.
-    Only those texels of the roughness and metallic maps change. Never raises: a failure leaves the maps as they are."""
-    if maps.get("roughness") is None:
-        return {"files": {}, "record": {"applied": False, "reason": "no_roughness_map"}}
+def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | None], found: dict[str, Any], look: dict[str, Any],
+                  seed: int = 0, skin_metal: float | None = None, surface: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The hair's surface when the colour pass does not run (PL-446): the hair roughness (rough with a broken band along
+    the strands) and the strand relief on find_hair's triangles; the metal stays as it is (see hair.paint_hair's
+    keep_metal) and the base colour is never written. found:
+    find_hair's result (tris, centres, hair_i, skin_i, found, reason, agreement, outline). arrays: the maps as float
+    arrays (base_color (T,T,3), normal, roughness, metallic, ao), the data maps at their own size (painted once, at that
+    size: nothing is written at the colour's). -> {maps (the changed data maps), tier, measures, mask} or {maps: {},
+    tier, reason} when nothing applies."""
+    tier = hair.surface_tier(found)
+    if tier is None:
+        return {"maps": {}, "tier": None, "reason": found.get("reason") or "no_region"}
+    base = arrays.get("base_color")
+    data = {k: arrays.get(k) for k in SURFACE_MAPS if arrays.get(k) is not None}
+    if base is None or "roughness" not in data:
+        return {"maps": {}, "tier": tier, "reason": "no_maps"}
+    centres = np.asarray(found["centres"], dtype=np.float64)
+    hi, si = int(found["hair_i"]), int(found["skin_i"])
+    if tier == "colour" and hair.helmet_possible(centres[hi], skin_metal):
+        return {"maps": {}, "tier": tier, "reason": "helmet_possible"}
+    tris = np.asarray(found["tris"], dtype=bool)
+    nb = hair.triangle_neighbours(mesh["faces"], mesh["verts"])
+    grown = hair.grow_region(mesh, tris, base, centres, hi, nb, head_only=tier == "colour")
+    if tier == "colour":
+        share = hair.head_share(mesh, grown)
+        if share < hair.SURFACE_HEAD_SHARE_MIN:
+            # a region that was not confirmed and covers little of the head (a knob on a helmet): not hair
+            return {"maps": {}, "tier": tier, "reason": "too_little_of_the_head", "head_share": round(share, 3)}
+    # an outline that ran into the clothing: clothing of another colour than the hair's is left as it is
+    guarded = tier == "colour" or found.get("reason") == "joined_to_clothing"
+    T_full = data["roughness"].shape[0]
+    full = {k: v for k, v in data.items() if v.shape[0] == T_full}
+    other_size = sorted(k for k in data if k not in full)  # left as they are (recorded): one size is painted
+    # strands are about 4 mm wide: 2048 texels hold them on a head, so a 4096 map is worked out at 2048 (a quarter of
+    # the time) and gets the change scaled up
+    T2 = min(T_full, SURFACE_PAINT_MAX)
+    small = full if T2 == T_full else {k: face.resize(v, T2, Image.BOX) for k, v in full.items()}
+    b2 = base if base.shape[0] == T2 else face.resize(base, T2, Image.BOX)
+    ao = arrays.get("ao")
+    fp = hair.face_protect(mesh, b2)
+    flow_pics = hair.baked_flow_pictures(mesh, base, centres, hi)
+    res = hair.paint_hair(mesh, {**small, "base_color": b2, "ao": ao}, grown, centres, hi, si, strength=1.0, seed=seed,
+                          highlight=False, photoreal=bool(look.get("photoreal")), protect=fp["protect"], flow_pictures=flow_pics,
+                          colour=False, surface=surface, lab_max=hair.SURFACE_LAB_MAX if guarded else None,
+                          edge_fade=True)
+    changed = {k: v for k, v in res["maps"].items() if k in SURFACE_MAPS}
+    if T2 != T_full:
+        changed = {k: scale_change(full[k], small[k], v) for k, v in changed.items()}
+        b2 = base if base.shape[0] == T_full else face.resize(base, T_full, Image.BOX)
+    stray = 0
+    met = changed.get("metallic", full.get("metallic"))
+    if tier == "region" and met is not None:
+        # stray locks beside the found hair (on the face's triangles) lose the builder's metal; the treated hair keeps
+        # its own unless the surface takes it off
+        # (looked for near the finder's own triangles, not the grown ones: those reach down to the shoulder armour)
+        kept = None if (surface or {}).get("keep_metal") is False else grown
+        cleared, stray = hair.clear_hair_metal(mesh, met, b2, tris, centres, hi, si, keep_tris=kept, strict=kept is not None)
+        if stray:
+            changed["metallic"] = cleared
+    meas = {**res["measures"], "tier": tier, "triangles": int(tris.sum()), "triangles_grown": int(grown.sum()),
+            "stray_metal_texels": stray, "maps_other_size": ",".join(other_size), "data_size": T_full, "paint_size": T2, "flow_views": len(flow_pics)}
+    return {"maps": changed, "tier": tier, "measures": meas, "mask": res["mask"], "grown": grown}
+
+
+def delta_up(a: np.ndarray, T: int) -> np.ndarray:
+    """A signed float map (T0,T0) or (T0,T0,c) scaled to T with bilinear filtering, channel by channel (face.resize
+    goes through 8 bits for colour and would lose the sign)."""
+    if a.ndim == 2:
+        return face.resize(a, T, Image.BILINEAR)
+    return np.stack([face.resize(a[..., i], T, Image.BILINEAR) for i in range(a.shape[-1])], axis=-1)
+
+
+def scale_change(orig: np.ndarray, small_before: np.ndarray, small_after: np.ndarray) -> np.ndarray:
+    """A map worked out at a smaller size, put back at the original's size: the change (after minus before) scaled up
+    and added to the original only where something changed, so untouched texels keep their full-size detail. Normal
+    maps are renormalised."""
+    T = orig.shape[0]
+    delta = small_after - small_before
+    moved = np.abs(delta).reshape(delta.shape[0], delta.shape[1], -1).max(axis=-1) > 1e-6
+    up = delta_up(delta, T)
+    where = face.resize(moved.astype(np.float64), T, Image.BILINEAR) > 1e-3
+    out = orig.copy()
+    out[where] = np.clip(orig[where] + up[where], 0.0, 1.0)
+    if out.ndim == 3:
+        v = hair.decode_normal(out[where])
+        out[where] = hair.encode_normal(v)
+    return out
+
+
+SURFACE_MIN_TEXELS = 50  # fewer hair texels than this and the surface is not worth new maps
+
+
+async def surface(sc: StageContext, glb: Path, maps: dict[str, Path], found: dict[str, Any], rec: dict[str, Any],
+                  params: dict[str, Any], skin_metal: float | None = None) -> dict[str, Any]:
+    """The hair's surface when the colour pass did not run (surface_paint), written into the maps and the GLB in place.
+    -> {files, record}. Never raises: a failure leaves the maps as they are."""
     out_dir = sc.dir / "hair"
     out_dir.mkdir(parents=True, exist_ok=True)
+    look = look_of(getattr(sc, "style", None), rec)
 
     def work() -> dict[str, Any]:
+        t0 = time.time()
         mesh = face.load_mesh(glb)
-        rough = _read_map(maps["roughness"], grey=True)
-        if mesh is None or rough is None:
-            return {"files": {}, "record": {"applied": False, "reason": "no_mesh_or_map"}}
-        hair_tris = np.asarray(tris, dtype=bool)
-        new, n = hair.matte_hair(mesh, hair_tris, rough)
-        T = rough.shape[0]
-        if n < MATTE_MIN_TEXELS:
-            return {"files": {}, "record": {"applied": False, "reason": "too_few_texels", "texels": n, "texture_size": T}}
-        files = {"roughness": _write(new, out_dir / "roughness_matte.png")}
-        record = {"applied": True, "texels": n, "share": round(n / float(T * T), 4), "value": hair.MATTE_ROUGHNESS, "texture_size": T}
-        met = _read_map(maps.get("metallic"), grey=True)
-        base = _read_map(maps.get("base_color"))
-        if groups and met is not None and base is not None:
-            cleared, k = hair.clear_hair_metal(mesh, met, base, hair_tris, np.asarray(groups["centres"], dtype=np.float64),
-                                               int(groups["hair_i"]), int(groups["skin_i"]), keep_hair=True)
-            record["metal_cleared"] = k
-            if k:
-                files["metallic"] = _write(cleared, out_dir / "metallic_matte.png")
+        arrays = {"base_color": _read_map(maps.get("base_color")),
+                  "normal": _read_map(maps.get("normal")) if look.get("normal_map", True) else None,
+                  "roughness": _read_map(maps.get("roughness"), True), "metallic": _read_map(maps.get("metallic"), True),
+                  "ao": _read_map(maps.get("ao"), True)}
+        if mesh is None:
+            return {"files": {}, "record": {"applied": False, "reason": "no_mesh"}}
+        res = surface_paint(mesh, arrays, found, look, seed=seed_of(params, sc.asset.id), skin_metal=skin_metal)
+        meas = res.get("measures") or {}
+        if not res["maps"] or int(meas.get("texels_written") or 0) < SURFACE_MIN_TEXELS:
+            return {"files": {}, "record": {"applied": False, "tier": res.get("tier"), "reason": res.get("reason") or "too_few_texels",
+                                            "seconds": round(time.time() - t0, 1)}}
+        files = {k: _write(v, out_dir / f"{k}_surface.png") for k, v in res["maps"].items()}
+        record = {"applied": True, "tier": res["tier"], "seconds": round(time.time() - t0, 1),
+                  **{k: v for k, v in meas.items() if not isinstance(v, (list, dict))}}
         return {"files": files, "record": record}
 
     try:
-        return await asyncio.to_thread(work)
+        done = await asyncio.to_thread(work)
     except Exception as e:  # noqa: BLE001  (never fails the clean-up step)
         return {"files": {}, "record": {"applied": False, "reason": "error", "error": str(e)[:300]}}
+    f = done["files"]
+    if f:
+        await asyncio.to_thread(imaging.glb_replace_images, glb, roughness=f.get("roughness"), metallic=f.get("metallic"))
+        if f.get("normal") is not None:
+            await asyncio.to_thread(hair.glb_replace_normal, glb, f["normal"])
+    return done
 
 
 def skipped_mask(glb: Path, base: Path, tris: np.ndarray, dest: Path) -> Path:
@@ -496,13 +592,11 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
         record.setdefault("ran", False)
         record["seconds"] = round(float(record.get("find_seconds") or 0.0), 1)
         files = dict(found.get("files") or {})
-        if found.get("hair_tris") is not None:
-            matte = await matte_skipped(sc, glb, maps, found["hair_tris"], found.get("hair_groups"))
-            record["matte"] = matte["record"]
-            if matte["files"]:
-                files.update(matte["files"])
-                await asyncio.to_thread(imaging.glb_replace_images, glb, roughness=matte["files"]["roughness"],
-                                        metallic=matte["files"].get("metallic"))
+        if found.get("surface") is not None:
+            srf = await surface(sc, glb, maps, found["surface"], rec, params, found.get("skin_metal"))
+            record["surface"] = srf["record"]
+            files.update(srf["files"])
+            record["seconds"] = round(record["seconds"] + float(srf["record"].get("seconds") or 0.0), 1)
         return {"files": files, "metrics": {"hair_detail": record}, "relayout": False}
     out_dir = sc.dir / "hair"
     strength = strength_of(params)

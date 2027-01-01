@@ -177,7 +177,8 @@ def test_paint_adds_streaks_shading_bump_and_hair_roughness():
     b0, b1 = mp["base_color"][mask], r["maps"]["base_color"][mask]
     assert face.luminance(b1).std() > face.luminance(b0).std() + 0.005  # streaks where it was flat
     assert np.abs(r["maps"]["normal"][mask] - mp["normal"][mask]).max() > 0.02  # strand relief
-    assert abs(r["maps"]["roughness"][mask].mean() - hair.ROUGH["painted"]) < 0.06
+    rough = r["maps"]["roughness"][mask]
+    assert hair.ROUGH_BAND - 0.1 < rough.min() and rough.max() <= 1.0 and rough.mean() > 0.6  # rough hair, a smoother band
     assert r["maps"]["metallic"][mask].max() < 1e-9  # hair is not metal
     assert not np.any(r["maps"]["base_color"][~face.dilate_mask(mask, 4)] != mp["base_color"][~face.dilate_mask(mask, 4)])
 
