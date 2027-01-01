@@ -199,7 +199,7 @@ def test_a_redraw_framed_larger_is_lined_up_before_its_check(monkeypatch):
     other[196:205, 132:141] = (1, 0, 0)
     draw, _ = _drawer([other, other])
     got, tries = asyncio.run(hb.draw_view(hb.ViewSpec("front", None, "face", front=True), render, draw, ""))
-    assert got is None and not tries[0]["ok"]
+    assert got is None and not tries[0]["ok"] and "lined_up" not in tries[0]
 
 
 def _specs(mesh, monkeypatch):

@@ -382,7 +382,7 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
         picture = await draw(spec.name, render, prompt, seed)
         if refs:
             result = hold_face(refs, marks(picture), render.mm_per_px)
-            if not result["ok"]:
+            if not result["ok"] and result.get("face_found"):
                 moved = await asyncio.to_thread(line_up, picture, render)
                 if moved is not None:
                     again = hold_face(refs, marks(moved[0]), render.mm_per_px)
