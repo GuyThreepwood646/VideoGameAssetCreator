@@ -647,7 +647,9 @@ class Supervisor:
         e = self.engines[name]
         inst = self.settings.instances[name]
         try:
-            if await self.answers(name):
+            # With `discover`, search the ports before launching: answers() alone skips the search for PROBE_SECONDS
+            # after another one began (the queue's own search at app start), and a second copy would go on the card.
+            if await self.answers(name) or (inst.discover is not None and await self.locate(name, force=True)):
                 self._set(name, "running", "")
                 return
             if self.conflict(name):

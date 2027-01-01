@@ -99,6 +99,12 @@ def settings(settings_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _not_under_a_launcher(monkeypatch: pytest.MonkeyPatch):
+    """A backend started by VGAC.exe starts the engines; a test run must not inherit that from its parent."""
+    monkeypatch.delenv("VGAC_LAUNCHER_RESTART", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _never_touch_live_comfy(monkeypatch: pytest.MonkeyPatch):
     """Tests must never reach a real ComfyUI: the config above uses unroutable ports, and interrupt is a no-op."""
     from vgac import comfy
