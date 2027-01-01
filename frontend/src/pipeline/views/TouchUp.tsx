@@ -230,8 +230,9 @@ export function TouchUp({ paint, painting, onStart, onStop, onSave, saving, save
 const SHAPE_MODES: { id: ShapeMode; label: string; hint: string }[] = [
   { id: 'pull', label: 'Pull out', hint: 'Raises the surface under the brush, most in the middle, all in one direction. Each pass adds more.' },
   { id: 'push', label: 'Push in', hint: 'Sinks the surface under the brush, most in the middle. Each pass adds more; a thin part dents and stops before it goes through.' },
-  { id: 'smooth', label: 'Smooth', hint: 'Evens out lumps under the brush.' },
+  { id: 'smooth', label: 'Smooth', hint: 'Evens out lumps and jagged spots under the brush, gently on each pass.' },
   { id: 'flatten', label: 'Flatten', hint: 'Levels the area under the brush.' },
+  { id: 'untangle', label: 'Untangle', hint: 'One tap on a knot (a dense, crumpled clump of tiny triangles) lays it out smooth between the surface round it. Make the brush a little bigger than the knot. Only crumpled triangles move, so edges and details of normal size stay.' },
   { id: 'remove', label: 'Remove part', hint: 'One tap takes away a loose piece. The main body of the model stays.' },
 ]
 // The shape brushes stop at 1 cm: a step 4 model's points are about 1 cm apart, so a smaller brush moves one point or none.
@@ -258,13 +259,32 @@ export function ShapeBar({ shape, onStop }: { shape: ShapeState; onStop: () => v
           ))}
         </span>
       </div>
+      {s.mode === 'untangle' && (
+        <div className="brush-bar-row">
+          <button type="button" className="btn" onClick={shape.findKnots} title="Looks over the whole model for dense, crumpled clumps of tiny triangles and rings each in red. Nothing moves until you untangle them.">
+            Find knots
+          </button>
+          {shape.knotCount > 0 && (
+            <>
+              <button type="button" className="btn primary" onClick={shape.untangleKnots}>
+                Untangle {shape.knotCount === 1 ? 'the knot' : `all ${shape.knotCount} knots`}
+              </button>
+              <button type="button" className="btn" onClick={shape.clearKnots}>
+                Clear marks
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {s.mode !== 'remove' && (
         <div className="brush-bar-row">
           <BrushSize radius={s.radius} min={SHAPE_SIZE_MIN} max={SHAPE_SIZE_MAX} label="Shape brush size" onChange={(radius) => shape.setSettings({ radius })} />
-          <label className="brush-range">
-            Strength {Math.round(s.strength * 100)}%
-            <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => shape.setSettings({ strength: Number(e.target.value) / 100 })} aria-label="Shape brush strength" />
-          </label>
+          {s.mode !== 'untangle' && (
+            <label className="brush-range">
+              Strength {Math.round(s.strength * 100)}%
+              <input type="range" min={10} max={100} value={Math.round(s.strength * 100)} onChange={(e) => shape.setSettings({ strength: Number(e.target.value) / 100 })} aria-label="Shape brush strength" />
+            </label>
+          )}
         </div>
       )}
     </div>

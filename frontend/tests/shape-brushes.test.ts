@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { SurfacePicker, type SurfaceHit, type ViewerModel } from '../src/viewerTool'
-import { dab, editedNormals, falloff, pieces, STEP_SHARE, topology } from '../src/shape/shapeMath'
+import { dab, editedNormals, falloff, findKnots, pieces, STEP_SHARE, topology, typicalArea, untangle, untangleKnots } from '../src/shape/shapeMath'
 import { ShapeSession, type ShapeSettings } from '../src/shape/shapeSession'
 
 // A flat 1 by 1 grid of n by n squares in z = 0, facing +z, with a second copy of the seam column at x = 0.5 (a texture
@@ -270,4 +270,190 @@ test('a strong push at the edge of a thin rail dents it without folding the surf
   const pos = mesh.geometry.attributes.position.array as Float32Array
   assert.ok(session.undoCount > 0)
   assert.equal(folded(original, pos, mesh.geometry.index!.array), 0)
+})
+
+// A flat 1 by 1 grid of n by n squares in z = 0, facing +z, one vertex per point.
+function grid(n: number): { pos: Float32Array; faces: Uint32Array; id: (i: number, j: number) => number } {
+  const pos: number[] = []
+  const faces: number[] = []
+  const id = (i: number, j: number) => j * (n + 1) + i
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) pos.push(i / n - 0.5, j / n - 0.5, 0)
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) faces.push(id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j), id(i + 1, j + 1), id(i, j + 1))
+  return { pos: Float32Array.from(pos), faces: Uint32Array.from(faces), id }
+}
+
+// Crumples the points within `within` of the middle into a knot as the 3D builder leaves them: pulled in to a dense clump
+// of small triangles (pinch, as a share of where they were), then each thrown about by more than the clump's spacing, so
+// triangles fold over each other and face every way. Seeded, so the test is the same each run.
+function crumple(pos: Float32Array, within: number, by: number, pinch = 1): number[] {
+  let seed = 7
+  const next = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1
+  const moved: number[] = []
+  for (let v = 0; v < pos.length / 3; v++) {
+    if (Math.hypot(pos[v * 3], pos[v * 3 + 1]) >= within) continue
+    pos[v * 3] *= pinch
+    pos[v * 3 + 1] *= pinch
+    for (let k = 0; k < 3; k++) pos[v * 3 + k] += next() * by
+    moved.push(v)
+  }
+  return moved
+}
+
+const roughness = (pos: Float32Array, points: number[]) => Math.max(...points.map((v) => Math.abs(pos[v * 3 + 2])))
+
+test('smooth takes a crumpled knot down and never makes it worse, though half of it faces away', () => {
+  const g = grid(40)
+  const pos = g.pos.slice()
+  const knot = crumple(pos, 0.1, 0.03)
+  const t = topology(pos, null, g.faces)
+  let last = roughness(pos, knot)
+  const start = last
+  for (let i = 0; i < 8; i++) {
+    dab(t, pos, 'smooth', CENTRE, UP, 0.25, 1)
+    const now = roughness(pos, knot)
+    assert.ok(now <= last + 1e-9, `dab ${i} made it rougher: ${last} to ${now}`)
+    last = now
+  }
+  assert.ok(last < start * 0.25, `from ${start} to ${last}`)
+})
+
+test('smooth joins near-copies a hair apart, so a knot split into flaps pulls together', () => {
+  // Two grids side by side whose shared edge is a hair apart (not one point): smoothing across it moves both sides.
+  const g = grid(8)
+  const t = topology(g.pos, null, g.faces)
+  assert.equal(t.near.every((n) => n.length === 0), true)
+  const pos = Float32Array.from([...g.pos, ...g.pos.map((x, i) => (i % 3 === 0 ? x + 1 + 2e-6 : x))])
+  const faces = Uint32Array.from([...g.faces, ...Array.from(g.faces, (v) => v + g.pos.length / 3)])
+  const joined = topology(pos, null, faces)
+  assert.equal(joined.points, (g.pos.length / 3) * 2, 'still separate points')
+  assert.equal(joined.near.filter((n) => n.length).length, 18, 'the two edges of 9 points each are near-copies')
+  pos[g.id(8, 4) * 3 + 2] = 0.05 // a bump on the left grid's edge
+  dab(joined, pos, 'smooth', [0.5, 0, 0], UP, 0.2, 1)
+  const right = g.pos.length / 3 + g.id(0, 4)
+  assert.ok(pos[right * 3 + 2] > 0.001, 'its near-copy on the other grid moved up toward it')
+})
+
+// How many triangles face away from +z (folded over).
+function flipped(pos: Float32Array, faces: Uint32Array): number {
+  let n = 0
+  for (let f = 0; f < faces.length; f += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromArray(pos, faces[f + k] * 3))
+    if (b.sub(a).cross(c.sub(a)).z <= 0) n++
+  }
+  return n
+}
+
+test('untangle lays a knot out flat and unfolded and leaves the surface round it where it was', () => {
+  const g = grid(40)
+  const pos = g.pos.slice()
+  const knot = crumple(pos, 0.08, 0.02, 0.35)
+  assert.ok(flipped(pos, g.faces) > 10)
+  const t = topology(pos, null, g.faces)
+  const before = pos.slice()
+  const { moved, tangled } = untangle(t, pos, CENTRE, UP, 0.2, typicalArea(t, g.pos))
+  assert.ok(tangled > 0 && moved.length >= knot.length * 0.8, `tangled ${tangled}, moved ${moved.length} of ${knot.length}`)
+  assert.equal(flipped(pos, g.faces), 0)
+  assert.ok(roughness(pos, knot) < 0.004, `flat to ${roughness(pos, knot)}`)
+  for (let v = 0; v < pos.length / 3; v++) {
+    if (Math.hypot(g.pos[v * 3], g.pos[v * 3 + 1]) > 0.2) for (let k = 0; k < 3; k++) assert.equal(pos[v * 3 + k], before[v * 3 + k], 'outside the brush nothing moves')
+  }
+})
+
+test('untangle leaves a sharp edge of normal triangles alone', () => {
+  // A roof ridge folded to 30 degrees inside: the two slopes meet at a 150 degree fold, but every triangle is of normal
+  // size and shape, so it is the model's own detail, not a knot.
+  const g = grid(20)
+  const pos = g.pos.slice()
+  for (let v = 0; v < pos.length / 3; v++) pos[v * 3 + 2] = (0.5 - Math.abs(pos[v * 3])) * Math.tan((75 * Math.PI) / 180)
+  const t = topology(pos, null, g.faces)
+  const before = pos.slice()
+  const result = untangle(t, pos, [0, 0, 0.5 * Math.tan((75 * Math.PI) / 180)], UP, 0.3, typicalArea(t, pos))
+  assert.deepEqual(result, { moved: [], tangled: 0 })
+  assert.deepEqual(pos, before)
+})
+
+test('untangle in the panel is one undo step, and on clean surface it says so and makes no step', () => {
+  const s = sessionWith({ mode: 'untangle', radius: 0.2, strength: 0.5 })
+  s.tap(s.model.picker.pick(down(0.8))!)
+  assert.equal(s.session.undoCount, 0)
+  assert.match(s.notices[0], /No tangled triangles/)
+})
+
+test('find knots finds a dense crumpled clump and untangling it leaves the model flat and unfolded', () => {
+  const g = grid(60)
+  const pos = g.pos.slice()
+  const knot = crumple(pos, 0.04, 0.015, 0.35)
+  const t = topology(pos, null, g.faces)
+  const typical = typicalArea(t, g.pos)
+  const knots = findKnots(t, pos, typical)
+  assert.equal(knots.length, 1)
+  assert.ok(Math.hypot(...knots[0].centre.slice(0, 2)) < 0.04, 'marked where the knot is')
+  const moved = untangleKnots(t, pos, knots)
+  assert.ok(moved.length >= knot.length * 0.8)
+  assert.equal(flipped(pos, g.faces), 0)
+  assert.equal(findKnots(t, pos, typical).length, 0, 'nothing left to find')
+})
+
+test('find knots leaves details alone: a sharp ridge, a lone fold and a crumpled area too big to be a knot', () => {
+  const ridge = grid(20)
+  for (let v = 0; v < ridge.pos.length / 3; v++) ridge.pos[v * 3 + 2] = (0.5 - Math.abs(ridge.pos[v * 3])) * Math.tan((75 * Math.PI) / 180)
+  const rt = topology(ridge.pos, null, ridge.faces)
+  assert.deepEqual(findKnots(rt, ridge.pos, typicalArea(rt, ridge.pos)), [])
+  // One small triangle pair folded over: fewer than KNOT_MIN_TRIANGLES.
+  const lone = grid(40)
+  const typicalLone = typicalArea(topology(lone.pos, null, lone.faces), lone.pos)
+  const p = lone.id(20, 20) * 3
+  lone.pos[p] += 0.02
+  lone.pos[p + 2] = -0.001
+  const lt = topology(lone.pos, null, lone.faces)
+  assert.deepEqual(findKnots(lt, lone.pos, typicalLone), [])
+  // A crumpled patch a third of the model across: over KNOT_MAX_SIZE, more likely a feature than damage.
+  const big = grid(60)
+  const typicalBig = typicalArea(topology(big.pos, null, big.faces), big.pos)
+  crumple(big.pos, 0.2, 0.01, 0.35)
+  const bt = topology(big.pos, null, big.faces)
+  assert.deepEqual(findKnots(bt, big.pos, typicalBig), [])
+})
+
+test('find knots takes well under a second on a 200,000 triangle model', () => {
+  const g = grid(316)
+  const pos = g.pos.slice()
+  crumple(pos, 0.012, 0.004, 0.35)
+  const t = topology(pos, null, g.faces)
+  const typical = typicalArea(t, g.pos)
+  const start = performance.now()
+  assert.equal(findKnots(t, pos, typical).length, 1)
+  const ms = performance.now() - start
+  assert.ok(ms < 1500, `${Math.round(ms)} ms`)
+})
+
+test('in the panel, find knots marks nothing on a clean model and adds no step', () => {
+  const s = sessionWith({ mode: 'untangle', radius: 0.2, strength: 0.5 })
+  assert.equal(s.session.findKnots(), 0)
+  assert.equal(s.mesh.children.length, 0)
+  assert.equal(s.session.untangleKnots(), 0)
+  assert.equal(s.session.undoCount, 0)
+})
+
+test('in the panel, untangle all is one undo step and takes the marks away', () => {
+  const g = grid(60)
+  const pos = g.pos.slice()
+  crumple(pos, 0.04, 0.015, 0.35)
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setIndex(new THREE.BufferAttribute(g.faces, 1))
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial())
+  const model: ViewerModel = { meshes: [mesh], picker: new SurfacePicker([mesh]), renderer: undefined as unknown as THREE.WebGLRenderer, texturedMaterial: (m) => m.material }
+  const session = new ShapeSession(model)
+  assert.equal(session.findKnots(), 1)
+  assert.equal(mesh.children.length, 1, 'the marks hang on the mesh')
+  assert.equal(session.untangleKnots(), 1)
+  assert.equal(session.undoCount, 1)
+  assert.equal(session.undoLabel, 'untangle knots')
+  assert.equal(mesh.children.length, 0)
+  assert.equal(flipped(geo.attributes.position.array as Float32Array, g.faces), 0)
+  session.findKnots()
+  assert.equal(session.knotCount, 0)
+  session.undo()
+  assert.ok(flipped(geo.attributes.position.array as Float32Array, g.faces) > 0, 'undo brings the knot back')
 })

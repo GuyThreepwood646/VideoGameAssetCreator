@@ -3,9 +3,9 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import type { SurfaceHit, ViewerModel, ViewerTool } from '../viewerTool'
-import { dab, editedNormals, holdPoint, outward, pieces, REACH_SHARE, topology, type ShapeBrush, type Topology } from './shapeMath'
+import { dab, editedNormals, findKnots, holdPoint, outward, pieces, REACH_SHARE, topology, typicalArea, untangle, untangleKnots, type Knot, type ShapeBrush, type Topology } from './shapeMath'
 
-export type ShapeMode = ShapeBrush | 'remove'
+export type ShapeMode = ShapeBrush | 'untangle' | 'remove'
 export type ShapeSettings = {
   mode: ShapeMode
   radius: number // metres on the model
@@ -13,11 +13,13 @@ export type ShapeSettings = {
 }
 export const DEFAULT_SHAPE: ShapeSettings = { mode: 'pull', radius: 0.05, strength: 0.5 }
 
-export const SHAPE_LABEL: Record<ShapeMode, string> = {
+export const SHAPE_LABEL: Record<ShapeMode | 'knots', string> = {
   pull: 'pull out',
   push: 'push in',
   smooth: 'smooth the shape',
   flatten: 'flatten',
+  untangle: 'untangle',
+  knots: 'untangle knots',
   remove: 'remove part',
 }
 
@@ -39,6 +41,7 @@ type Part = {
   pieceOf: Int32Array
   triangles: number[] // per piece
   reach?: Reach // made on the first push or pull
+  typical?: number // typicalArea of the model as loaded, made on the first untangle
 }
 
 // What push and pull need of the model as loaded: its surface to cast rays at, each point's outward direction, and the
@@ -128,6 +131,9 @@ export class ShapeSession {
   private done: Step[] = []
   private undone: Step[] = []
   private nextId = 1
+  // The knots Find knots found, per part, and the marks drawn round them (line rings, so no pass that changes the
+  // model's materials or picks its meshes takes them for part of the model).
+  private found: { part: Part; knots: Knot[]; marks: THREE.Group }[] = []
 
   constructor(model: ViewerModel) {
     this.model = model
@@ -203,6 +209,7 @@ export class ShapeSession {
   }
 
   undo(): boolean {
+    this.clearKnots()
     const step = this.done.pop()
     if (!step) return false
     this.apply(step, false)
@@ -211,6 +218,7 @@ export class ShapeSession {
   }
 
   redo(): boolean {
+    this.clearKnots()
     const step = this.undone.pop()
     if (!step) return false
     this.apply(step, true)
@@ -226,6 +234,7 @@ export class ShapeSession {
   }
 
   private record(step: Omit<Step, 'id'>): void {
+    if (step.label !== SHAPE_LABEL.knots) this.clearKnots()
     this.done.push({ ...step, id: this.nextId++ })
     this.undone = []
   }
@@ -248,6 +257,85 @@ export class ShapeSession {
     this.show(part)
     this.record(step)
     return null
+  }
+
+  // Untangles the knot under a hit as one step. Returns why nothing moved, or null.
+  untangleAt(hit: SurfaceHit, radius: number): string | null {
+    const part = this.parts.find((p) => p.mesh === hit.mesh)
+    if (!part) return 'That part cannot be shaped.'
+    const inverse = part.mesh.matrixWorld.clone().invert()
+    const scale = part.mesh.matrixWorld.getMaxScaleOnAxis() || 1
+    const centre = hit.point.clone().applyMatrix4(inverse)
+    const facing = hit.normal.clone().transformDirection(inverse)
+    const held = part.pos.slice()
+    const { moved, tangled } = untangle(part.t, part.pos, [centre.x, centre.y, centre.z], [facing.x, facing.y, facing.z], radius / scale, this.typicalOf(part), part.removed)
+    if (!tangled) return 'No tangled triangles under the brush. Untangle only moves crumpled, folded triangles; use Smooth to even out a lump.'
+    if (!moved.length) return 'The tangle under the brush reaches past its edge on every side, so there is nothing to hold it in place. Make the brush bigger than the knot.'
+    const before = new Float32Array(moved.length * 3)
+    moved.forEach((p, k) => before.set(held.subarray(part.t.copies[p][0] * 3, part.t.copies[p][0] * 3 + 3), k * 3))
+    this.show(part)
+    this.record({ label: SHAPE_LABEL.untangle, part, points: moved, before, after: pointsAt(part, moved), removedPoints: [] })
+    return null
+  }
+
+  private typicalOf(part: Part): number {
+    if (part.typical === undefined) part.typical = typicalArea(part.t, part.original)
+    return part.typical
+  }
+
+  // Finds the knots of the whole model (shapeMath.ts findKnots) and marks each with a red ring. Returns how many.
+  findKnots(): number {
+    this.clearKnots()
+    for (const part of this.parts) {
+      const knots = findKnots(part.t, part.pos, this.typicalOf(part), part.removed)
+      if (!knots.length) continue
+      const marks = new THREE.Group()
+      marks.name = 'knot-marks'
+      const material = new THREE.LineBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true })
+      for (const knot of knots) {
+        const ring = new THREE.LineSegments(new THREE.WireframeGeometry(new THREE.SphereGeometry(Math.max(knot.size * 0.75, 1e-4), 10, 6)), material)
+        ring.position.set(...knot.centre)
+        ring.renderOrder = 999
+        marks.add(ring)
+      }
+      part.mesh.add(marks)
+      this.found.push({ part, knots, marks })
+    }
+    return this.found.reduce((n, f) => n + f.knots.length, 0)
+  }
+
+  get knotCount(): number {
+    return this.found.reduce((n, f) => n + f.knots.length, 0)
+  }
+
+  clearKnots(): void {
+    for (const { marks } of this.found) {
+      marks.removeFromParent()
+      marks.traverse((o) => {
+        const line = o as THREE.LineSegments
+        if (line.isLineSegments) {
+          line.geometry.dispose()
+          ;(line.material as THREE.Material).dispose()
+        }
+      })
+    }
+    this.found = []
+  }
+
+  // Untangles every knot Find knots found, one undo step per part, and takes the marks away. Returns the knots done.
+  untangleKnots(): number {
+    const done = this.knotCount
+    for (const { part, knots } of this.found) {
+      const held = part.pos.slice()
+      const moved = untangleKnots(part.t, part.pos, knots, part.removed)
+      if (!moved.length) continue
+      const before = new Float32Array(moved.length * 3)
+      moved.forEach((p, k) => before.set(held.subarray(part.t.copies[p][0] * 3, part.t.copies[p][0] * 3 + 3), k * 3))
+      this.show(part)
+      this.record({ label: SHAPE_LABEL.knots, part, points: moved, before, after: pointsAt(part, moved), removedPoints: [] })
+    }
+    this.clearKnots()
+    return done
   }
 
   // What a save sends, or null when the shape is the model's own.
@@ -325,8 +413,8 @@ export class ShapeSession {
       down: (hit) => {
         const settings = getSettings()
         if (!hit) return
-        if (settings.mode === 'remove') {
-          const why = this.removeAt(hit)
+        if (settings.mode === 'remove' || settings.mode === 'untangle') {
+          const why = settings.mode === 'remove' ? this.removeAt(hit) : this.untangleAt(hit, settings.radius)
           if (why) hooks.notice(why)
           else hooks.changed()
           return

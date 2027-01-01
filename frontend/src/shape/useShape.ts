@@ -22,6 +22,11 @@ export type ShapeState = {
   dirty: boolean
   markSaved: () => void
   notice: string | null
+  // Finds and marks the knots of the whole model; untangleKnots fixes all of them as one undo step.
+  findKnots: () => void
+  untangleKnots: () => void
+  clearKnots: () => void
+  knotCount: number
   saveBody: () => ReshapeBody | null
 }
 
@@ -73,6 +78,15 @@ export function useShape(model: ViewerModel | null): ShapeState {
     dirty: !!active && active.session.editMark !== active.baseline,
     markSaved: () => setActive((a) => (a ? { ...a, baseline: a.session.editMark } : a)),
     notice,
+    findKnots: () => {
+      if (!active) return
+      const n = active.session.findKnots()
+      setNotice(n ? null : 'No knots found. Knots are dense, crumpled clumps of tiny triangles; anything larger or made of normal triangles is left for you to judge.')
+      bump()
+    },
+    untangleKnots: () => act((s) => s.untangleKnots()),
+    clearKnots: () => act((s) => s.clearKnots()),
+    knotCount: active?.session.knotCount ?? 0,
     saveBody: () => active?.session.saveBody() ?? null,
   }
 }
