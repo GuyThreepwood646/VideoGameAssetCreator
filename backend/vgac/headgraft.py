@@ -102,9 +102,10 @@ def wanted(category: str | None, params: dict[str, Any], bald_route: bool, engin
 def _head_middle(alpha: np.ndarray, top: int, fig: int) -> float:
     """The head's middle across a view: the outline's run through the crown, from 0.04 to 0.09 of the figure's
     height under its top (the head from the brow to the mouth), widest on each side. The graph takes each crop's
-    middle as the same axis, so a hand raised beside the head, a hair tip or a pauldron in the head's band must not
-    move it (they moved the knight's right view 20 px and its front 15 px, a tenth of the crop, and the head built
-    shallow front to back)."""
+    middle as the same axis, so a hand raised beside the head, a hair tip or a pauldron in the head's band, apart from
+    the head, must not move it (they moved the knight's right view 20 px and its front 15 px, a tenth of the crop, and
+    the head built shallow front to back). Anything touching the head in those rows (a ponytail, a hood) still counts,
+    as before; the crown is taken to be the highest thing, as the crop's top already is."""
     crown = np.where(alpha[top: top + 3].any(axis=0))[0]
     cx = int(round(float(crown.mean())))
     lefts, rights = [], []
