@@ -153,6 +153,7 @@ HOLD_MIN_L = 30.0         # Lab lightness under which a painted colour is never 
 HOLD_PROUD_M = 0.005      # hair standing this far in front of the face is held even round the eyes (proud_of_face)
 HOLD_UNDER_M = 0.04       # the width over which the surface under a flap is found (proud_of_face)
 HEAD_VIEW = "head"        # the first picture fitted on the head alone, by its eyes and mouth (item 6)
+POINTS_FIT_SCALE = (0.6, 1.6)  # the fallback head fit's scale range: the crop already frames the picture's head to the model's
 HEAD_NECK = (1.35, 0.85)  # the head view fades in up the neck between these shares of (nose tip to top of head) below the
                           # nose tip (the chin is at about 0.65): the hand-over to the body's own fit lies on the neck, over
                           # about 6 cm (it was 0.95 to 0.75, about 2.5 cm, and showed as a line on the live W2-outfit1 run)
@@ -2064,7 +2065,12 @@ def fit_head(mesh: dict[str, np.ndarray], zone: dict[str, Any], pictures: list[t
             continue
         a = limit_squash(crop["image"], view["image"], face_detail.fit_picture(crop["image"], view["image"], info, inner), S)
         err = head_fit_error(crop["image"], view["image"], info, a)
-        if err is None or err > face_detail.LANDMARK_RESIDUAL_MAX or a.get("score", 0) < face_detail.ALIGN_MIN:
+        if not head_fit_ok(a, err):
+            b = points_head_fit(crop["image"], view["image"], info, inner, S)
+            if b is not None:
+                b["refused_fit"] = f"{a.get('how')}, score {a.get('score', 0):.2f}"
+                a, err = b, head_fit_error(crop["image"], view["image"], info, b)
+        if not head_fit_ok(a, err):
             tried[name] = ("its eyes and mouth could not be found on both" if err is None else
                            f"its eyes land {err:.2f} of the face's width from the model's") + f" (fit: {a.get('how')}, score {a.get('score', 0):.2f})"
             continue
@@ -2074,6 +2080,8 @@ def fit_head(mesh: dict[str, np.ndarray], zone: dict[str, Any], pictures: list[t
         rec.update(picture=name, yaw=round(float(cam.yaw_deg), 1), how=a.get("how"), score=round(float(a.get("score", 0)), 3),
                    eye_error=round(float(err), 3), fit={kk: a.get(kk) for kk in ("sx", "sy", "tx", "ty")},
                    head_px=crop.get("head_px"), nose_from=info.get("nose_from", "shape"), squash=a.get("squash"))
+        if a.get("refused_fit"):
+            rec["refused_fit"] = a["refused_fit"]
         if tried:
             rec["passed_over"] = tried
         v.info = rec
@@ -2310,6 +2318,32 @@ def one_head_per_side(yaws: dict[str, float], head_yaw: float) -> dict[str, str]
         return {}
     drop = a if abs(ra) < abs(rb) else b
     return {drop: "both three-quarter views frame the head from the same side; this one is nearer the front"}
+
+
+def head_fit_ok(a: dict[str, Any], err: float | None) -> bool:
+    """A head picture's fit is used when its eyes land within LANDMARK_RESIDUAL_MAX of the face's width of the model's
+    and the broad features agree (ALIGN_MIN)."""
+    from .stages import face_detail
+
+    return err is not None and err <= face_detail.LANDMARK_RESIDUAL_MAX and a.get("score", 0) >= face_detail.ALIGN_MIN
+
+
+def points_head_fit(crop: np.ndarray, render: np.ndarray, info: dict[str, Any], inner: np.ndarray,
+                    size: int) -> dict[str, Any] | None:
+    """The fallback when the face pass's fit is refused: MediaPipe's eyes and mouth on the whole crop and on the model's
+    render, fitted with one scale (fit_points). The face pass searches the picture's features near the model's nose, so
+    a picture whose face the crop frames well to one side finds no plausible points there and falls back to a
+    whole-face match, which can slide off the face. None when the points are not found on both or the scale is outside
+    POINTS_FIT_SCALE; the caller keeps it only if head_fit_ok passes on it."""
+    pc, pr = head_points(crop), head_points(render)
+    if pc is None or pr is None:
+        return None
+    u = fit_points(pc, pr, size)
+    if not POINTS_FIT_SCALE[0] <= u["sx"] <= POINTS_FIT_SCALE[1]:
+        return None
+    u["score"] = face.feature_match(face.apply_alignment(crop, u), render, inner, 6.0, 24.0)
+    u["how"] = "eyes and mouth, one scale, after the fit was refused"
+    return u
 
 
 def head_fit_error(crop: np.ndarray, render: np.ndarray, info: dict[str, Any], a: dict[str, Any]) -> float | None:
