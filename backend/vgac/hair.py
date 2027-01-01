@@ -874,8 +874,9 @@ BUMP_TILT = 0.09  # normal map: the typical tilt the strand relief gives the sur
 # The hair's roughness (PL-446): hair in a plain metallic-roughness shader reads as hair when most of it is rough (a faint
 # sheen that keeps its colour) and a broken band along the strands, where the surface faces up and outward, is smoother,
 # so the highlight gathers there as strands catching the light. A uniform smooth value lays a grey veil over dark hair.
-ROUGH_BASE = 0.85
-ROUGH_BAND = 0.55
+# PL-446 sweep (bakeoff/pl446): base 0.95 and band 0.6 kept the most colour of the values tried on four builds.
+ROUGH_BASE = 0.95
+ROUGH_BAND = 0.6
 ROUGH_BAND_UP = (0.62, 0.2)  # the band: surface up-component at its middle, and its half-width
 ROUGH_UNDER = 0.1  # roughness added in the under-layers (occlusion) and at the roots: light does not reach in there
 ROUGH_SWING = 0.06
@@ -973,7 +974,10 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
     colour False (the hair's surface alone, PL-446): the base colour is not written; metal, roughness and the strand
     relief are, and the roughness and relief keep off the face's protected texels (the eyes, brows, nose and mouth).
     surface: overrides of the roughness model and relief {rough_base, rough_band, band_up, band_width, tilt, relief
-    (False: no relief), keep_metal (True: the metal stays)}. lab_max: hair texels must also lie within this many Lab of
+    (False: no relief), keep_metal}. keep_metal defaults to True without the colour pass: on dark hair the builder's
+    metal tints the highlight with the hair's own colour, and taking it off greyed and lightened every build in the
+    PL-446 sweep (lightness 30 to 45 on the golden knight); the roughness band and relief are what turn the metal cap
+    into hair. With the colour pass the metal goes, as before. lab_max: hair texels must also lie within this many Lab of
     the hair colour (a region that was not confirmed: jewellery and armour of another colour stay as they are).
     edge_fade: the changes fade out over EDGE_FADE_M where the hair treated ends next to texels left as they were."""
     sf = surface or {}
@@ -1186,7 +1190,8 @@ def paint_hair(mesh: dict[str, np.ndarray], maps: dict[str, np.ndarray | None], 
         measures["roughness_before"] = round(float(r2[ys, xs].mean()), 3)
         measures["roughness_after"] = round(float(rn[ys, xs].mean()), 3)
         measures["band_share"] = round(float((sband > 0.3).mean()), 3)
-    if maps.get("metallic") is not None and not sf.get("keep_metal"):
+    keep_metal = bool(sf.get("keep_metal", not colour))
+    if maps.get("metallic") is not None and not keep_metal:
         m = maps["metallic"]
         m2 = m if m.ndim == 2 else m[..., 0]
         mn = m2.copy()
@@ -1327,6 +1332,18 @@ def surface_tier(found: dict[str, Any]) -> str | None:
     if found.get("reason") in ("helmet", "bald", "no_face", "not_hair_colour", "hair_like_skin"):
         return None  # (hair that cannot be told from skin: treating it would give bare skin hair roughness)
     return "colour"
+
+
+SURFACE_HEAD_SHARE_MIN = 0.15  # a region that was not confirmed must cover this share of the head band's surface
+
+
+def head_share(mesh: dict[str, np.ndarray], tris: np.ndarray) -> float:
+    """The share of the head band's surface (HEAD_BAND of the height from the top) the given triangles cover."""
+    v, f = mesh["verts"], mesh["faces"]
+    area = 0.5 * np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
+    y = v[f].mean(axis=1)[:, 1]
+    band = y >= float(v[:, 1].max()) - HEAD_BAND * float(v[:, 1].max() - v[:, 1].min())
+    return float(area[band & np.asarray(tris, dtype=bool)].sum() / max(float(area[band].sum()), 1e-12))
 
 
 HAIR_GROUP_LAB = 25.0  # another colour group this near the hair's, and a natural hair colour itself, is the hair too

@@ -83,13 +83,13 @@ def test_surface_tier_follows_what_the_finder_could_say():
 # --- the colour-free paint ------------------------------------------------------------------------------------------
 
 
-def test_the_surface_writes_no_colour_and_takes_the_metal_off():
+def test_the_surface_writes_no_colour_and_keeps_the_metal():
     m, mp = cap(20), maps()
     r = surface(m, mp)
     mask = r["mask"]
     assert mask.sum() > 1000
     assert "base_color" not in r["maps"] and r["measures"]["colour_written"] is False
-    assert r["maps"]["metallic"][mask].max() < 1e-9
+    assert "metallic" not in r["maps"]  # the builder's metal tints the highlight with the hair's colour
     assert np.abs(r["maps"]["normal"][mask] - mp["normal"][mask]).max() > 0.02  # strand relief
 
 
@@ -106,11 +106,11 @@ def test_rough_hair_with_a_smoother_band_where_it_faces_up_and_out():
     assert rough[mask].min() >= 0.3
 
 
-def test_the_face_keeps_its_roughness_and_relief_but_loses_metal():
+def test_the_face_keeps_its_roughness_and_relief_but_loses_metal_when_metal_goes():
     m, mp = cap(20), maps()
     protect = np.zeros((128, 128))
     protect[:, :64] = 1.0
-    r = surface(m, mp, protect=protect)
+    r = surface(m, mp, protect=protect, surface={"keep_metal": False})
     mask = r["mask"]
     kept = mask & (protect > 0.5)
     kept[:, 56:] = False  # the protection fades over about a centimetre at its edge
@@ -123,7 +123,7 @@ def test_the_face_keeps_its_roughness_and_relief_but_loses_metal():
 def test_a_lab_limit_leaves_jewellery_of_another_colour_alone():
     m, mp = cap(20), maps()
     mp["base_color"][40:60, 40:90] = GOLD_RGB  # a gold band on the hair triangles
-    r = surface(m, mp, lab_max=hair.SURFACE_LAB_MAX)
+    r = surface(m, mp, lab_max=hair.SURFACE_LAB_MAX, surface={"keep_metal": False})
     gold = np.zeros((128, 128), dtype=bool)
     gold[44:56, 44:86] = True
     assert r["maps"]["metallic"][gold].min() > 0.99  # the gold keeps its metal
@@ -132,11 +132,10 @@ def test_a_lab_limit_leaves_jewellery_of_another_colour_alone():
     assert hairpx.sum() > 500 and r["maps"]["metallic"][hairpx].max() < 1e-9
 
 
-def test_keep_metal_leaves_the_metal_map():
+def test_metal_can_be_taken_off():
     m, mp = cap(20), maps()
-    r = surface(m, mp, surface={"keep_metal": True})
-    assert "metallic" not in r["maps"]
-    assert "roughness" in r["maps"]
+    r = surface(m, mp, surface={"keep_metal": False})
+    assert r["maps"]["metallic"][r["mask"]].max() < 1e-9
 
 
 def test_no_relief_leaves_the_normal_map():
@@ -242,7 +241,7 @@ def test_surface_writes_files_and_the_glb_and_never_the_colour(tmp_path, monkeyp
     monkeypatch.setattr(hd.hair, "glb_replace_normal", lambda glb, p: swapped.update(normal=p))
     res = asyncio.run(hd.surface(_Ctx(tmp_path), tmp_path / "prep.glb", paths, _found(m), {"style": "realistic_pbr"}, {}))
     assert res["record"]["applied"] is True and res["record"]["tier"] == "colour"
-    assert set(res["files"]) == {"normal", "roughness", "metallic"}
+    assert set(res["files"]) == {"normal", "roughness"}
     assert "base_color" not in swapped and swapped.get("roughness") == res["files"]["roughness"]
 
 
@@ -272,3 +271,14 @@ def test_dark_cloth_near_dark_hair_is_not_grown_into():
     c = face.to_lab(np.array([HAIR_RGB, SKIN_RGB, cloth]))
     grown = hair.grow_region(m, rows < 3, base, c, 0)
     assert not grown[rows >= 7].any()
+
+
+def test_a_rejected_region_covering_little_of_the_head_is_left_alone():
+    m = cap(20)
+    rows = np.arange(len(m["faces"])) // 40
+    T = 128
+    _, base = _coloured(m, T, lambda r: HAIR_RGB if r < 1 else (0.3, 0.3, 0.55))  # a knob of hair colour on a blue cap
+    mp = {**maps(T), "base_color": base}
+    found = {**_found(m), "tris": rows < 1, "centres": centres()}
+    res = hd.surface_paint(m, mp, found, {"photoreal": True})
+    assert res["maps"] == {} and res["reason"] == "too_little_of_the_head"

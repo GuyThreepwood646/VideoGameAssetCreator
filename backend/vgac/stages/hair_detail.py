@@ -317,8 +317,9 @@ SURFACE_PAINT_MAX = 2048  # the surface is worked out at most at this size; larg
 
 def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | None], found: dict[str, Any], look: dict[str, Any],
                   seed: int = 0, skin_metal: float | None = None, surface: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The hair's surface when the colour pass does not run (PL-446): metal off, the hair roughness (rough with a broken
-    band along the strands) and the strand relief, on find_hair's triangles; the base colour is never written. found:
+    """The hair's surface when the colour pass does not run (PL-446): the hair roughness (rough with a broken band along
+    the strands) and the strand relief on find_hair's triangles; the metal stays as it is (see hair.paint_hair's
+    keep_metal) and the base colour is never written. found:
     find_hair's result (tris, centres, hair_i, skin_i, found, reason, agreement, outline). arrays: the maps as float
     arrays (base_color (T,T,3), normal, roughness, metallic, ao), the data maps at their own size (painted once, at that
     size: nothing is written at the colour's). -> {maps (the changed data maps), tier, measures, mask} or {maps: {},
@@ -337,6 +338,11 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
     tris = np.asarray(found["tris"], dtype=bool)
     nb = hair.triangle_neighbours(mesh["faces"], mesh["verts"])
     grown = hair.grow_region(mesh, tris, base, centres, hi, nb, head_only=tier == "colour")
+    if tier == "colour":
+        share = hair.head_share(mesh, grown)
+        if share < hair.SURFACE_HEAD_SHARE_MIN:
+            # a region that was not confirmed and covers little of the head (a knob on a helmet): not hair
+            return {"maps": {}, "tier": tier, "reason": "too_little_of_the_head", "head_share": round(share, 3)}
     T_full = data["roughness"].shape[0]
     full = {k: v for k, v in data.items() if v.shape[0] == T_full}
     # strands are about 4 mm wide: 2048 texels hold them on a head, so a 4096 map is worked out at 2048 (a quarter of
@@ -357,7 +363,7 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
         b2 = base if base.shape[0] == T_full else face.resize(base, T_full, Image.BOX)
     stray = 0
     met = changed.get("metallic", full.get("metallic"))
-    if tier == "region" and met is not None and not (surface or {}).get("keep_metal"):
+    if tier == "region" and met is not None and (surface or {}).get("keep_metal") is False:
         cleared, stray = hair.clear_hair_metal(mesh, met, b2, grown, centres, hi, si)
         if stray:
             changed["metallic"] = cleared
