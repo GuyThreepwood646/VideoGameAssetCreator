@@ -438,7 +438,7 @@ def _gap_bake(ball, monkeypatch, hair, fail="quarter_left"):
     real = hb.draw_view
 
     async def draw_view(spec, render, draw, note, **kw):
-        if spec.name == fail:
+        if spec.name.startswith(fail):                      # and its retry at a smaller turn
             return None, [{"seed": 11, "ok": False}]
         return await real(spec, render, draw, note, **kw)
 
@@ -450,6 +450,36 @@ def _gap_bake(ball, monkeypatch, hair, fail="quarter_left"):
     out, info = asyncio.run(hb.bake(mesh, atlas, _colour_tex(atlas, 0.2), hair, FRAME, specs, draw))
     cam = {s.name: s.camera for s in specs}
     return out.reshape(-1, 3)[atlas.idx], info, cam
+
+
+def test_a_failed_three_quarter_is_drawn_again_at_a_smaller_turn(ball, monkeypatch):
+    mesh, atlas = ball
+    specs = _specs(mesh, monkeypatch)
+    real, drawn = hb.draw_view, {}
+
+    async def draw_view(spec, render, draw, note, **kw):
+        drawn[spec.name] = spec
+        if spec.name == "quarter_left":
+            return None, [{"seed": 11, "ok": False}, {"seed": 12, "ok": False}]
+        return await real(spec, render, draw, note, **kw)
+
+    async def draw(name, render, prompt, seed):
+        return np.where(render.mask[..., None], np.array([0.9, 0.7, 0.6]), mv.GREY)
+
+    monkeypatch.setattr(hb, "draw_view", draw_view)
+    out, info = asyncio.run(hb.bake(mesh, atlas, _colour_tex(atlas, 0.2), np.zeros(len(atlas.idx), bool), FRAME, specs, draw))
+    views = info["views"]
+    assert views["quarter_left"]["retried_as"] == "quarter_left_at30" and "front_claims" not in views["quarter_left"]
+    assert views["quarter_left_at30"]["used"] == 11 and hb._turn(drawn["quarter_left_at30"].camera, FRAME) == hb.RETRY_TURN
+    assert "retried_as" not in views["quarter_right"]
+
+
+def test_a_placed_quarter_turned_little_does_not_stand_in_for_the_45_degree_view():
+    front = hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=64), None, None)
+    for turn, drawn in ((-18.0, True), (-40.0, False)):
+        placed = hb.HeadPicture(mv.head_camera(FRAME, turn, size=64), None, None)
+        names = [s.name for s in hb.view_specs(FRAME, {sp.HEAD_VIEW: front, "head_quarter": placed})]
+        assert ("quarter_right" in names) == drawn and "quarter_left" in names and "head_quarter" in names
 
 
 def test_the_front_takes_over_a_failed_three_quarters_skin(ball, monkeypatch):

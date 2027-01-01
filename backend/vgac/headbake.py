@@ -14,7 +14,8 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
        its eyes against the head frame's), the others on their outline and on following
        the render's light and dark over the head (a side view can turn the head round with the shoulders in place); a
        second seed follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
-       that fails twice leaves its share of the face's skin to the front, as far as the front sees it.
+       that fails twice is drawn again at 30 degrees, and failing that leaves its share of the face's skin to the front,
+       as far as the front sees it.
     5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
        no view sees take the nearest painted colour.
 
@@ -50,6 +51,8 @@ SKIN_AB, SKIN_LAB = 14.0, 30.0      # how near (Lab a-b, and Lab) a builder texe
 HAIR_LAB = 16.0                     # and how near the crown's colour a hair texel must be down there
 POWER, FULL_AT = 6.0, 0.05          # Laydown's weight power and full-cover weight for the head
 FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no picture may paint, on a 1.7 m figure
+QUARTER_MIN_TURN = 30.0             # a placed head picture turned less than this does not stand in for a 45-degree view
+RETRY_TURN = 30.0                   # a three-quarter that fails twice is drawn again turned this far from the front
 GAP_CLAIM, GAP_POWER = 4.0, 3.0      # the front's weight over a failed three-quarter's share of the head
 FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
                                     # (wider fades left a faint line on a long-haired temple)
@@ -311,11 +314,11 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
     size = front.camera.size
     quarters = [(n, p) for n, p in sorted(pictures.items()) if n != sp.HEAD_VIEW][:2]
     specs = [ViewSpec("front", front.camera, "face", placed=front, front=True)]
-    turns = [float((p.camera.yaw_deg - yaw + 180) % 360 - 180) for _, p in quarters]
+    turns = [_turn(p.camera, frame) for _, p in quarters]
     eyes = frame_eyes(frame)
     specs += [ViewSpec(n, p.camera, "face", placed=p, eyes=eyes) for n, p in quarters]
     for name, turn in (("quarter_left", 45.0), ("quarter_right", -45.0)):
-        if not any(t * turn > 0 for t in turns):
+        if not any(t * turn > 0 and abs(t) >= QUARTER_MIN_TURN for t in turns):
             specs.append(ViewSpec(name, mv.head_camera(frame, yaw + turn, size=size), "face", eyes=eyes))
     facing = ", the face looking towards the {} edge of the picture"
     specs += [ViewSpec("side_left", mv.head_camera(frame, yaw + 90, size=size), "side", facing.format("left")),
@@ -324,6 +327,22 @@ def view_specs(frame: headframe.HeadFrame, pictures: dict[str, HeadPicture]) -> 
               ViewSpec("above", mv.head_camera(frame, yaw + 180, tilt=62.0, size=size, above_eyes=0.6), "back",
                        ", seen from above and behind")]
     return specs
+
+
+def _turn(camera: face.Camera, frame: headframe.HeadFrame) -> float:
+    """Degrees a camera is turned from the face's direction, -180..180."""
+    return float((camera.yaw_deg - frame.yaw_deg + 180) % 360 - 180)
+
+
+def retry_spec(spec: ViewSpec, frame: headframe.HeadFrame) -> ViewSpec | None:
+    """A failed three-quarter drawn again at RETRY_TURN on the same side, where the face is less turned and the edit model
+    keeps it in place more often; a real view then covers the temple and cheek, not the front's stretched edge. None
+    for a view already turned that little."""
+    turn = _turn(spec.camera, frame)
+    if spec.kind != "face" or spec.front or abs(turn) <= RETRY_TURN + 5:
+        return None
+    camera = mv.head_camera(frame, frame.yaw_deg + np.copysign(RETRY_TURN, turn), size=spec.camera.size)
+    return ViewSpec(f"{spec.name}_at{int(RETRY_TURN)}", camera, "face", eyes=frame_eyes(frame))
 
 
 def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> dict[str, Any]:
@@ -566,17 +585,26 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
 
     region_tex = np.zeros((side, side), dtype=np.float64)
     region_tex.ravel()[atlas.idx] = on_head
-    for spec in specs:
+    async def attempt(spec: ViewSpec) -> tuple[np.ndarray | None, mv.Render]:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
         picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.",
                                          head_px=None if spec.kind == "face" else await asyncio.to_thread(head_px, render))
         record[spec.name] = {"tries": tries, "used": tries[-1]["seed"] if picture is not None else None}
+        return picture, render
+
+    for planned in specs:
+        picture, render = await attempt(planned)
+        spec = planned
+        if picture is None and (again := retry_spec(planned, frame)) is not None:
+            record[planned.name]["retried_as"] = again.name
+            picture, render = await attempt(again)
+            spec = again
         if picture is None:
-            if spec.front:
+            if planned.front:
                 raise Skip(FRONT_FAILED)
-            if spec.kind == "face" and front_laid is not None:
-                await asyncio.to_thread(claim, spec.camera)
-                record[spec.name]["front_claims"] = True
+            if planned.kind == "face" and front_laid is not None:
+                await asyncio.to_thread(claim, planned.camera)
+                record[planned.name]["front_claims"] = True
             continue
         if folder is not None:
             await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
