@@ -908,3 +908,70 @@ def test_a_hair_strand_no_picture_paints_keeps_its_own_colour() -> None:
     # without the hold, the unreached end is pulled toward the painted skin round it (what the hold prevents)
     plain = srcproject.finish(atlas, base, paint, alpha, {**zt, "hold": np.zeros_like(strand)}, {}).reshape(-1, 3)[atlas.idx]
     assert np.abs(plain[unreached & inner] - HAIR).max() > 0.1
+
+
+def test_the_points_fallback_keeps_to_the_face_pass_rules_for_an_eye_and_mouth_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    crop_pts = np.array([[150.0, 350.0], [350.0, 340.0], [260.0, 600.0]])
+    render_pts = crop_pts * 1.02 + [200.0, -20.0]
+    crop, render = np.zeros((4, 4, 3)), np.ones((4, 4, 3))
+    info = {"width_px": 385.0}
+    found = {"crop": crop_pts, "render": render_pts}
+    monkeypatch.setattr(srcproject, "head_points", lambda img: found["crop"] if img is crop else found["render"])
+    match = {"score": 0.47}
+    monkeypatch.setattr(face, "feature_match", lambda *a, **k: match["score"])
+    b, why = srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)
+    assert b is not None and why == "" and b["score"] == 0.47 and "refused" in b["how"]
+    assert np.allclose(srcproject.moved_points(crop_pts, b), render_pts, atol=0.05)
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.60)[0] is None  # more than FIT_BEHIND_MAX behind
+    match["score"] = 0.62
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.68)[0] is None  # under FIT_HOLD_MIN, the refused fit over it
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.64)[0] is not None  # the same score, the refused fit under it
+    match["score"] = 0.25
+    assert "score" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.0)[1]  # under POINTS_FIT_SCORE_MIN
+    match["score"] = 0.47
+    found["render"] = crop_pts * 1.5 + [-100.0, -150.0]
+    assert "scale" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)[1]  # a scale no head crop needs
+    found["render"] = crop_pts + [500.0, 0.0]
+    assert "moves the face" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)[1]  # another face, further off
+    found["render"] = crop_pts + np.array([[200.0, 0.0], [200.0, 0.0], [300.0, 0.0]])
+    assert "residual" in srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)[1]  # the mouth does not follow
+    found["crop"] = None
+    assert srcproject.points_head_fit(crop, render, info, None, 1024, 0.40)[0] is None  # no face found in the picture
+
+
+def test_fit_head_takes_the_points_fallback_only_when_the_fit_is_refused_and_the_eyes_land(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vgac.stages import face_detail
+
+    cam = type("C", (), {"size": 64, "yaw_deg": -25.0})()
+    zone = {"found": True, "head": None, "cam": cam, "view": {"image": np.zeros((64, 64, 3))}, "info": {"width_px": 30.0}}
+    monkeypatch.setattr(face, "inner_face", lambda info: None)
+    monkeypatch.setattr(face, "painted_head", lambda *a, **k: {"image": np.zeros((64, 64, 3)), "head_px": 20.0})
+    monkeypatch.setattr(srcproject, "limit_squash", lambda crop, render, a, size: a)
+    monkeypatch.setattr(srcproject, "make_head_view", lambda *a, **k: srcproject.View("head", 1.0))
+    prep = lambda src, n: (np.zeros((64, 64, 3)), np.ones((64, 64)))  # noqa: E731
+    whole = {"how": "whole face", "score": 0.4, "sx": 1.0, "sy": 1.0, "tx": -100.0, "ty": 0.0}
+    monkeypatch.setattr(face_detail, "fit_picture", lambda *a: dict(whole))
+    points = {"how": "eyes and mouth, one scale, after the fit was refused", "score": 0.47, "sx": 1.02, "sy": 1.02,
+              "tx": 200.0, "ty": -20.0}
+    calls = []
+
+    def fallback(*a):  # noqa: ANN002, ANN202
+        calls.append(a[-1])
+        return dict(points), ""
+
+    monkeypatch.setattr(srcproject, "points_head_fit", fallback)
+    errors = {"whole face": None, points["how"]: 0.014}
+    monkeypatch.setattr(srcproject, "head_fit_error", lambda crop, render, info, a: errors[a["how"]])
+    v, rec = srcproject.fit_head({}, zone, [("source", "pic")], 1.0, prep=prep)
+    assert v is not None and rec["how"] == points["how"] and calls == [0.4]
+    assert rec["refused_fit"].startswith("its eyes and mouth could not be found on both (fit: whole face, score 0.40")
+    errors[points["how"]] = 0.3  # the fallback's eyes land off the model's: still refused, both reasons kept
+    v, rec = srcproject.fit_head({}, zone, [("source", "pic")], 1.0, prep=prep)
+    assert v is None and "fit: whole face" in rec["refused"] and "fallback: its eyes land 0.30" in rec["refused"]
+    errors[points["how"]], points["score"] = 0.014, 0.1  # a fallback under ALIGN_MIN is refused by fit_head too
+    v, rec = srcproject.fit_head({}, zone, [("source", "pic")], 1.0, prep=prep)
+    assert v is None and "score 0.10" in rec["refused"]
+    calls.clear()
+    errors["whole face"] = 0.02  # a fit that passes is used as it is, and the fallback is not tried
+    v, rec = srcproject.fit_head({}, zone, [("source", "pic")], 1.0, prep=prep)
+    assert v is not None and rec["how"] == "whole face" and "refused_fit" not in rec and calls == []
