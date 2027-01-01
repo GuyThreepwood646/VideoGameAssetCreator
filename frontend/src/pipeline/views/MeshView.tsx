@@ -93,6 +93,14 @@ export function MeshView({ version, category, asset, hairFocus, describeWords, o
   const paintTool = painting && model ? paint.toolFor(model) : null
   const shapeTool = shaping && model ? shape.toolFor(model) : null
   const shapeHeld = shape.canUndo || shape.dirty
+  // Knot marks belong to shaping: they go when it stops.
+  const clearKnots = useRef(shape.clearKnots)
+  useEffect(() => {
+    clearKnots.current = shape.clearKnots
+  })
+  useEffect(() => {
+    if (!shaping) clearKnots.current()
+  }, [shaping])
   const paintHere = !!model && !!paint.toolFor(model) // paint held for another version's model does not block this one
   const shapeBlocked = version.files.with_hair_glb
     ? 'The shape brushes are not available yet on models with hair from the library.'

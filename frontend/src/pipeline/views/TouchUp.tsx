@@ -259,6 +259,23 @@ export function ShapeBar({ shape, onStop }: { shape: ShapeState; onStop: () => v
           ))}
         </span>
       </div>
+      {s.mode === 'untangle' && (
+        <div className="brush-bar-row">
+          <button type="button" className="btn" onClick={shape.findKnots} title="Looks over the whole model for dense, crumpled clumps of tiny triangles and rings each in red. Nothing moves until you untangle them.">
+            Find knots
+          </button>
+          {shape.knotCount > 0 && (
+            <>
+              <button type="button" className="btn primary" onClick={shape.untangleKnots}>
+                Untangle {shape.knotCount === 1 ? 'the knot' : `all ${shape.knotCount} knots`}
+              </button>
+              <button type="button" className="btn" onClick={shape.clearKnots}>
+                Clear marks
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {s.mode !== 'remove' && (
         <div className="brush-bar-row">
           <BrushSize radius={s.radius} min={SHAPE_SIZE_MIN} max={SHAPE_SIZE_MAX} label="Shape brush size" onChange={(radius) => shape.setSettings({ radius })} />

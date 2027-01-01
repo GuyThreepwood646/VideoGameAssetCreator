@@ -518,64 +518,62 @@ const SETTLED = 1e-5
 
 export type Untangled = { moved: number[]; tangled: number }
 
-// Untangle: finds the knot triangles the brush reaches (see SLIVER_QUALITY) and lays their points out evenly between the
-// good surface round them, which stays where it is. Only the knot and the points next to it move; a part of a knot with
-// no good surface round it is left alone. typical is typicalArea of the model as loaded. Changes pos in place.
-export function untangle(t: Topology, pos: Float32Array, centre: [number, number, number], facing: [number, number, number], radius: number, typical: number, removed?: Uint8Array): Untangled {
-  const area = reach(t, pos, centre, facing, radius, removed)
-  if (!area.size) return { moved: [], tangled: 0 }
-  type Face = { f: number; normal: [number, number, number]; area: number; quality: number }
-  const faces: Face[] = []
-  for (let f = 0; f < t.faces.length; f += 3) {
-    const ps = [t.pointOf[t.faces[f]], t.pointOf[t.faces[f + 1]], t.pointOf[t.faces[f + 2]]]
-    if (ps.filter((p) => area.has(p)).length < 2) continue
-    faces.push({ f, ...triangle(pos, t.faces[f], t.faces[f + 1], t.faces[f + 2]) })
-  }
-  const bad = new Set<number>()
+// The knot triangles among the given ones (triangle numbers), by the tests above.
+export function tangledFaces(t: Topology, pos: Float32Array, typical: number, faces: Iterable<number>): Set<number> {
+  type Face = { normal: [number, number, number]; area: number; quality: number; folds: number }
+  const info = new Map<number, Face>()
   const edges = new Map<number, number[]>()
-  faces.forEach((face, i) => {
-    if (face.quality < SLIVER_QUALITY) bad.add(i)
-    const ps = [t.pointOf[t.faces[face.f]], t.pointOf[t.faces[face.f + 1]], t.pointOf[t.faces[face.f + 2]]]
+  const bad = new Set<number>()
+  for (const f of faces) {
+    const face = { ...triangle(pos, t.faces[f * 3], t.faces[f * 3 + 1], t.faces[f * 3 + 2]), folds: 0 }
+    info.set(f, face)
+    if (face.quality < SLIVER_QUALITY) bad.add(f)
     for (let k = 0; k < 3; k++) {
-      const a = ps[k]
-      const b = ps[(k + 1) % 3]
+      const a = t.pointOf[t.faces[f * 3 + k]]
+      const b = t.pointOf[t.faces[f * 3 + ((k + 1) % 3)]]
       if (a === b) continue
       const key = Math.min(a, b) * t.points + Math.max(a, b)
       const list = edges.get(key)
-      if (list) list.push(i)
-      else edges.set(key, [i])
+      if (list) list.push(f)
+      else edges.set(key, [f])
     }
-  })
-  const folds = new Map<number, number>()
+  }
   const fine = (face: Face) => face.area < SMALL_SHARE * typical || face.quality < ROUGH_QUALITY
   for (const list of edges.values()) {
     if (list.length > 2) {
-      for (const i of list) bad.add(i)
+      for (const f of list) bad.add(f)
       continue
     }
     if (list.length < 2) continue
-    const [f, g] = [faces[list[0]], faces[list[1]]]
+    const f = info.get(list[0])!
+    const g = info.get(list[1])!
     const dot = f.normal[0] * g.normal[0] + f.normal[1] * g.normal[1] + f.normal[2] * g.normal[2]
-    if (dot < FOLD_DOT) for (const i of list) folds.set(i, (folds.get(i) ?? 0) + 1)
+    if (dot < FOLD_DOT) {
+      f.folds++
+      g.folds++
+    }
     if ((dot < FOLD_DOT && (fine(f) || fine(g))) || (dot < 0 && fine(f) && fine(g))) {
       bad.add(list[0])
       bad.add(list[1])
     }
   }
-  for (const [i, n] of folds) if (n >= 3) bad.add(i)
-  if (!bad.size) return { moved: [], tangled: 0 }
-  // The knot's points and the ring next to them move; every other point holds the patch in place.
+  for (const [f, face] of info) if (face.folds >= 3) bad.add(f)
+  return bad
+}
+
+// Lays the points of the knot triangles, and the ring of points next to them that may move, out evenly between the
+// points round them, which stay. A piece of the knot that touches no held point has nothing to lie between and is left
+// as it is. Stops once no point moves more than settle. Returns the points that moved.
+function relaxKnot(t: Topology, pos: Float32Array, bad: Set<number>, may: (p: number) => boolean, settle: number, removed?: Uint8Array): number[] {
   const free = new Set<number>()
-  for (const i of bad) {
-    const f = faces[i].f
+  for (const f of bad) {
     for (let k = 0; k < 3; k++) {
-      const p = t.pointOf[t.faces[f + k]]
-      if (area.has(p)) free.add(p)
+      const p = t.pointOf[t.faces[f * 3 + k]]
+      if (may(p)) free.add(p)
     }
   }
-  for (const p of [...free]) for (const q of linked(t, p)) if (area.has(q) && !removed?.[q]) free.add(q)
-  // A piece of the knot that touches no held point has nothing to lie between: it is left as it is.
-  const anchored = new Set<number>()
+  for (const p of [...free]) for (const q of linked(t, p)) if (may(q) && !removed?.[q]) free.add(q)
+  const anchored: number[] = []
   const seen = new Set<number>()
   for (const start of free) {
     if (seen.has(start)) continue
@@ -592,31 +590,143 @@ export function untangle(t: Topology, pos: Float32Array, centre: [number, number
         }
       }
     }
-    if (held) for (const p of group) anchored.add(p)
+    if (held) anchored.push(...group)
   }
-  const order = [...anchored]
-  const before = order.map((p) => t.copies[p][0] * 3).map((v) => [pos[v], pos[v + 1], pos[v + 2]])
-  const around = order.map((p) => linked(t, p).filter((q) => !removed?.[q]))
+  const before = anchored.map((p) => t.copies[p][0] * 3).map((v) => [pos[v], pos[v + 1], pos[v + 2]])
+  const around = anchored.map((p) => linked(t, p).filter((q) => !removed?.[q]))
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let most = 0
-    order.forEach((p, i) => {
+    anchored.forEach((p, i) => {
       const v = t.copies[p][0] * 3
-      const m = [0, 0, 0]
+      let mx = 0
+      let my = 0
+      let mz = 0
       for (const q of around[i]) {
         const w = t.copies[q][0] * 3
-        for (let k = 0; k < 3; k++) m[k] += pos[w + k] / around[i].length
+        mx += pos[w]
+        my += pos[w + 1]
+        mz += pos[w + 2]
       }
-      const x = pos[v] + (m[0] - pos[v]) * RELAX
-      const y = pos[v + 1] + (m[1] - pos[v + 1]) * RELAX
-      const z = pos[v + 2] + (m[2] - pos[v + 2]) * RELAX
+      const n = around[i].length
+      const x = pos[v] + (mx / n - pos[v]) * RELAX
+      const y = pos[v + 1] + (my / n - pos[v + 1]) * RELAX
+      const z = pos[v + 2] + (mz / n - pos[v + 2]) * RELAX
       most = Math.max(most, Math.abs(x - pos[v]), Math.abs(y - pos[v + 1]), Math.abs(z - pos[v + 2]))
       setPoint(t, pos, p, x, y, z)
     })
-    if (most < SETTLED * radius) break
+    if (most < settle) break
   }
-  const moved = order.filter((p, i) => {
+  return anchored.filter((p, i) => {
     const v = t.copies[p][0] * 3
     return pos[v] !== before[i][0] || pos[v + 1] !== before[i][1] || pos[v + 2] !== before[i][2]
   })
-  return { moved, tangled: bad.size }
+}
+
+// Untangle: finds the knot triangles the brush reaches (see SLIVER_QUALITY) and lays their points out evenly between the
+// good surface round them, which stays where it is. typical is typicalArea of the model as loaded. Changes pos in place.
+export function untangle(t: Topology, pos: Float32Array, centre: [number, number, number], facing: [number, number, number], radius: number, typical: number, removed?: Uint8Array): Untangled {
+  const area = reach(t, pos, centre, facing, radius, removed)
+  if (!area.size) return { moved: [], tangled: 0 }
+  const faces: number[] = []
+  for (let f = 0; f < t.faces.length / 3; f++) {
+    let inside = 0
+    for (let k = 0; k < 3; k++) if (area.has(t.pointOf[t.faces[f * 3 + k]])) inside++
+    if (inside >= 2) faces.push(f)
+  }
+  const bad = tangledFaces(t, pos, typical, faces)
+  if (!bad.size) return { moved: [], tangled: 0 }
+  return { moved: relaxKnot(t, pos, bad, (p) => area.has(p), SETTLED * radius, removed), tangled: bad.size }
+}
+
+// Finding knots over the whole model, with nobody aiming, must not take the model's own details. On top of the triangle
+// tests above, a group of knot triangles counts as a knot only when:
+// - it has at least KNOT_MIN_TRIANGLES triangles (a single folded pair is left alone);
+// - at least KNOT_FINE_SHARE of them are small or badly shaped (see SMALL_SHARE, ROUGH_QUALITY): a knot is a dense clump
+//   of tiny triangles and the stretched ones that join it to the surface, where a detail is built of normal triangles.
+//   A fold marks both its triangles, the normal one with the fine one, so a real knot measures from about a third up;
+// - the middles of its triangles span at most KNOT_MAX_SIZE of the model's largest side, and it holds at most
+//   KNOT_MAX_SHARE of the model's triangles:
+//   anything bigger is more likely a feature than damage.
+// Groups whose points are neighbours are one knot.
+export const KNOT_MIN_TRIANGLES = 6
+export const KNOT_FINE_SHARE = 0.25
+export const KNOT_MAX_SIZE = 0.1
+export const KNOT_MAX_SHARE = 0.02
+
+export type Knot = { faces: number[]; centre: [number, number, number]; size: number }
+
+export function findKnots(t: Topology, pos: Float32Array, typical: number, removed?: Uint8Array): Knot[] {
+  const triangles = t.faces.length / 3
+  const live: number[] = []
+  for (let f = 0; f < triangles; f++) if (!removed?.[t.pointOf[t.faces[f * 3]]]) live.push(f)
+  const bad = tangledFaces(t, pos, typical, live)
+  if (!bad.size) return []
+  const root = new Map<number, number>()
+  const find = (p: number): number => {
+    let r = p
+    while (root.get(r) !== r) r = root.get(r)!
+    while (root.get(p) !== r) {
+      const next = root.get(p)!
+      root.set(p, r)
+      p = next
+    }
+    return r
+  }
+  const join = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) root.set(ra, rb)
+  }
+  for (const f of bad) for (let k = 0; k < 3; k++) root.set(t.pointOf[t.faces[f * 3 + k]], t.pointOf[t.faces[f * 3 + k]])
+  for (const f of bad) {
+    const a = t.pointOf[t.faces[f * 3]]
+    join(a, t.pointOf[t.faces[f * 3 + 1]])
+    join(a, t.pointOf[t.faces[f * 3 + 2]])
+  }
+  for (const p of [...root.keys()]) for (const q of linked(t, p)) if (root.has(q)) join(p, q)
+  const groups = new Map<number, number[]>()
+  for (const f of bad) {
+    const r = find(t.pointOf[t.faces[f * 3]])
+    const g = groups.get(r)
+    if (g) g.push(f)
+    else groups.set(r, [f])
+  }
+  const lo = [Infinity, Infinity, Infinity]
+  const hi = [-Infinity, -Infinity, -Infinity]
+  for (let p = 0; p < t.points; p++) {
+    const v = t.copies[p][0] * 3
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], pos[v + k])
+      hi[k] = Math.max(hi[k], pos[v + k])
+    }
+  }
+  const largest = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+  const knots: Knot[] = []
+  for (const faces of groups.values()) {
+    if (faces.length < KNOT_MIN_TRIANGLES || faces.length > KNOT_MAX_SHARE * triangles) continue
+    let fine = 0
+    const a = [Infinity, Infinity, Infinity]
+    const b = [-Infinity, -Infinity, -Infinity]
+    for (const f of faces) {
+      const tri = triangle(pos, t.faces[f * 3], t.faces[f * 3 + 1], t.faces[f * 3 + 2])
+      if (tri.area < SMALL_SHARE * typical || tri.quality < ROUGH_QUALITY) fine++
+      for (let j = 0; j < 3; j++) {
+        let m = 0
+        for (let k = 0; k < 3; k++) m += pos[t.faces[f * 3 + k] * 3 + j] / 3
+        a[j] = Math.min(a[j], m)
+        b[j] = Math.max(b[j], m)
+      }
+    }
+    const size = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    if (fine < KNOT_FINE_SHARE * faces.length || size > KNOT_MAX_SIZE * largest) continue
+    knots.push({ faces, centre: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], size })
+  }
+  return knots
+}
+
+// Untangles the knots findKnots found. Changes pos in place and returns the points that moved.
+export function untangleKnots(t: Topology, pos: Float32Array, knots: Knot[], removed?: Uint8Array): number[] {
+  const moved = new Set<number>()
+  for (const knot of knots) for (const p of relaxKnot(t, pos, new Set(knot.faces), (q) => !removed?.[q], SETTLED * Math.max(knot.size, 1e-9), removed)) moved.add(p)
+  return [...moved]
 }

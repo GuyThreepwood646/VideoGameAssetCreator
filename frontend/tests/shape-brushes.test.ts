@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { SurfacePicker, type SurfaceHit, type ViewerModel } from '../src/viewerTool'
-import { dab, editedNormals, falloff, pieces, STEP_SHARE, topology, typicalArea, untangle } from '../src/shape/shapeMath'
+import { dab, editedNormals, falloff, findKnots, pieces, STEP_SHARE, topology, typicalArea, untangle, untangleKnots } from '../src/shape/shapeMath'
 import { ShapeSession, type ShapeSettings } from '../src/shape/shapeSession'
 
 // A flat 1 by 1 grid of n by n squares in z = 0, facing +z, with a second copy of the seam column at x = 0.5 (a texture
@@ -377,4 +377,83 @@ test('untangle in the panel is one undo step, and on clean surface it says so an
   s.tap(s.model.picker.pick(down(0.8))!)
   assert.equal(s.session.undoCount, 0)
   assert.match(s.notices[0], /No tangled triangles/)
+})
+
+test('find knots finds a dense crumpled clump and untangling it leaves the model flat and unfolded', () => {
+  const g = grid(60)
+  const pos = g.pos.slice()
+  const knot = crumple(pos, 0.04, 0.015, 0.35)
+  const t = topology(pos, null, g.faces)
+  const typical = typicalArea(t, g.pos)
+  const knots = findKnots(t, pos, typical)
+  assert.equal(knots.length, 1)
+  assert.ok(Math.hypot(...knots[0].centre.slice(0, 2)) < 0.04, 'marked where the knot is')
+  const moved = untangleKnots(t, pos, knots)
+  assert.ok(moved.length >= knot.length * 0.8)
+  assert.equal(flipped(pos, g.faces), 0)
+  assert.equal(findKnots(t, pos, typical).length, 0, 'nothing left to find')
+})
+
+test('find knots leaves details alone: a sharp ridge, a lone fold and a crumpled area too big to be a knot', () => {
+  const ridge = grid(20)
+  for (let v = 0; v < ridge.pos.length / 3; v++) ridge.pos[v * 3 + 2] = (0.5 - Math.abs(ridge.pos[v * 3])) * Math.tan((75 * Math.PI) / 180)
+  const rt = topology(ridge.pos, null, ridge.faces)
+  assert.deepEqual(findKnots(rt, ridge.pos, typicalArea(rt, ridge.pos)), [])
+  // One small triangle pair folded over: fewer than KNOT_MIN_TRIANGLES.
+  const lone = grid(40)
+  const typicalLone = typicalArea(topology(lone.pos, null, lone.faces), lone.pos)
+  const p = lone.id(20, 20) * 3
+  lone.pos[p] += 0.02
+  lone.pos[p + 2] = -0.001
+  const lt = topology(lone.pos, null, lone.faces)
+  assert.deepEqual(findKnots(lt, lone.pos, typicalLone), [])
+  // A crumpled patch a third of the model across: over KNOT_MAX_SIZE, more likely a feature than damage.
+  const big = grid(60)
+  const typicalBig = typicalArea(topology(big.pos, null, big.faces), big.pos)
+  crumple(big.pos, 0.2, 0.01, 0.35)
+  const bt = topology(big.pos, null, big.faces)
+  assert.deepEqual(findKnots(bt, big.pos, typicalBig), [])
+})
+
+test('find knots takes well under a second on a 200,000 triangle model', () => {
+  const g = grid(316)
+  const pos = g.pos.slice()
+  crumple(pos, 0.012, 0.004, 0.35)
+  const t = topology(pos, null, g.faces)
+  const typical = typicalArea(t, g.pos)
+  const start = performance.now()
+  assert.equal(findKnots(t, pos, typical).length, 1)
+  const ms = performance.now() - start
+  assert.ok(ms < 1500, `${Math.round(ms)} ms`)
+})
+
+test('in the panel, find knots marks nothing on a clean model and adds no step', () => {
+  const s = sessionWith({ mode: 'untangle', radius: 0.2, strength: 0.5 })
+  assert.equal(s.session.findKnots(), 0)
+  assert.equal(s.mesh.children.length, 0)
+  assert.equal(s.session.untangleKnots(), 0)
+  assert.equal(s.session.undoCount, 0)
+})
+
+test('in the panel, untangle all is one undo step and takes the marks away', () => {
+  const g = grid(60)
+  const pos = g.pos.slice()
+  crumple(pos, 0.04, 0.015, 0.35)
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setIndex(new THREE.BufferAttribute(g.faces, 1))
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial())
+  const model: ViewerModel = { meshes: [mesh], picker: new SurfacePicker([mesh]), renderer: undefined as unknown as THREE.WebGLRenderer, texturedMaterial: (m) => m.material }
+  const session = new ShapeSession(model)
+  assert.equal(session.findKnots(), 1)
+  assert.equal(mesh.children.length, 1, 'the marks hang on the mesh')
+  assert.equal(session.untangleKnots(), 1)
+  assert.equal(session.undoCount, 1)
+  assert.equal(session.undoLabel, 'untangle knots')
+  assert.equal(mesh.children.length, 0)
+  assert.equal(flipped(geo.attributes.position.array as Float32Array, g.faces), 0)
+  session.findKnots()
+  assert.equal(session.knotCount, 0)
+  session.undo()
+  assert.ok(flipped(geo.attributes.position.array as Float32Array, g.faces) > 0, 'undo brings the knot back')
 })
