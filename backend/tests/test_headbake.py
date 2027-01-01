@@ -229,9 +229,16 @@ def test_a_three_quarter_with_no_face_to_hold_to_is_held_to_the_head_frames_eyes
     draw, _ = _drawer([near])
     got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
     assert got is near and tries[0]["held_to"] == "head frame" and tries[0]["eyes_off_mm"] == [6.0, 6.0]
-    draw, _ = _drawer([far, render.image.copy()])           # the face turned away, then no face at all
+    hidden = render.image.copy()                            # no face the finder reads, as on the render: the outline decides
+    draw, _ = _drawer([far, hidden])                        # the face turned away, then a good redraw with the face hidden
     got, tries = asyncio.run(hb.draw_view(spec, render, draw, ""))
-    assert got is None and tries[0]["eyes_off_mm"] == [20.0, 20.0] and not tries[1]["face_found"]
+    assert got is hidden and tries[0]["eyes_off_mm"] == [20.0, 20.0] and not tries[0]["ok"]
+    assert not tries[1]["face_found"] and tries[1]["ok"] and tries[1]["outline"] >= mv.MIN_OUTLINE
+    draw, _ = _drawer([far, far])
+    assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is None
+    specs = hb.view_specs(FRAME, {sp.HEAD_VIEW: hb.HeadPicture(mv.head_camera(FRAME, 0.0, size=64), None, None),
+                                  "head_quarter": hb.HeadPicture(mv.head_camera(FRAME, 40.0, size=64), None, None)})
+    assert all((s.eyes is not None) == (s.kind == "face" and not s.front) for s in specs)
     cropped = np.full_like(render.image, mv.GREY)           # eyes in place but the head not drawn: the outline fails
     found[id(cropped)] = found[id(near)]
     draw, _ = _drawer([cropped, near])

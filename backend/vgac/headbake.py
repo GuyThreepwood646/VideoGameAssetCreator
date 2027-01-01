@@ -38,7 +38,7 @@ from . import face, facemarks, headframe, imaging, lipmarks, modelviews as mv, s
 EYE_MM, MOUTH_MM = 4.0, 5.0         # how far a redraw's eyes and mouth may sit from where they belong
 FRAME_EYE_MM = 12.0                 # and its eyes from the head frame's, when no picture shows a face to hold it to (the
                                     # frame's far eye sits up to 6 mm off a three-quarter's painted one; good redraws read
-                                    # 5 to 8 mm, redraws that turned the face 15 mm and more)
+                                    # 5.8 to 8.3 mm, redraws that turned the face 15 mm and more)
 LINE_UP_SCALES, LINE_UP_ASPECT = (0.88, 1.12), 0.02     # how much larger or smaller a redraw may be framed, evenly
 LINE_UP_MIN = 0.3                   # the line-up's correlation; under it the redraw was drawn differently, not reframed
 HAIR_OVER_FACE_MAX = 0.07           # share of the face's front that hair may cover
@@ -405,8 +405,8 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
     of the head picture as the painter placed it, or of the render of the model they were drawn from: the paint's face
     can sit a few millimetres from the picture's, and a redraw that keeps the render's face lays it back where the
     render had it. A redraw that holds neither is lined up to the render (line_up) and checked again. When neither
-    shows a face, a three-quarter is held to its outline and the head frame's eyes (to FRAME_EYE_MM), and the front
-    cannot be checked.
+    shows a face, a three-quarter is held to its outline and, when the finder reads a face on it, to the head frame's
+    eyes (to FRAME_EYE_MM); the front cannot be checked then.
     The others are held to their outline and, given the head's pixels, to the head's light and dark (head_match)."""
     prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
     refs: dict[str, dict[str, Any]] = {}
@@ -427,13 +427,17 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
             result = outline                    # the head frame's eyes are a loose hold: the outline must pass too
         elif refs:
             result = hold_face(refs, marks(picture), render.mm_per_px)
-            if outline is not None:
+            if outline is not None and not result.get("face_found"):
+                result = {**outline, "face_found": False}   # hidden from the finder as on the render: the outline decides
+            elif outline is not None:
                 result["outline"] = outline["outline"]
             if not result["ok"] and result.get("face_found"):
                 moved = await asyncio.to_thread(line_up, picture, render)
                 if moved is not None:
                     again = hold_face(refs, marks(moved[0]), render.mm_per_px)
                     again["lined_up"] = moved[1]
+                    if outline is not None:
+                        again["outline"] = outline["outline"]
                     if again["ok"]:
                         picture, result = moved[0], again
                     else:
