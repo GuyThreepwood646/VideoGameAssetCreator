@@ -11,7 +11,8 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
        already shows the earlier ones.
     4. The front and three-quarters are checked on eyes and mouth (against the placed head picture or the render they
        were drawn from, after lining a reframed redraw up to its render), the others on their outline; a second seed
-       follows a fail and a view that fails twice is left out. A front that fails twice skips the bake.
+       follows a fail and a view that fails twice is left out. A front that fails twice skips the bake; a three-quarter
+       that fails twice leaves its share of the face's skin to the front, as far as the front sees it.
     5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
        no view sees take the nearest painted colour.
 
@@ -44,6 +45,8 @@ SKIN_AB, SKIN_LAB = 14.0, 30.0      # how near (Lab a-b, and Lab) a builder texe
 HAIR_LAB = 16.0                     # and how near the crown's colour a hair texel must be down there
 POWER, FULL_AT = 6.0, 0.05          # Laydown's weight power and full-cover weight for the head
 FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no picture may paint, on a 1.7 m figure
+GAP_CLAIM, GAP_POWER = 4.0, 3.0      # the front's weight over a failed three-quarter's share of the head
+FADE_REACH_M, FADE_K = 0.012, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
 HAIR_NEAR = 20.0                    # or this close (Lab) to the pictures' hair colour
 FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many eye spacings of an eye are the eye, not hair
@@ -400,6 +403,29 @@ def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, cover
     return _from_lab(lr + off * soft)
 
 
+class EdgeFade:
+    """Per head texel 0..1: how far inside what a view sees (or inside a set of texels) it is, read from its neighbours
+    within FADE_REACH_M. Hanging hair hides the temple from a view triangle by triangle, so a weight cut off where the
+    view stops seeing ends in a jagged edge; faded over the neighbours, the views beside it take over smoothly."""
+
+    def __init__(self, pos: np.ndarray, head: np.ndarray, reach: float):
+        self.head = head
+        self.sub = head[:: max(1, len(head) // 200000)]
+        _, j = cKDTree(pos[self.sub]).query(pos[head], k=min(FADE_K, len(self.sub)), distance_upper_bound=reach)
+        j = j.reshape(len(head), -1)
+        self.ok = j < len(self.sub)
+        self.j = np.where(self.ok, j, 0).astype(np.int32)
+
+    def share(self, on: np.ndarray) -> np.ndarray:
+        """Per head texel: the share of its neighbours that are on (per texel, bool)."""
+        return np.where(self.ok, on[self.sub][self.j], False).sum(1) / np.maximum(self.ok.sum(1), 1)
+
+    def __call__(self, w: np.ndarray) -> np.ndarray:
+        out = np.ones(len(w))
+        out[self.head] = face.smoothstep(0.5, 1.0, self.share(w > 0))
+        return out
+
+
 def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
     """Render a 1-channel (H, W) texture onto `ras` with background 0.0."""
     img = np.zeros(ras.mask.shape, dtype=np.float64)
@@ -428,6 +454,32 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
     cov_tex = np.zeros((side, side), dtype=np.float64)
     cov_flat = cov_tex.ravel()
     record: dict[str, Any] = {}
+    front_laid: tuple[mv.Render, np.ndarray, np.ndarray] | None = None
+    fade: EdgeFade | None = None
+
+    def show() -> None:
+        """The views laid so far onto the head of work, and their cover into cov_tex."""
+        head_w = down.wsum[head_idx]
+        head_cov = np.clip(head_w / FULL_AT, 0, 1) * head_region
+        colour = down.acc[head_idx] / np.maximum(head_w, 1e-12)[:, None]
+        work_flat[head_atlas_idx] = head_base * (1.0 - head_cov[:, None]) + colour * head_cov[:, None]
+        cov_flat[head_atlas_idx] = head_cov
+
+    def claim(camera: face.Camera) -> None:
+        """A three-quarter that failed leaves the front and side views to meet with nothing between them, and they
+        disagree there (the front draws hair falling over the temple, the side bare skin). The front is laid again over
+        what that view would have painted, so as far as the front sees, the head looks as the front drew it."""
+        nonlocal fade
+        fade = fade or EdgeFade(atlas.pos, head_idx, FADE_REACH_M / real_scale(mesh))
+        render, picture, mask = front_laid
+        share = face.smoothstep(0.3, 0.7, camera.cos_to_camera(atlas.nrm, atlas.pos))
+        skin = np.zeros(len(share))
+        skin[head_idx] = fade.share(~hair)          # the hair itself stays the side view's: the front sees it edge on
+        share *= skin
+        edge = fade
+        down.add(render, picture, mask, soften=lambda w: GAP_CLAIM * share * edge(w), power=GAP_POWER)
+        show()
+
     for spec in specs:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
         picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.")
@@ -435,22 +487,24 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         if picture is None:
             if spec.front:
                 raise Skip(FRONT_FAILED)
+            if spec.kind == "face" and front_laid is not None:
+                await asyncio.to_thread(claim, spec.camera)
+                record[spec.name]["front_claims"] = True
             continue
         if folder is not None:
             await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
 
         def lay() -> None:
-            nonlocal picture
+            nonlocal picture, front_laid
             if not spec.front:
                 cov_px = _render_scalar(render.raster, cov_tex)
                 hair_px = render.mask & (_render_scalar(render.raster, hair_tex) > 0.5)
                 picture = match_hair(picture, render.image, hair_px, cov_px)
-            down.add(render, picture, mv.cutout(picture, render.mask))
-            head_w = down.wsum[head_idx]
-            head_cov = np.clip(head_w / FULL_AT, 0, 1) * head_region
-            colour = down.acc[head_idx] / np.maximum(head_w, 1e-12)[:, None]
-            work_flat[head_atlas_idx] = head_base * (1.0 - head_cov[:, None]) + colour * head_cov[:, None]
-            cov_flat[head_atlas_idx] = head_cov
+            mask = mv.cutout(picture, render.mask)
+            down.add(render, picture, mask)
+            if spec.front:
+                front_laid = (render, picture, mask)
+            show()
 
         await asyncio.to_thread(lay)
 
