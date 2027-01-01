@@ -723,7 +723,9 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
     scarf = within(1.3, 2.5, 145, 180)                       # a red scarf the builder coloured on the back: clothing
     collar = within(1.3, 2.5, -135, -90)                     # the pictures painted a blue collar here: clothing
     rim = within(1.3, 2.5, 55, 100)                          # and a light metal rim here: clothing
-    builder = np.where(mark[:, None], [0.45, 0.3, 0.22], SKIN_RGB)
+    leather = within(1.3, 2.5, -180, -140)                   # a tan leather band, of the skin's hue but much darker: clothing
+    builder = np.where(mark[:, None], [0.62, 0.44, 0.35], SKIN_RGB)
+    builder = np.where(leather[:, None], [0.42, 0.28, 0.2], builder)
     builder = np.where(scarf[:, None], [0.7, 0.12, 0.12], builder)
     hanging = within(1.3, 2.5, 100, 145)                     # brown hair hanging beside the neck, under the hair map's reach
     builder = np.where(hanging[:, None], BROWN_RGB, builder)
@@ -737,7 +739,7 @@ def test_the_neck_is_found_by_its_shape_and_its_clothing_left_alone(neck):
     bare = within(1.6, 2.1, -75, -35)
     assert inner(bare, 0.004).any() and w[inner(bare, 0.004)].min() > 0.9
     assert inner(mark, 0.004).any() and w[inner(mark, 0.004)].min() > 0.9
-    for sel in (scarf, collar, rim, hanging):
+    for sel in (scarf, collar, rim, hanging, leather):
         assert inner(sel, 0.01).any() and w[inner(sel, 0.01)].max() < 0.1
     assert ring.any() and w[ring].max() < 0.05              # the inside of the collar faces in
     assert w[below < hb.NECK_FROM - 0.1].max() == 0.0 and w[below > headframe.BELOW_OUT].max() == 0.0
