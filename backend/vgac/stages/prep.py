@@ -740,7 +740,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             final = await colour_faces(sc, out, final, rec, head_yaw, signs, lit)
         if late_cap:
             final = await ship_late(sc, out, final, {**look, "cap": late_cap}, tex)
-        if sc.asset.category == "humanoid" and final.get("base_color"):
+        if sc.asset.category == "humanoid" and final.get("base_color") and head_baked:
+            # the head bake redrew the face from the model: its eyebrows read as a lone piece of hair by the eye, and the
+            # fold would paint them skin
+            sc.set_metrics(eye_fold={"ran": False, "skipped": "head_bake_applied"})
+        elif sc.asset.category == "humanoid" and final.get("base_color"):
             # after the paint passes: a skin tag by an eye is folded into the face (vgac/eyefold.py); the check reads it again
             final = await steptime.run(sc, "eye_fold", fold_eye_tags(sc, out, final, head_yaw))
         if sc.category.get("emission_map") and body_views.get("views") and final.get("base_color"):

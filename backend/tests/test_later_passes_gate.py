@@ -190,8 +190,10 @@ def test_head_bake_applied_skips_face_hair_cheeks_and_even_finish_while_keeping_
     assert "light_fix" not in calls
     assert "skin_metal" in calls
     assert "add_eyes" in calls
+    assert "eye_fold" not in calls
 
     m = sc.version.metrics
+    assert m["eye_fold"] == {"ran": False, "skipped": "head_bake_applied"}
     assert m["face_detail"] == {"ran": False, "skipped": "head_bake_applied"}
     assert m["hair_detail"] == {"ran": False, "skipped": "head_bake_applied"}
     assert m["cheek_fill"] == {"skipped": "head_bake_applied"}
@@ -220,6 +222,7 @@ def test_body_from_model_without_head_bake_skips_even_finish_and_keeps_face_deta
 
     m = sc.version.metrics
     assert m["face_detail"]["ran"] is True
+    assert "eye_fold" in calls
     assert m["even_finish"] == {"used": False, "skipped": "model_bake_applied"}
     assert m["light_fix"] == {"ran": False, "skipped": "model_bake_applied"}
 
