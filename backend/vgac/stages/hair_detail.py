@@ -204,7 +204,7 @@ def start_finder(sc: StageContext, rec: dict[str, Any], params: dict[str, Any]) 
         return None
     job = asyncio.ensure_future(asyncio.to_thread(hair_outline.find, sc.settings, pictures(sc), sc.dir / "hair" / "outline",
                                                   getattr(sc, "ctx", None)))
-    job.add_done_callback(lambda j: j.cancelled() or j.exception())  # a result nobody takes (the head bake applied) is let go quietly
+    job.add_done_callback(lambda j: j.cancelled() or j.exception())  # a result nobody takes (the step failed first) is let go quietly
     return job
 
 
@@ -345,6 +345,7 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
             return {"maps": {}, "tier": tier, "reason": "too_little_of_the_head", "head_share": round(share, 3)}
     T_full = data["roughness"].shape[0]
     full = {k: v for k, v in data.items() if v.shape[0] == T_full}
+    other_size = sorted(k for k in data if k not in full)  # left as they are (recorded): one size is painted
     # strands are about 4 mm wide: 2048 texels hold them on a head, so a 4096 map is worked out at 2048 (a quarter of
     # the time) and gets the change scaled up
     T2 = min(T_full, SURFACE_PAINT_MAX)
@@ -363,12 +364,15 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
         b2 = base if base.shape[0] == T_full else face.resize(base, T_full, Image.BOX)
     stray = 0
     met = changed.get("metallic", full.get("metallic"))
-    if tier == "region" and met is not None and (surface or {}).get("keep_metal") is False:
-        cleared, stray = hair.clear_hair_metal(mesh, met, b2, grown, centres, hi, si)
+    if tier == "region" and met is not None:
+        # stray locks beside the found hair (on the face's triangles) lose the builder's metal; the treated hair keeps
+        # its own unless the surface takes it off
+        kept = None if (surface or {}).get("keep_metal") is False else grown
+        cleared, stray = hair.clear_hair_metal(mesh, met, b2, grown, centres, hi, si, keep_tris=kept)
         if stray:
             changed["metallic"] = cleared
     meas = {**res["measures"], "tier": tier, "triangles": int(tris.sum()), "triangles_grown": int(grown.sum()),
-            "stray_metal_texels": stray, "data_size": T_full, "paint_size": T2, "flow_views": len(flow_pics)}
+            "stray_metal_texels": stray, "maps_other_size": ",".join(other_size), "data_size": T_full, "paint_size": T2, "flow_views": len(flow_pics)}
     return {"maps": changed, "tier": tier, "measures": meas, "mask": res["mask"], "grown": grown}
 
 

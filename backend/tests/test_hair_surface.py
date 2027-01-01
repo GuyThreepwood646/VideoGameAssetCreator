@@ -1,5 +1,5 @@
 """The hair's surface without the colour pass (PL-446): which builds get it (hair.surface_tier), the colour-free paint
-(hair.paint_hair colour=False: no colour written, metal off, rough hair with a smoother band, the face's features left
+(hair.paint_hair colour=False: no colour written, the metal kept, rough hair with a smoother band, the face's features left
 alone, a Lab limit for a region that was not confirmed), the region's growth down long hair (hair.grow_region) and the
 stage's call (vgac/stages/hair_detail.py surface_paint, surface)."""
 
@@ -74,6 +74,11 @@ def test_surface_tier_follows_what_the_finder_could_say():
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.34}) == "region"
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.2}) == "colour"
     assert hair.surface_tier({**base, "found": False, "reason": "crown_mixed"}) == "colour"
+    # an outline joined to clothing is not trusted as the region; an outline never overrides the exclusions
+    assert hair.surface_tier({**base, "found": False, "reason": "joined_to_clothing", "outline": {"used": True}}) == "colour"
+    assert hair.surface_tier({**base, "found": False, "reason": "not_hair_colour", "outline": {"used": True}}) is None
+    # the colour tier treats only a natural hair colour: a blue hood on a mixed crown is left alone
+    assert hair.surface_tier({**base, "hair_i": 2, "found": False, "reason": "crown_mixed"}) is None
     for reason in ("helmet", "bald", "no_face", "not_hair_colour", "hair_like_skin"):
         assert hair.surface_tier({**base, "found": False, "reason": reason}) is None
     assert hair.surface_tier({"found": False, "reason": "crown_mixed"}) is None  # no triangles
@@ -132,6 +137,36 @@ def test_a_lab_limit_leaves_jewellery_of_another_colour_alone():
     assert hairpx.sum() > 500 and r["maps"]["metallic"][hairpx].max() < 1e-9
 
 
+def test_the_band_and_relief_follow_the_metal():
+    m = cap(24)
+    up = up_of_texels(m, 128)
+    res = {}
+    for metal in (1.0, 0.0):
+        mp = maps()
+        mp["metallic"][:] = metal
+        r = surface(m, mp)
+        band = r["mask"] & (np.abs(up - hair.ROUGH_BAND_UP[0]) < 0.08)
+        res[metal] = (r["maps"]["roughness"][band].mean(), r["measures"]["bump_tilt_mean"])
+    assert res[0.0][0] > res[1.0][0] + 0.04  # hair without metal: a rougher band (no grey sheen over the crown)
+    assert res[0.0][1] < res[1.0][1] * 0.75  # and less relief
+    r = surface(m, maps(), surface={"rough_band": 0.7, "tilt": 0.05})  # set values apply whatever the metal
+    band = r["mask"] & (np.abs(up - hair.ROUGH_BAND_UP[0]) < 0.08)
+    assert abs(r["maps"]["roughness"][band].mean() - res[0.0][0]) < 0.03
+
+
+def test_stray_locks_lose_metal_while_the_kept_hair_keeps_its_own():
+    m = cap(20)
+    rows = np.arange(len(m["faces"])) // 40
+    T = 128
+    hair_t = rows < 6
+    met = np.ones((T, T))
+    out, n = hair.clear_hair_metal(m, met, maps(T)["base_color"], hair_t, centres(), 0, 1, keep_tris=hair_t)
+    on_hair = face.erode(hair.tri_mask(m, hair_t, T), 2)  # (texels on the border belong to both)
+    near = hair.tri_mask(m, (rows >= 7) & (rows < 8), T) & ~hair.tri_mask(m, rows < 7, T)
+    assert n > 0 and near.any() and out[near].max() < 1e-9  # the lock beside the hair
+    assert out[on_hair].min() > 0.99  # the hair treated keeps its metal
+
+
 def test_metal_can_be_taken_off():
     m, mp = cap(20), maps()
     r = surface(m, mp, surface={"keep_metal": False})
@@ -186,6 +221,18 @@ def test_the_region_grows_no_further_than_its_reach():
     H = m["verts"][:, 1].max() - m["verts"][:, 1].min()
     assert not grown[y < m["verts"][:, 1].max() - hair.HEAD_BAND * H - 1e-9].any()
     assert grown.sum() > (rows < 2).sum()
+
+
+def test_a_rejected_region_is_held_to_the_head_band():
+    m = cap(20)
+    rows = np.arange(len(m["faces"])) // 40
+    _, base = _coloured(m, 256, lambda r: HAIR_RGB)
+    seed = (rows < 2) | (rows >= 16)  # the crown and a piece far below it (a hair-coloured cloak)
+    grown = hair.grow_region(m, seed, base, centres(), 0, head_only=True)
+    y = m["verts"][m["faces"]].mean(axis=1)[:, 1]
+    H = m["verts"][:, 1].max() - m["verts"][:, 1].min()
+    assert not grown[y < m["verts"][:, 1].max() - hair.HEAD_BAND * H - 1e-9].any()
+    assert grown[rows < 2].all()
 
 
 # --- the stage's call -----------------------------------------------------------------------------------------------
@@ -243,6 +290,7 @@ def test_surface_writes_files_and_the_glb_and_never_the_colour(tmp_path, monkeyp
     assert res["record"]["applied"] is True and res["record"]["tier"] == "colour"
     assert set(res["files"]) == {"normal", "roughness"}
     assert "base_color" not in swapped and swapped.get("roughness") == res["files"]["roughness"]
+    assert not (tmp_path / "hair" / "base_color_surface.png").exists()
 
 
 def test_a_change_worked_out_small_keeps_its_sign_and_the_untouched_texels():
