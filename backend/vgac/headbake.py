@@ -655,6 +655,8 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
                               if base_marks is not None else None)
                 if face_moved is not None:
                     picture, result = face_moved
+                    if lined is not None:               # laid as lined up, then moved
+                        result["lined_up"] = {**result["before"]["lined_up"], "ok": True}
         elif spec.front:
             result = {"ok": False, "why": "no face to compare with"}
         else:
