@@ -17,7 +17,10 @@ coloured hair. Here the head is redrawn from renders of the model itself and lai
        that fails twice is drawn again at 30 degrees, and failing that leaves its share of the face's skin to the front,
        as far as the front sees it.
     5. Hair moves to the colour the head already has where views overlap, the views are baked over the head, and texels
-       no view sees take the nearest painted colour.
+       no view sees take the nearest painted colour of their own kind. Outside the face a view paints only skin on the
+       builder's skin and hair on its hair: the edit model draws its own collar up the neck, hair down over it and the
+       background beside the ears.
+    6. The neck, found by its shape, is painted afresh with the skin of the jaw, leaving clothing round it alone.
 
 Every skip leaves the painter's head as it was and is recorded in the metrics (head_bake).
 """
@@ -65,6 +68,31 @@ HEAD_MATCH_MIN = 0.4                # a side, back or above redraw's head must f
 HEAD_MATCH_EVEN = 5.0               # a head whose render varies less than this (blurred lightness, 0..100) is too even to
                                     # judge (stored guides vary 11 to 20): a bald head or a helmet is not refused on noise
 HEAD_MATCH_SIZE, HEAD_MATCH_BLUR = 256, 4.0     # the head is compared at this size, blurred this much (pixels)
+FACE_CORE = (0.55, 1.05, 1.5)       # eye spacings: ahead of the skull's centre line, either side of it, below eye height. Inside
+                                    # is the face, which every redraw paints as drawn; outside (neck, ears, the sides and back
+                                    # of the head) a redraw paints only skin on the model's skin and hair on its hair
+NECK_FROM = 1.0                     # eye spacings below eye height: outside the face, the neck from here down to where the
+                                    # head region ends (headframe.BELOW_IN to BELOW_OUT, which a new layout keeps,
+                                    # blend_head) is painted afresh. The builder, the painter and the redraws
+                                    # all leave it in bands (a high collar and the shadow under the chin in the pictures,
+                                    # the redraws' own collar, ragged hair at the nape)
+NECK_R, NECK_HAIR_R = 1.3, 1.15     # eye spacings from the skull's centre line: the neck's surface lies inside this, and hair
+                                    # painted on it this near the line is the nape's, not hanging hair
+NECK_OUT = -0.2                     # and does not face in towards the line (a collar's inside does; the ledge where a head built
+                                    # on its own joins the body faces up or down, and is neck)
+NECK_CLOTH_B = -4.0                 # a texel the pictures painted this blue (Lab b) is clothing round the neck (a high collar
+                                    # the builder coloured as skin): skin has b well above zero
+NECK_CLOTH_C, NECK_CLOTH_L = 8.0, 45.0  # and one painted this grey (Lab chroma under) and this light (L over) is a metal rim;
+                                    # a dark grey one is the neck in shadow
+NECK_HUE, NECK_CHROMA = 12.0, 10.0  # the builder coloured a neck texel near the face's skin hue (degrees) with this much colour
+                                    # at least: a mark of darker skin passes, a scarf or collar of another colour does not
+CROWN_HAIR_SHARE = 0.5              # the hair map must find this much of the crown hair for hair's colour to be read there
+NECK_VOTE_M = 0.015                 # the neck is read over this much of the surface round each texel
+NECK_SHARE = (0.35, 0.65)           # and the share of neck round a texel over which the fresh paint fades in
+NECK_FILL_CELL_M, NECK_FILL_K = 0.003, 64   # the fresh paint is the mean of the face's skin (cheeks to jaw) at the 64
+                                    # nearest points of a 3 mm grid, about 1.3 cm round the nearest
+KIND_MIN_PX = 2000                  # face pixels a redraw needs to read its own skin colour from (at SIZE); fewer, and the
+                                    # colour read from the views before it is used
 SIDE_OUTLINE_MM = 120.0             # a side redraw's outline is judged this near the head's pixels (about two eye spacings):
                                     # the raised hands at the picture's edge are left out, which the edit model often drops
 NO_EYES, NO_FRAME = "no eyes in the front head picture", "no front head picture was painted"
@@ -186,6 +214,83 @@ def _cheeks(frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
     return (ahead > 1.0 * s) & (side < 1.2 * s) & (pos[:, 1] < eye_y - 0.35 * s) & (pos[:, 1] > eye_y - 1.5 * s)
 
 
+def builder_skin(lab: np.ndarray, frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
+    """Per texel: the builder coloured it as the face's skin (lab: the builder's colour per texel)."""
+    skin_c = np.median(lab[_cheeks(frame, pos)], 0)
+    return (np.linalg.norm(lab[:, 1:] - skin_c[1:], axis=1) < SKIN_AB) & (np.linalg.norm(lab - skin_c, axis=1) < SKIN_LAB)
+
+
+def _lips(frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
+    _, ahead, side = _in_frame(frame, pos)
+    return (ahead > 1.0 * frame.spacing) & (side < LIPS_SIDE * frame.spacing) & ((frame.eye_y - pos[:, 1]) / frame.spacing < LIPS_DOWN)
+
+
+def neck_cloth(rgb: np.ndarray) -> np.ndarray:
+    """Per colour (n, 3): clothing by the pictures' paint, blue or grey (NECK_CLOTH_B, NECK_CLOTH_C)."""
+    lab = _lab(rgb)
+    return (lab[:, 2] < NECK_CLOTH_B) | ((np.hypot(lab[:, 1], lab[:, 2]) < NECK_CLOTH_C) & (lab[:, 0] > NECK_CLOTH_L))
+
+
+def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: headframe.HeadFrame, hair: np.ndarray,
+                real: float) -> np.ndarray:
+    """Per texel 0..1: how much of the neck's fresh skin paint it takes. The neck is found by its shape: below NECK_FROM,
+    outside the face, within NECK_R of the skull's centre line and not facing in towards it, not hair by the hair map
+    unless it lies on the neck itself, and not of the crown's hair colour (when the crown has hair). Its colour also rules out clothing: the builder's must be of the skin's hue (it paints dark marks
+    onto the neck, which pass; a scarf does not), and the pictures' must not be blue or light grey (a high collar or a
+    metal rim the builder coloured as skin). Read as the share of neck round each texel, so the paint fades out towards
+    the face, the hair and the clothing."""
+    s, pos = frame.spacing, atlas.pos
+    below = (frame.eye_y - pos[:, 1]) / s
+    r, _, _ = _in_frame(frame, pos)
+    near = np.flatnonzero((below > NECK_FROM - 0.3) & (below < headframe.BELOW_OUT) & (r < (NECK_R + 0.5) * s))
+    out = np.zeros(len(pos))
+    if not len(near):
+        return out
+    built = _lab(builder.reshape(-1, 3)[atlas.idx])
+    skin_c = np.median(built[_cheeks(frame, pos)], 0)
+    # long hair hanging beside the neck: the hair map reads hair down to the chin only, and red or brown hair has the
+    # skin's hue; hair's own colour (read on the crown's hair) rules it out, unless the hair map finds the crown bare. A
+    # dark mark on the neck as near the hair's colour stays as it was: better than skin painted over hair
+    crown = (pos[:, 1] > frame.eye_y + 0.9 * s) & (r < 2.4 * s)
+    haired = crown & hair
+    hanging = (np.linalg.norm(built - np.median(built[haired], 0), axis=1) < HAIR_LAB
+               if haired.sum() > CROWN_HAIR_SHARE * crown.sum() > 0 else np.zeros(len(pos), bool))
+    hue = np.degrees(np.arctan2(built[:, 2], built[:, 1]) - np.arctan2(skin_c[2], skin_c[1]))
+    skin_hued = (np.abs((hue + 180) % 360 - 180) < NECK_HUE) & (np.hypot(built[:, 1], built[:, 2]) > NECK_CHROMA)
+    radial = np.stack([pos[:, 0] - frame.centre[0], np.zeros(len(pos)), pos[:, 2] - frame.centre[1]], 1)
+    outward = (atlas.nrm * radial).sum(1) / np.maximum(r, 1e-12)
+    neck = ((below > NECK_FROM) & (below < headframe.BELOW_OUT) & (r < NECK_R * s) & (outward > NECK_OUT)
+            & ~face_core(frame, pos) & (~hair | (r < NECK_HAIR_R * s)) & ~hanging
+            & skin_hued & ~neck_cloth(painted.reshape(-1, 3)[atlas.idx]))
+    share = EdgeFade(pos, near, NECK_VOTE_M / real).share(neck)
+    out[near] = (face.smoothstep(*NECK_SHARE, share) * face.smoothstep(NECK_FROM - 0.1, NECK_FROM + 0.2, below[near])
+                 * (1 - face.smoothstep(headframe.BELOW_IN, headframe.BELOW_OUT, below[near])))
+    return out
+
+
+def neck_paint(col: np.ndarray, pos: np.ndarray, weight: np.ndarray, have: np.ndarray, real: float) -> int:
+    """The neck (weight per texel) painted with the skin of the texels in have (the face from the cheeks to the jaw, as
+    the redraws painted it): each neck texel takes the mean of the nearest skin (NECK_FILL_K points of a NECK_FILL_CELL_M
+    grid), so the neck is one smooth skin, shading into the jaw's. col is per texel and changed. Returns the texels
+    painted."""
+    need = np.flatnonzero(weight > 0.01)
+    have = np.flatnonzero(have)
+    if not len(need) or len(have) < NECK_FILL_K:
+        return 0
+    _, first = np.unique(np.floor(pos[have] / (NECK_FILL_CELL_M / real)).astype(np.int64), axis=0, return_index=True)
+    sub = have[np.sort(first)]
+    skin = col[sub].copy()
+    tree = cKDTree(pos[sub])
+    k = min(NECK_FILL_K, len(sub))
+    for a in range(0, len(need), 1 << 15):              # in parts: (texels, k, 3) for a whole neck is large
+        part = need[a:a + (1 << 15)]
+        _, j = tree.query(pos[part], k=k, workers=-1)
+        fill = skin[j.reshape(len(part), k)].mean(1)
+        w = weight[part, None]
+        col[part] = col[part] * (1 - w) + fill * w
+    return int(len(need))
+
+
 def bake_region(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, hair: np.ndarray, real: float) -> np.ndarray:
     """Per texel 0..1: what the close-ups may paint. The head, ending just below the chin, and from the mouth down only what
     the builder coloured as skin or hair: clothing that stands up round the chin keeps the painter's paint."""
@@ -193,9 +298,8 @@ def bake_region(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, hai
     below = (frame.eye_y - pos[:, 1]) / s
     _, ahead, side = _in_frame(frame, pos)
     lab = _lab(builder.reshape(-1, 3)[atlas.idx])
-    skin_c = np.median(lab[_cheeks(frame, pos)], 0)
-    skin = (np.linalg.norm(lab[:, 1:] - skin_c[1:], axis=1) < SKIN_AB) & (np.linalg.norm(lab - skin_c, axis=1) < SKIN_LAB)
-    lips = (ahead > 1.0 * s) & (side < LIPS_SIDE * s) & (below < LIPS_DOWN)
+    skin = builder_skin(lab, frame, pos)
+    lips = _lips(frame, pos)
     # the hair map only says nearer hair than skin, which grey cloth is too when the hair is black
     hair_c = np.median(lab[(pos[:, 1] > frame.eye_y + 0.9 * s) & (_in_frame(frame, pos)[0] < 2.4 * s)], 0)
     keep = (below < SKIN_FROM) | skin | (hair & (np.linalg.norm(lab - hair_c, axis=1) < HAIR_LAB)) | lips
@@ -497,6 +601,41 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
     return None, tries
 
 
+def face_core(frame: headframe.HeadFrame, pos: np.ndarray) -> np.ndarray:
+    """Per point: on the face (FACE_CORE), where the redraws paint as drawn."""
+    s = frame.spacing
+    _, ahead, side = _in_frame(frame, pos)
+    a, w, d = FACE_CORE
+    return (ahead > a * s) & (side < w * s) & ((frame.eye_y - pos[:, 1]) < d * s)
+
+
+def same_kind(picture: np.ndarray, subject: np.ndarray, hair_px: np.ndarray, check_px: np.ndarray, face_px: np.ndarray,
+              skin_ref: np.ndarray | None) -> tuple[np.ndarray, np.ndarray | None]:
+    """The redraw's pixels that may paint where the kind is checked (check_px: the neck, ears and the sides and back of
+    the head): skin where the model has skin, hair where it has hair. The edit model draws its own collar up the neck,
+    hair down over it and the background beside an ear the model has, and laid on the model's skin those paint bands of
+    cloth and hair and pale patches. Skin is read as near the redraw's own face colour (its face pixels, else skin_ref,
+    read from an earlier view; face_px: the face's skin in this view), hair as dark or near the redraw's own hair.
+    Returns (the pixels kept, the skin colour)."""
+    lab = _lab(picture)
+    n = picture.shape[0]
+    least = KIND_MIN_PX * (n / mv.SIZE) ** 2
+    face_skin = subject & face_px
+    if face_skin.sum() >= least:
+        skin_ref = np.median(lab[face_skin], 0)
+    dark = lab[..., 0] < HAIR_L_DARK
+    hair_sel = hair_px & subject         # the redraw's own hair colour, however light (blonde, red, white)
+    hairlike = dark | (np.linalg.norm(lab - np.median(lab[hair_sel], 0), axis=2) < HAIR_NEAR if hair_sel.sum() >= least / 4
+                       else False)
+    if skin_ref is None:
+        skinlike = np.ones_like(dark)
+    else:
+        skinlike = ((np.linalg.norm(lab[..., 1:] - skin_ref[1:], axis=2) < SKIN_AB)
+                    & (np.linalg.norm(lab - skin_ref, axis=2) < SKIN_LAB))
+    wrong = check_px & subject & np.where(hair_px, ~hairlike, ~skinlike)
+    return ~wrong, skin_ref
+
+
 def match_hair(redraw: np.ndarray, guide: np.ndarray, hair_px: np.ndarray, covered: np.ndarray) -> np.ndarray:
     """The redraw's hair moved to the colour the model's head already has, read where this view overlaps earlier ones."""
     import cv2  # noqa: PLC0415
@@ -553,9 +692,12 @@ def _render_scalar(ras: sp.Raster, tex: np.ndarray) -> np.ndarray:
 
 async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: np.ndarray, frame: headframe.HeadFrame,
                specs: list[ViewSpec], draw: Draw, folder: Path | None = None,
-               region: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+               region: np.ndarray | None = None, neck: np.ndarray | None = None,
+               skin: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
     """Draw the views in order, each from the texture that shows the earlier ones, lay them on the head of `base` and fill
-    what none sees. Returns the texture and the record; raises Skip when the front fails twice."""
+    what none sees. Given skin (per texel: the builder coloured it as skin), outside the face a view paints only skin on
+    skin and hair on hair (same_kind); given neck (neck_weight), the neck is painted afresh (neck_paint). Returns the
+    texture and the record; raises Skip when the front fails twice."""
     side = base.shape[0]
     on_head = headframe.head_region(frame, atlas.pos) if region is None else region
     down = mv.Laydown(atlas, power=POWER, edge_px=mv.px(2, specs[0].camera.size))
@@ -606,6 +748,13 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
 
     region_tex = np.zeros((side, side), dtype=np.float64)
     region_tex.ravel()[atlas.idx] = on_head
+    check_tex = np.zeros((side, side), dtype=np.float64)
+    face_tex = np.zeros((side, side), dtype=np.float64)
+    if skin is not None:                    # a helmet or hat is neither, and takes the redraws as they are
+        core = face_core(frame, atlas.pos)
+        check_tex.ravel()[atlas.idx] = ~core & (hair | skin)
+        face_tex.ravel()[atlas.idx] = core & skin & ~hair
+    skin_ref: np.ndarray | None = None      # the redraws' skin colour, for a view that shows no face
     async def attempt(spec: ViewSpec) -> tuple[np.ndarray | None, mv.Render]:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
         picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.",
@@ -633,12 +782,17 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
             await asyncio.to_thread(face.save_rgb, picture, folder / f"used_{spec.name}.png")
 
         def lay() -> None:
-            nonlocal picture, front_laid
+            nonlocal picture, front_laid, skin_ref
+            hair_px = render.mask & (_render_scalar(render.raster, hair_tex) > 0.5)
             if not spec.front:
                 cov_px = _render_scalar(render.raster, cov_tex)
-                hair_px = render.mask & (_render_scalar(render.raster, hair_tex) > 0.5)
                 picture = match_hair(picture, render.image, hair_px, cov_px)
             mask = mv.cutout(picture, render.mask)
+            check_px = mask & (_render_scalar(render.raster, check_tex * region_tex) > 0.5)
+            face_px = mask & (_render_scalar(render.raster, face_tex * region_tex) > 0.5)
+            keep, skin_ref = same_kind(picture, mask, hair_px, check_px, face_px, skin_ref)
+            record[spec.name]["other_kind"] = round(float((check_px & ~keep).sum() / max(int(check_px.sum()), 1)), 3)
+            mask &= keep
             down.add(render, picture, mask)
             if spec.front:
                 front_laid = (render, picture, mask)
@@ -648,17 +802,27 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         if spec.kind == "face" and not spec.front:
             laid_turns.append(_turn(spec.camera, frame))
 
-    def fill() -> tuple[np.ndarray, int]:
+    def fill() -> tuple[np.ndarray, int, int]:
         col = work_flat[atlas.idx]
         seen = np.clip(down.wsum / FULL_AT, 0, 1)
-        need = np.nonzero((on_head > 0.5) & (seen < 0.5))[0]
-        have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
-        n = _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
-        work_flat[head_atlas_idx] = col[head_idx]
-        return work, n
+        n = 0
+        for kind in (hair, ~hair):              # skin from skin, hair from hair: an unseen ear does not take the hair's
+            need = np.nonzero((on_head > 0.5) & (seen < 0.5) & kind)[0]
+            have = np.nonzero((on_head > 0.5) & (seen >= 1.0) & kind)[0]
+            n += _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))
+        necked = 0
+        if neck is not None:
+            below = (frame.eye_y - atlas.pos[:, 1]) / frame.spacing
+            jaw = (face_core(frame, atlas.pos) & ~hair & (seen >= 1.0) & (below > 0.8) & ~_lips(frame, atlas.pos)
+                   & (on_head > 0.5))
+            necked = neck_paint(col, atlas.pos, neck, jaw, real_scale(mesh))
+            work_flat[atlas.idx] = col          # the neck reaches past the bake region (a mark the builder left on it)
+        else:
+            work_flat[head_atlas_idx] = col[head_idx]
+        return work, n, necked
 
-    out, filled = await asyncio.to_thread(fill)
-    return out, {"views": record, "texels_filled": filled}
+    out, filled, necked = await asyncio.to_thread(fill)
+    return out, {"views": record, "texels_filled": filled, "neck_painted": necked}
 
 
 def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarray, views: list[Any],
@@ -675,6 +839,8 @@ def prepare(mesh: dict[str, np.ndarray], painted: np.ndarray, builder: np.ndarra
         return out
     out["region"] = bake_region(atlas, builder, frame, hair, real)
     out["guide"] = clean_guide(mesh, atlas, painted, builder, hair, out["region"], frame, pictures, real)
+    out["neck"] = neck_weight(atlas, painted, builder, frame, hair, real)
+    out["skin"] = builder_skin(_lab(builder.reshape(-1, 3)[atlas.idx]), frame, atlas.pos)
     return out
 
 
@@ -740,7 +906,8 @@ async def run(sc: Any, glb: Path, current: dict[str, Path], builder: Path | None
             return await asyncio.to_thread(face.read_rgb, path, render.camera.size)
 
         out, info = await bake(mesh, p["atlas"], p["guide"], p["hair"], p["frame"],
-                               view_specs(p["frame"], p["pictures"]), draw, folder, region=p["region"])
+                               view_specs(p["frame"], p["pictures"]), draw, folder, region=p["region"],
+                               neck=p["neck"], skin=p["skin"])
         record.update(info, applied=True)
         dest = folder / "base_color.png"
         await asyncio.to_thread(face.save_rgb, out, dest)
