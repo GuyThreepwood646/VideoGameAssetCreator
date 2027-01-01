@@ -55,6 +55,9 @@ FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many 
 HEAD_MATCH_MIN = 0.4                # a side, back or above redraw's head must follow its render's light and dark this well
                                     # (side redraws that turned the head round, face where the back of the hair is, read
                                     # -0.14 to 0.01; redraws that keep the head read 0.73 and over)
+HEAD_MATCH_EVEN = 5.0               # a head whose render varies less than this (blurred lightness, 0..100) is too even to
+                                    # judge (stored guides vary 11 to 20): a bald head or a helmet is not refused on noise
+HEAD_MATCH_SIZE, HEAD_MATCH_BLUR = 256, 4.0     # the head is compared at this size, blurred this much (pixels)
 NO_EYES, NO_FRAME = "no eyes in the front head picture", "no front head picture was painted"
 HAIR_OVER_FACE = "hair over the face"
 FRONT_FAILED = "the front close-up did not hold the eyes and mouth"
@@ -321,19 +324,23 @@ def check_face(ref: dict[str, Any], got: dict[str, Any] | None, mm: float) -> di
 def head_match(picture: np.ndarray, guide: np.ndarray, head_px: np.ndarray) -> float | None:
     """How closely the redraw's head follows the render's broad light and dark (correlation of blurred lightness over the
     head's pixels). The outline check passes a side view that turned the head round while the shoulders stayed put,
-    which would lay the face over the back of the hair. None when either is too even to say."""
+    which would lay the face over the back of the hair. None when the render's head is too even to say."""
     import cv2  # noqa: PLC0415
 
-    n = 256
+    n = HEAD_MATCH_SIZE
+
     def light(img: np.ndarray) -> np.ndarray:
         small = cv2.resize(np.clip(img, 0, 1).astype(np.float32), (n, n), interpolation=cv2.INTER_AREA)
-        return cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB)[..., 0], (0, 0), 4)
+        return cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB)[..., 0], (0, 0), HEAD_MATCH_BLUR)
+
     m = cv2.resize(head_px.astype(np.float32), (n, n), interpolation=cv2.INTER_AREA) > 0.5
     if m.sum() < 200:
         return None
     a, b = light(guide)[m], light(picture)[m]
-    if a.std() < 1.0 or b.std() < 1.0:
+    if a.std() < HEAD_MATCH_EVEN:
         return None
+    if b.std() < 1.0:                   # a flat redraw where the render has a head follows none of it
+        return 0.0
     return round(float(np.corrcoef(a, b)[0, 1]), 3)
 
 
@@ -409,9 +416,11 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
             result = {"ok": False, "why": "no face to compare with"}
         else:
             result = check_outline(picture, render.mask)
-            match = head_match(picture, render.image, head_px) if head_px is not None and result["ok"] else None
-            if match is not None:
-                result.update(head_match=match, ok=match >= HEAD_MATCH_MIN)
+            if head_px is not None and result["ok"]:
+                match = head_match(picture, render.image, head_px)
+                result["head_match"] = match            # None: the head is too even to judge, the outline decides
+                if match is not None:
+                    result["ok"] = match >= HEAD_MATCH_MIN
         tries.append({"seed": seed, "seconds": round(time.monotonic() - started, 1), **result})
         if result["ok"]:
             return picture, tries

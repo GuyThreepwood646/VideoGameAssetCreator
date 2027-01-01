@@ -144,6 +144,12 @@ def test_a_side_view_that_turned_the_head_round_gets_a_second_seed():
     assert not tries[0]["ok"] and tries[1]["ok"] and tries[1]["head_match"] > 0.9 and got is not None
     draw, _ = _drawer([turned])                             # without the head's pixels only the outline is read
     assert asyncio.run(hb.draw_view(spec, render, draw, ""))[0] is turned
+    even = img.copy()
+    even[8:56, 8:56] = 0.5                                  # a head too even to judge (a helmet, a bald head): the outline decides
+    render = SimpleNamespace(image=even, mask=mask, mm_per_px=1.0)
+    draw, _ = _drawer([turned])
+    got, tries = asyncio.run(hb.draw_view(spec, render, draw, "", head_px=head))
+    assert got is turned and tries[0]["head_match"] is None
 
 
 def test_the_side_views_say_which_way_the_face_looks():
