@@ -312,6 +312,7 @@ def material_plan(sc: Any, mesh: dict[str, np.ndarray], found: dict[str, Any], b
 
 
 SURFACE_MAPS = ("normal", "roughness", "metallic")
+SURFACE_PAINT_MAX = 2048  # the surface is worked out at most at this size; larger maps take its change scaled up
 
 
 def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | None], found: dict[str, Any], look: dict[str, Any],
@@ -335,9 +336,13 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
         return {"maps": {}, "tier": tier, "reason": "helmet_possible"}
     tris = np.asarray(found["tris"], dtype=bool)
     nb = hair.triangle_neighbours(mesh["faces"], mesh["verts"])
-    grown = hair.grow_region(mesh, tris, base, centres[hi], centres[si], nb, head_only=tier == "colour")
-    T2 = data["roughness"].shape[0]
-    small = {k: v for k, v in data.items() if v.shape[0] == T2}
+    grown = hair.grow_region(mesh, tris, base, centres, hi, nb, head_only=tier == "colour")
+    T_full = data["roughness"].shape[0]
+    full = {k: v for k, v in data.items() if v.shape[0] == T_full}
+    # strands are about 4 mm wide: 2048 texels hold them on a head, so a 4096 map is worked out at 2048 (a quarter of
+    # the time) and gets the change scaled up
+    T2 = min(T_full, SURFACE_PAINT_MAX)
+    small = full if T2 == T_full else {k: face.resize(v, T2, Image.BOX) for k, v in full.items()}
     b2 = base if base.shape[0] == T2 else face.resize(base, T2, Image.BOX)
     ao = arrays.get("ao")
     fp = hair.face_protect(mesh, b2)
@@ -347,15 +352,43 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
                           colour=False, surface=surface, lab_max=hair.SURFACE_LAB_MAX if tier == "colour" else None,
                           edge_fade=True)
     changed = {k: v for k, v in res["maps"].items() if k in SURFACE_MAPS}
+    if T2 != T_full:
+        changed = {k: scale_change(full[k], small[k], v) for k, v in changed.items()}
+        b2 = base if base.shape[0] == T_full else face.resize(base, T_full, Image.BOX)
     stray = 0
-    met = changed.get("metallic", small.get("metallic"))
+    met = changed.get("metallic", full.get("metallic"))
     if tier == "region" and met is not None and not (surface or {}).get("keep_metal"):
         cleared, stray = hair.clear_hair_metal(mesh, met, b2, grown, centres, hi, si)
         if stray:
             changed["metallic"] = cleared
     meas = {**res["measures"], "tier": tier, "triangles": int(tris.sum()), "triangles_grown": int(grown.sum()),
-            "stray_metal_texels": stray, "data_size": T2, "flow_views": len(flow_pics)}
+            "stray_metal_texels": stray, "data_size": T_full, "paint_size": T2, "flow_views": len(flow_pics)}
     return {"maps": changed, "tier": tier, "measures": meas, "mask": res["mask"], "grown": grown}
+
+
+def delta_up(a: np.ndarray, T: int) -> np.ndarray:
+    """A signed float map (T0,T0) or (T0,T0,c) scaled to T with bilinear filtering, channel by channel (face.resize
+    goes through 8 bits for colour and would lose the sign)."""
+    if a.ndim == 2:
+        return face.resize(a, T, Image.BILINEAR)
+    return np.stack([face.resize(a[..., i], T, Image.BILINEAR) for i in range(a.shape[-1])], axis=-1)
+
+
+def scale_change(orig: np.ndarray, small_before: np.ndarray, small_after: np.ndarray) -> np.ndarray:
+    """A map worked out at a smaller size, put back at the original's size: the change (after minus before) scaled up
+    and added to the original only where something changed, so untouched texels keep their full-size detail. Normal
+    maps are renormalised."""
+    T = orig.shape[0]
+    delta = small_after - small_before
+    moved = np.abs(delta).reshape(delta.shape[0], delta.shape[1], -1).max(axis=-1) > 1e-6
+    up = delta_up(delta, T)
+    where = face.resize(moved.astype(np.float64), T, Image.BILINEAR) > 1e-3
+    out = orig.copy()
+    out[where] = np.clip(orig[where] + up[where], 0.0, 1.0)
+    if out.ndim == 3:
+        v = hair.decode_normal(out[where])
+        out[where] = hair.encode_normal(v)
+    return out
 
 
 SURFACE_MIN_TEXELS = 50  # fewer hair texels than this and the surface is not worth new maps

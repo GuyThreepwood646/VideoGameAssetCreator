@@ -1316,7 +1316,7 @@ def surface_tier(found: dict[str, Any]) -> str | None:
     """Which hair surface a skipped hair pass still gets from find_hair's result (PL-446): "region" (found, or the
     finder's outline decided the hair, or only the pictures' vote disagreed above SURFACE_AGREE_MIN: the whole surface
     pass on those triangles), "colour" (the region was rejected but triangles exist: the surface on hair-coloured
-    texels near them only), or None (no triangles, a helmet, no face, bald)."""
+    texels near them only), or None (no triangles, a helmet, no face, bald, hair the colour of skin)."""
     tris = found.get("tris")
     if tris is None or not np.asarray(tris).any() or found.get("centres") is None:
         return None
@@ -1324,15 +1324,27 @@ def surface_tier(found: dict[str, Any]) -> str | None:
         return "region"
     if found.get("reason") == "pictures_disagree" and float(found.get("agreement") or 0.0) >= SURFACE_AGREE_MIN:
         return "region"
-    if found.get("reason") in ("helmet", "bald", "no_face", "not_hair_colour"):
-        return None
+    if found.get("reason") in ("helmet", "bald", "no_face", "not_hair_colour", "hair_like_skin"):
+        return None  # (hair that cannot be told from skin: treating it would give bare skin hair roughness)
     return "colour"
 
 
-def grow_region(mesh: dict[str, np.ndarray], tris: np.ndarray, tex: np.ndarray, hair_lab: Any, skin_lab: Any,
+HAIR_GROUP_LAB = 25.0  # another colour group this near the hair's, and a natural hair colour itself, is the hair too
+
+
+def hair_groups(centres: np.ndarray, hair_i: int) -> np.ndarray:
+    """Indices of find_hair's colour groups that are the hair: its own, and any other natural hair colour within
+    HAIR_GROUP_LAB of it (the light and dark strands of one head of hair)."""
+    c = np.asarray(centres, dtype=np.float64)
+    d = lab_dist(c, c[int(hair_i)])
+    return np.array([i for i in range(len(c)) if i == int(hair_i) or (d[i] < HAIR_GROUP_LAB and natural_hair(c[i]))])
+
+
+def grow_region(mesh: dict[str, np.ndarray], tris: np.ndarray, tex: np.ndarray, centres: np.ndarray, hair_i: int,
                 nb: list[np.ndarray] | None = None, head_only: bool = False) -> np.ndarray:
     """The hair triangles grown through neighbours whose colour (at the triangle's middle) is within GROW_LAB of the
-    hair's and nearer it than the skin's, down to GROW_DROP of the figure's height below the lowest hair triangle: long
+    hair's and nearest one of the hair's own colour groups (hair_groups: hair painted with strong strands splits into a
+    light and a dark group) rather than skin or clothes (dark cloth can lie within GROW_LAB of dark hair), down to GROW_DROP of the figure's height below the lowest hair triangle: long
     hair the finder stopped short on. (m,) bool."""
     tris = np.asarray(tris, dtype=bool)
     if not tris.any():
@@ -1343,25 +1355,28 @@ def grow_region(mesh: dict[str, np.ndarray], tris: np.ndarray, tex: np.ndarray, 
     lab = face.to_lab(np.clip(face.sample(tex, uvc[:, 0], uvc[:, 1]), 0, 1))
     y = mesh["verts"][mesh["faces"]].mean(axis=1)[:, 1]
     H = float(mesh["verts"][:, 1].max() - mesh["verts"][:, 1].min())
-    d_hair = lab_dist(lab, hair_lab)
+    d_hair = lab_dist(lab, centres[hair_i])
+    lbl, _ = nearest_centre(lab, centres)
+    own = np.isin(lbl, hair_groups(centres, hair_i))
     floor = float(mesh["verts"][:, 1].max()) - HEAD_BAND * H if head_only else float(y[tris].min()) - GROW_DROP * H
-    allowed = (d_hair < GROW_LAB) & (d_hair < lab_dist(lab, skin_lab)) & (y >= floor)
+    allowed = (d_hair < GROW_LAB) & own & (y >= floor)
     return grow_tris(tris, allowed | tris, nb) | tris
 
 
 def baked_flow_pictures(mesh: dict[str, np.ndarray], tex: np.ndarray, centres: np.ndarray, hair_i: int,
-                        size: int = 1024) -> list[dict[str, Any]]:
+                        size: int = 512) -> list[dict[str, Any]]:
     """The baked colour rendered round the head, as flow pictures for paint_hair: the surface's strands then follow
-    the strands already in the colour (a head bake has no painted close-up to read them from)."""
+    the strands already in the colour (a head bake has no painted close-up to read them from). 512 pixels over the top
+    of the figure is about 1.5 mm a pixel: enough for the strands' direction, at a quarter of 1024's time."""
     head = face.find_head(mesh["verts"])
     if head is None:
         return []
     out = []
     for yaw in FLOW_VIEWS:
-        cam = face.head_camera(head, yaw, size)
+        cam = hair_camera(head, yaw=yaw, size=size)  # framed to take long hair down the back too
         view = face.render_view(mesh, tex, cam)
         lbl, _ = nearest_centre(face.to_lab(np.clip(view["image"], 0, 1)), centres)
-        px = view["mask"] & (lbl == int(hair_i))
+        px = view["mask"] & np.isin(lbl, hair_groups(centres, hair_i))
         if px.sum() > 200:
             out.append({"name": f"baked_{int(yaw)}", "picture": view["image"], "hair_px": px, "cam": cam})
     return out

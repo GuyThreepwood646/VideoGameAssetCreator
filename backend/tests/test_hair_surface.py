@@ -74,7 +74,7 @@ def test_surface_tier_follows_what_the_finder_could_say():
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.34}) == "region"
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.2}) == "colour"
     assert hair.surface_tier({**base, "found": False, "reason": "crown_mixed"}) == "colour"
-    for reason in ("helmet", "bald", "no_face", "not_hair_colour"):
+    for reason in ("helmet", "bald", "no_face", "not_hair_colour", "hair_like_skin"):
         assert hair.surface_tier({**base, "found": False, "reason": reason}) is None
     assert hair.surface_tier({"found": False, "reason": "crown_mixed"}) is None  # no triangles
     assert hair.surface_tier({**base, "tris": np.zeros(10, dtype=bool), "found": False, "reason": "crown_mixed"}) is None
@@ -166,7 +166,7 @@ def test_the_region_grows_through_hair_coloured_neighbours_only():
     seed = rows < 4
     _, base = _coloured(m, T, lambda r: HAIR_RGB if r < 12 else (0.3, 0.3, 0.55))  # hair, then a blue collar
     c = centres()
-    grown = hair.grow_region(m, seed, base, c[0], c[1])
+    grown = hair.grow_region(m, seed, base, c, 0)
     y = m["verts"][m["faces"]].mean(axis=1)[:, 1]
     H = m["verts"][:, 1].max() - m["verts"][:, 1].min()
     reach = y >= y[seed].min() - hair.GROW_DROP * H
@@ -182,7 +182,7 @@ def test_the_region_grows_no_further_than_its_reach():
     rows = np.arange(len(m["faces"])) // 40
     _, base = _coloured(m, T, lambda r: HAIR_RGB)
     c = centres()
-    grown = hair.grow_region(m, rows < 2, base, c[0], c[1], head_only=True)
+    grown = hair.grow_region(m, rows < 2, base, c, 0, head_only=True)
     y = m["verts"][m["faces"]].mean(axis=1)[:, 1]
     H = m["verts"][:, 1].max() - m["verts"][:, 1].min()
     assert not grown[y < m["verts"][:, 1].max() - hair.HEAD_BAND * H - 1e-9].any()
@@ -244,3 +244,31 @@ def test_surface_writes_files_and_the_glb_and_never_the_colour(tmp_path, monkeyp
     assert res["record"]["applied"] is True and res["record"]["tier"] == "colour"
     assert set(res["files"]) == {"normal", "roughness", "metallic"}
     assert "base_color" not in swapped and swapped.get("roughness") == res["files"]["roughness"]
+
+
+def test_a_change_worked_out_small_keeps_its_sign_and_the_untouched_texels():
+    orig = np.tile(np.array([0.5, 0.5, 1.0]), (64, 64, 1))
+    orig[::2, ::3] = [0.52, 0.47, 0.99]  # full-size detail the small copy cannot hold
+    from PIL import Image
+    small = np.stack([face.resize(orig[..., i], 32, Image.BOX) for i in range(3)], axis=-1)
+    after = small.copy()
+    after[:8, :8, 0] -= 0.2  # a change that lowers the red channel
+    out = hd.scale_change(orig, small, after)
+    assert out[2:12, 2:12, 0].mean() < orig[2:12, 2:12, 0].mean() - 0.1  # the sign survives the scaling
+    assert np.array_equal(out[40:, 40:], orig[40:, 40:])  # untouched texels keep their full-size detail
+    r = np.full((64, 64), 0.7)
+    rs = np.full((32, 32), 0.7)
+    ra = rs.copy()
+    ra[20:, 20:] = 0.9
+    ro = hd.scale_change(r, rs, ra)
+    assert abs(ro[50, 50] - 0.9) < 1e-6 and ro[5, 5] == 0.7
+
+
+def test_dark_cloth_near_dark_hair_is_not_grown_into():
+    m = cap(20)
+    rows = np.arange(len(m["faces"])) // 40
+    cloth = (0.12, 0.16, 0.09)  # dark green: within GROW_LAB of nothing but its own group
+    _, base = _coloured(m, 256, lambda r: HAIR_RGB if r < 6 else cloth)
+    c = face.to_lab(np.array([HAIR_RGB, SKIN_RGB, cloth]))
+    grown = hair.grow_region(m, rows < 3, base, c, 0)
+    assert not grown[rows >= 7].any()
