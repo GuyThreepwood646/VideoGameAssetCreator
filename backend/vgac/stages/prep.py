@@ -684,7 +684,11 @@ async def _prep(sc: StageContext, params: dict[str, Any]) -> None:
             after_face, sm2 = await clear_skin_metal(sc, out, after_face)
             sc.set_metrics(skin_metal_again=sm2["metrics"]["skin_metal"])
         if head_baked:
-            hd = {"files": {}, "metrics": {"hair_detail": {"ran": False, "skipped": "head_bake_applied"}}, "relayout": False}
+            # the head bake owns the colour; the hair still gets its surface (metal, roughness, strand relief: PL-446)
+            hf = await hair_detail.find(sc, out, after_face, rec, params,
+                                        skin_metal=(sm["metrics"]["skin_metal"].get("metal_share_before") if sm["metrics"]["skin_metal"].get("ran") else None),
+                                        finder=hair_finder, surface_only="head_bake_applied")
+            hd = await steptime.run(sc, "hair_detail", hair_detail.run(sc, out, after_face, rec, params, hf, None))
         else:
             hd = await steptime.run(sc, "hair_detail", hair_detail.run(sc, out, after_face, rec, params, hf, fd.get("layout")))
         for key, p in hd["files"].items():
