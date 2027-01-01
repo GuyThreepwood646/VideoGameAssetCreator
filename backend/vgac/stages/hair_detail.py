@@ -343,6 +343,8 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
         if share < hair.SURFACE_HEAD_SHARE_MIN:
             # a region that was not confirmed and covers little of the head (a knob on a helmet): not hair
             return {"maps": {}, "tier": tier, "reason": "too_little_of_the_head", "head_share": round(share, 3)}
+    # an outline that ran into the clothing: clothing of another colour than the hair's is left as it is
+    guarded = tier == "colour" or found.get("reason") == "joined_to_clothing"
     T_full = data["roughness"].shape[0]
     full = {k: v for k, v in data.items() if v.shape[0] == T_full}
     other_size = sorted(k for k in data if k not in full)  # left as they are (recorded): one size is painted
@@ -356,7 +358,7 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
     flow_pics = hair.baked_flow_pictures(mesh, base, centres, hi)
     res = hair.paint_hair(mesh, {**small, "base_color": b2, "ao": ao}, grown, centres, hi, si, strength=1.0, seed=seed,
                           highlight=False, photoreal=bool(look.get("photoreal")), protect=fp["protect"], flow_pictures=flow_pics,
-                          colour=False, surface=surface, lab_max=hair.SURFACE_LAB_MAX if tier == "colour" else None,
+                          colour=False, surface=surface, lab_max=hair.SURFACE_LAB_MAX if guarded else None,
                           edge_fade=True)
     changed = {k: v for k, v in res["maps"].items() if k in SURFACE_MAPS}
     if T2 != T_full:
@@ -367,8 +369,9 @@ def surface_paint(mesh: dict[str, np.ndarray], arrays: dict[str, np.ndarray | No
     if tier == "region" and met is not None:
         # stray locks beside the found hair (on the face's triangles) lose the builder's metal; the treated hair keeps
         # its own unless the surface takes it off
+        # (looked for near the finder's own triangles, not the grown ones: those reach down to the shoulder armour)
         kept = None if (surface or {}).get("keep_metal") is False else grown
-        cleared, stray = hair.clear_hair_metal(mesh, met, b2, grown, centres, hi, si, keep_tris=kept)
+        cleared, stray = hair.clear_hair_metal(mesh, met, b2, tris, centres, hi, si, keep_tris=kept, strict=kept is not None)
         if stray:
             changed["metallic"] = cleared
     meas = {**res["measures"], "tier": tier, "triangles": int(tris.sum()), "triangles_grown": int(grown.sum()),

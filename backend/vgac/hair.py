@@ -1250,7 +1250,7 @@ STRAY_METAL_LAB = 30.0
 
 def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np.ndarray, hair_tris: np.ndarray,
                      centres: np.ndarray, hair_i: int, skin_i: int | None = None,
-                     keep_tris: np.ndarray | None = None) -> tuple[np.ndarray, int]:
+                     keep_tris: np.ndarray | None = None, strict: bool = False) -> tuple[np.ndarray, int]:
     """The 3D step marks hair as metal, and a lock of hair it modelled onto the forehead or beside the eyes lies outside
     the hair the pass finds (on the face's own triangles), so it kept that metal and rendered as a dark blotch or a
     metal fleck. Every texel on the head near the hair that is hair-coloured (or skin-coloured, with skin_i) and metal
@@ -1258,7 +1258,9 @@ def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np
     STRAY_METAL_RING_HIGH where the triangle is no lower than the lowest hair triangle (a collar below the hair is
     never reached that way: a hair-coloured gorget kept its metal). keep_tris: triangles whose metal stays (the hair the
     surface pass treated with its metal kept): only the stray pieces near them lose it, and the spill past the written
-    texels never reaches them. -> (the metallic map, texels changed)."""
+    texels never reaches them. strict: only texels whose nearest colour group is one of the hair's (hair_groups) count,
+    not skin nor colours merely near the hair's (dark steel beside dark hair lost its metal). -> (the metallic map,
+    texels changed)."""
     nb = triangle_neighbours(mesh["faces"], mesh["verts"])
     hair_tris = np.asarray(hair_tris, dtype=bool)
     near = ring(hair_tris, nb, STRAY_METAL_RING)
@@ -1279,8 +1281,11 @@ def clear_hair_metal(mesh: dict[str, np.ndarray], metallic: np.ndarray, base: np
     lab = face.to_lab(np.clip(col, 0, 1))
     lbl, _ = nearest_centre(lab, centres)
     # hair colour, or close to it (the lock's own shadow side groups with the darker clothes)
-    hairish = (lbl == hair_i) | (lab_dist(lab, centres[hair_i]) < STRAY_METAL_LAB)
-    if skin_i is not None:
+    if strict:
+        hairish = np.isin(lbl, hair_groups(centres, hair_i))
+    else:
+        hairish = (lbl == hair_i) | (lab_dist(lab, centres[hair_i]) < STRAY_METAL_LAB)
+    if skin_i is not None and not strict:
         hairish |= lbl == skin_i
     hit = hairish & (m2[reg["ys"], reg["xs"]] > STRAY_METAL_MIN)
     if not hit.any():
@@ -1365,8 +1370,8 @@ def surface_tier(found: dict[str, Any]) -> str | None:
         return None  # (hair that cannot be told from skin: treating it would give bare skin hair roughness)
     if reason == "pictures_disagree" and float(found.get("agreement") or 0.0) >= SURFACE_AGREE_MIN:
         return "region"
-    if (found.get("outline") or {}).get("used") and reason != "joined_to_clothing":
-        return "region"
+    if (found.get("outline") or {}).get("used"):
+        return "region"  # (joined to clothing: treated within SURFACE_LAB_MAX of the hair colour, see surface_paint)
     hi = found.get("hair_i")
     if hi is None or not natural_hair(np.asarray(found["centres"])[int(hi)]):
         return None  # the colour tier only treats a natural hair colour (a hood on a mixed crown is not hair)

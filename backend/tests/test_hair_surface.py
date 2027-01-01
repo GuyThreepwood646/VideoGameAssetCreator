@@ -74,8 +74,8 @@ def test_surface_tier_follows_what_the_finder_could_say():
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.34}) == "region"
     assert hair.surface_tier({**base, "found": False, "reason": "pictures_disagree", "agreement": 0.2}) == "colour"
     assert hair.surface_tier({**base, "found": False, "reason": "crown_mixed"}) == "colour"
-    # an outline joined to clothing is not trusted as the region; an outline never overrides the exclusions
-    assert hair.surface_tier({**base, "found": False, "reason": "joined_to_clothing", "outline": {"used": True}}) == "colour"
+    # an outline never overrides the exclusions
+    assert hair.surface_tier({**base, "found": False, "reason": "joined_to_clothing", "outline": {"used": True}}) == "region"
     assert hair.surface_tier({**base, "found": False, "reason": "not_hair_colour", "outline": {"used": True}}) is None
     # the colour tier treats only a natural hair colour: a blue hood on a mixed crown is left alone
     assert hair.surface_tier({**base, "hair_i": 2, "found": False, "reason": "crown_mixed"}) is None
@@ -330,3 +330,17 @@ def test_a_rejected_region_covering_little_of_the_head_is_left_alone():
     found = {**_found(m), "tris": rows < 1, "centres": centres()}
     res = hd.surface_paint(m, mp, found, {"photoreal": True})
     assert res["maps"] == {} and res["reason"] == "too_little_of_the_head"
+
+
+def test_strict_stray_clearing_leaves_dark_steel_beside_the_hair():
+    m = cap(20)
+    rows = np.arange(len(m["faces"])) // 40
+    T = 128
+    steel = (0.35, 0.35, 0.4)  # within STRAY_METAL_LAB of the hair but its own colour group
+    _, base = _coloured(m, T, lambda r: HAIR_RGB if r < 6 else steel)
+    c = face.to_lab(np.array([HAIR_RGB, SKIN_RGB, steel]))
+    near = face.erode(hair.tri_mask(m, (rows >= 7) & (rows < 9), T), 2)
+    loose, _ = hair.clear_hair_metal(m, np.ones((T, T)), base, rows < 6, c, 0, 1, keep_tris=rows < 6)
+    strict, _ = hair.clear_hair_metal(m, np.ones((T, T)), base, rows < 6, c, 0, 1, keep_tris=rows < 6, strict=True)
+    assert loose[near].min() < 0.5  # steel within STRAY_METAL_LAB of dark hair
+    assert strict[near].min() > 0.99
