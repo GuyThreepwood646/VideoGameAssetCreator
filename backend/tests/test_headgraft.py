@@ -291,6 +291,7 @@ class _SC:
         self.blender_calls: list = []
         self.settings = SimpleNamespace(blender_timeout_seconds=60)
         self.frees = 0
+        self.events: list = []  # ("free",) and ("build", seed) in the order they happen
 
     def client(self):
         sc = self
@@ -298,6 +299,7 @@ class _SC:
         class _Client:
             async def free(self):
                 sc.frees += 1
+                sc.events.append(("free",))
 
         return _Client()
 
@@ -331,6 +333,7 @@ def head_stage(tmp_path, monkeypatch):
 
     async def fake_build(sc, name, n, seed, *a, dest=None, tag="", **k):
         state["build_kw"] = k
+        sc.events.append(("build", seed))
         out = Path(dest)
         (out / "model.glb").write_text(f"head {seed}")
         Image.new("RGB", (8, 8)).save(out / "base_color.png")
@@ -413,24 +416,57 @@ def test_one_picture_head_is_built_as_before(head_stage):
 def test_four_view_head_build_frees_the_card_first(head_stage):
     _state, run = head_stage
     sc = run(four=True)
-    assert sc.frees == 1 and sc.version.metrics["head_build"]["used"]
+    assert sc.events == [("free",), ("build", 7)] and sc.version.metrics["head_build"]["used"]
 
 
-def test_a_head_build_out_of_memory_is_freed_and_built_once_more(head_stage, monkeypatch):
-    _state, run = head_stage
+def _oom_first(monkeypatch, times: int):
     real = mesh_stage._trellis_build
     calls = []
 
-    async def oom_once(*a, **k):
+    async def oom(*a, **k):
         calls.append(1)
-        if len(calls) == 1:
+        if len(calls) <= times:
+            a[0].events.append(("build", a[3]))
             raise mesh_stage.ComfyError("prompt failed: torch.OutOfMemoryError: out of memory")
         return await real(*a, **k)
 
-    monkeypatch.setattr(mesh_stage, "_trellis_build", oom_once)
+    monkeypatch.setattr(mesh_stage, "_trellis_build", oom)
+    return calls
+
+
+@pytest.mark.parametrize("four", [False, True])
+def test_a_head_build_out_of_memory_is_freed_and_built_once_more_with_the_same_seed(head_stage, monkeypatch, four):
+    _state, run = head_stage
+    _oom_first(monkeypatch, 1)
+    sc = run(four=four)
+    hb = sc.version.metrics["head_build"]
+    first = [("free",)] if four else []
+    assert sc.events == first + [("build", 7), ("free",), ("build", 7)]
+    assert hb["out_of_memory_retry"] and hb["used"]
+
+
+def test_a_second_out_of_memory_keeps_the_body_head(head_stage, monkeypatch):
+    _state, run = head_stage
+    calls = _oom_first(monkeypatch, 2)
     sc = run()
     hb = sc.version.metrics["head_build"]
-    assert len(calls) == 2 and sc.frees == 1 and hb["out_of_memory_retry"] and hb["used"]
+    assert len(calls) == 2 and not hb["used"] and hb["reason"] == "error"
+    assert (sc.dir / "model.glb").read_text() == "body glb"
+
+
+def test_stop_during_the_retry_still_stops(head_stage, monkeypatch):
+    _state, run = head_stage
+    calls = []
+
+    async def oom_then_stop(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise mesh_stage.ComfyError("prompt failed: torch.OutOfMemoryError: out of memory")
+        raise jobs.JobCancelled()
+
+    monkeypatch.setattr(mesh_stage, "_trellis_build", oom_then_stop)
+    with pytest.raises(jobs.JobCancelled):
+        run()
 
 
 def test_a_head_build_error_that_is_not_memory_is_not_retried(head_stage, monkeypatch):

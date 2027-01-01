@@ -1320,7 +1320,8 @@ def other_builder(builder: str) -> str:
 
 
 async def _free_card(sc: StageContext) -> None:
-    """Asks the job's card to let go of its models and memory (the engine has no prompt running after a failed build)."""
+    """Asks the job's card to let go of its models and memory. Called between the job's own builds, so the card runs no
+    prompt of this job; ComfyUI applies it after any prompt it is running."""
     await sc.client().free()
     await asyncio.sleep(OOM_FREE_SETTLE_SECONDS)
 
