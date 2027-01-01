@@ -894,22 +894,25 @@ def test_ring_is_the_outer_wall_of_a_thin_shell():
     assert (inner <= (np.arange(len(f)) >= len(fo))).all()
 
 
-def test_ring_goes_round_a_neck_with_a_few_faces_turned_inward_and_leaves_a_flap_out():
-    # a neck with two small patches of faces turned inward (as a head build's neck can come out), which split its
-    # outward faces at the ring into two pieces; and a flap hanging down and out from the neck's top edge, facing in
+def test_ring_goes_round_a_neck_with_faces_turned_inward_and_they_are_turned_back():
+    # a neck with two patches of faces turned inward (as a head build's neck can come out), which split its outward
+    # faces at the ring into two pieces, one running far up the neck; a flap hanging down and out from the neck's top
+    # edge, facing in; and a thin shell's inner wall just inside the neck, facing in
     nv, _, nf = _tube(36, 7, 1.0, 0.0, 0.7)
     fv, _, ff = _tube(36, 2, 1.0, 0.0, 1.0)
     t = fv[:, 1].copy()
     fv[:, [0, 2]] *= (1.0 + 2.0 * t)[:, None]
-    fv[:, 1] = 0.7 - 0.2 * t  # its top edge on the neck's ring of vertices at 0.7
-    v = np.concatenate([nv, fv])
-    f = np.concatenate([nf, ff + len(nv)])
-    neck = np.arange(len(f)) < len(nf)
+    fv[:, 1] = 0.7 - 0.2 * t  # its top edge on the neck's top edge at 0.7
+    wv, _, wf = _tube(36, 7, 0.95, 0.0, 0.7)
+    v = np.concatenate([nv, fv, wv])
+    f = np.concatenate([nf, ff + len(nv), wf[:, ::-1] + len(nv) + len(fv)])
+    n = np.arange(len(f))
+    neck, flap = n < len(nf), (n >= len(nf)) & (n < len(nf) + len(ff))
     c = v[f].mean(axis=1)
     ang = np.degrees(np.arctan2(c[:, 2], c[:, 0])) % 360
-    turned = neck & (((ang > 50) & (ang < 70)) | ((ang > 200) & (ang < 230)))
+    turned = neck & ((((ang > 50) & (ang < 70)) & (c[:, 1] > 0.6)) | (((ang > 195) & (ang < 255)) & (c[:, 1] > 0.1)))
+    assert turned.sum() > headgraft.TIDY_SMALL
     f[turned] = f[turned][:, ::-1]
-    flap = ~neck
     if headgraft._facing_out(v, f[flap], (0.0, 0.0)).any():
         f[flap] = f[flap][:, ::-1]
     lo, hi = v[f][:, :, 1].min(axis=1), v[f][:, :, 1].max(axis=1)
@@ -921,3 +924,7 @@ def test_ring_goes_round_a_neck_with_a_few_faces_turned_inward_and_leaves_a_flap
     assert alone.sum() < (cross & neck).sum()  # one piece of the neck only: its back left open
     ring = headgraft._ring_faces(v, f, cross & out, (0.0, 0.0), pairs, cross & ~out)
     assert (ring == (cross & neck)).all()
+    # the whole turned patch, up and down the neck, is turned back; the flap and the inner wall are not
+    layer = headgraft._in_layer(c, headgraft._inner_profile(v, f[out], 0.0, 0.7, (0.0, 0.0), 3.0), (0.0, 0.0))
+    back = headgraft._turned_neck(f, ring, out, layer, pairs)
+    assert (back == turned).all()

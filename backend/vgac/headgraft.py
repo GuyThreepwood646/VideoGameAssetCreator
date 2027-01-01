@@ -68,6 +68,7 @@ RIM_LIFT = 0.03  # four-view join: the cut this far over a collar's levelled top
 RING_LOW, RING_HIGH = 0.4, 0.1  # ...from this far under the chin to this far, as shares of the top-to-chin height
 PROFILE_LEVELS = 12  # heights at which the neck's innermost surface is read, from the ring to the chin
 INNER_SLACK = 0.25  # surface within this share outside the innermost radius is the neck too
+BRIDGE_SLACK = 0.1  # inward faces at the ring within this share of the ring's radius are the neck's own, turned
 SHEET_BINS, SHEET_SLACK = 72, 0.05  # the head's neck under its chin read finely: a shirt collar can hug the neck closer
 # than INNER_SLACK (about a tenth outside it, all round)
 NECK_CONE = 1.4  # the cut's cone: this many times the neck's own radius at the ring, per slice (three times at the chin)
@@ -869,31 +870,48 @@ def _facing_out(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float])
 def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tuple[float, float],
                 pairs: np.ndarray, bridge: np.ndarray | None = None) -> np.ndarray:
     """Of the candidate faces (those the cut crosses), the connected piece that is the innermost round the axis in
-    the most slices: the neck's own surface. bridge: other faces the cut crosses that join candidates into one piece
-    and belong to it (a few faces of a head build's neck come out turned inward; left out, they split the ring into
-    pieces and the largest alone was taken, leaving the back of the neck open), never winners themselves; only those
-    on the neck's surface, within INNER_SLACK of the innermost candidate at their angle (a collar standing off the
-    neck has an inner wall facing in, and through it the collar joined the ring)."""
+    the most slices: the neck's own surface. bridge: other faces the cut crosses (turned inward) that may join that
+    piece to others: a few faces of a head build's neck come out turned inward and split its ring into pieces, and
+    the largest alone left the back of the neck open. Only those on the piece's own surface join (within BRIDGE_SLACK
+    of its radius at their angle: a collar's inner wall or a hair bob's underside stands further out), and the pieces
+    they join are the ones touching it."""
     idx = np.where(cand)[0]
     if not len(idx):
         return cand.copy()
     c = verts[faces[idx]].mean(axis=1)
     r = np.hypot(c[:, 0] - axis[0], c[:, 2] - axis[1])
     k = _bin_of(c[:, 0], c[:, 2], axis, RING_BINS)
-    joined = cand
-    if bridge is not None and bridge.any():
-        inner = np.full(RING_BINS, np.nan)
-        np.fmin.at(inner, k, r)
-        bi = np.where(bridge)[0]
-        bc = verts[faces[bi]].mean(axis=1)
-        lim = _fill_round(inner)[_bin_of(bc[:, 0], bc[:, 2], axis, RING_BINS)] * (1.0 + INNER_SLACK)
-        on_neck = np.zeros(len(faces), dtype=bool)
-        on_neck[bi[np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < lim]] = True
-        joined = cand | on_neck
+
+    def innermost(lab: np.ndarray) -> np.ndarray:
+        winners = [lab[idx[np.where(k == i)[0][np.argmin(r[k == i])]]] for i in range(RING_BINS) if (k == i).any()]
+        vals, counts = np.unique(winners, return_counts=True)
+        return lab == vals[np.argmax(counts)]
+
+    ring = innermost(_components(len(faces), pairs, cand))
+    if bridge is None or not (bridge & ~cand).any():
+        return ring
+    own = np.full(RING_BINS, np.nan)
+    on = ring[idx]
+    np.fmin.at(own, k[on], r[on])
+    bi = np.where(bridge & ~cand)[0]
+    bc = verts[faces[bi]].mean(axis=1)
+    lim = _fill_round(own)[_bin_of(bc[:, 0], bc[:, 2], axis, RING_BINS)] * (1.0 + BRIDGE_SLACK)
+    joined = cand.copy()
+    joined[bi[np.hypot(bc[:, 0] - axis[0], bc[:, 2] - axis[1]) < lim]] = True
     lab = _components(len(faces), pairs, joined)
-    winners = [lab[idx[np.where(k == i)[0][np.argmin(r[k == i])]]] for i in range(RING_BINS) if (k == i).any()]
-    vals, counts = np.unique(winners, return_counts=True)
-    return (lab == vals[np.argmax(counts)]) & joined
+    return lab == np.bincount(lab[ring]).argmax()
+
+
+def _turned_neck(faces: np.ndarray, ring: np.ndarray, out: np.ndarray, layer: np.ndarray,
+                 pairs: np.ndarray) -> np.ndarray:
+    """The faces of a head build's neck that came out turned inward, to be turned back: the inward ring faces (joined
+    into the ring by _ring_faces) and the inward faces joined to them on the neck's own layer above (a patch can run
+    up the neck; left turned, it had no place in the kept neck and left a hole over the ring)."""
+    seeds = ring & ~out
+    if not seeds.any():
+        return seeds
+    lab = _components(len(faces), pairs, ~out & (layer | seeds))
+    return np.isin(lab, np.unique(lab[seeds]))
 
 
 def _barycentric(tri: np.ndarray, p: np.ndarray) -> np.ndarray:
@@ -1318,6 +1336,16 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     h_out = _facing_out(hv, h_faces, axis)
     h_crossing = near_axis(hc) & (h_lo < ring_h) & (h_hi > ring_h)
     h_cross = _ring_faces(hv, h_faces, h_crossing & h_out, axis, h_pairs, h_crossing & ~h_out if same_frame else None)
+    if same_frame:
+        # the neck's inward-turned faces turned back (in a copy), so the rules below and the model see them outward
+        layer = _in_layer(hc, _inner_profile(hv, h_faces[h_out], ring_h, chin, axis, kb["head_width"], SHEET_BINS),
+                          axis, SHEET_SLACK) & (h_hi > ring_h) & (h_lo <= chin)
+        turned = _turned_neck(h_faces, h_cross, h_out, layer, h_pairs)
+        if turned.any():
+            h_faces = h_faces.copy()
+            h_faces[turned] = h_faces[turned][:, ::-1]
+            h_out = _facing_out(hv, h_faces, axis)
+        metrics.update(neck_faces_turned=int(turned.sum()))
     # grey surface is kept where it cannot be a collar: on the front half above the chin (stubble on the jaw), and on
     # the neck's innermost surface below it (stubble on the throat; a collar stands off the neck)
     front = (hc[:, 2] - axis[1]) * np.sign(kb["tip_z"] - axis[1]) > 0
