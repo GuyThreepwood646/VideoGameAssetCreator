@@ -65,6 +65,8 @@ HEAD_MATCH_MIN = 0.4                # a side, back or above redraw's head must f
 HEAD_MATCH_EVEN = 5.0               # a head whose render varies less than this (blurred lightness, 0..100) is too even to
                                     # judge (stored guides vary 11 to 20): a bald head or a helmet is not refused on noise
 HEAD_MATCH_SIZE, HEAD_MATCH_BLUR = 256, 4.0     # the head is compared at this size, blurred this much (pixels)
+SIDE_OUTLINE_MM = 120.0             # a side redraw's outline is judged this near the head's pixels (about two eye spacings):
+                                    # the raised hands at the picture's edge are left out, which the edit model often drops
 NO_EYES, NO_FRAME = "no eyes in the front head picture", "no front head picture was painted"
 HAIR_OVER_FACE = "hair over the face"
 FRONT_FAILED = "the front close-up did not hold the eyes and mouth"
@@ -382,9 +384,21 @@ def head_match(picture: np.ndarray, guide: np.ndarray, head_px: np.ndarray) -> f
     return round(float(np.corrcoef(a, b)[0, 1]), 3)
 
 
-def check_outline(picture: np.ndarray, guide_mask: np.ndarray) -> dict[str, Any]:
+def check_outline(picture: np.ndarray, guide_mask: np.ndarray, near: np.ndarray | None = None,
+                  mm_per_px: float = 1.0) -> dict[str, Any]:
+    """How well the redraw keeps the render's outline. Given near (the head's pixels, at the guide's size) it is read
+    only within SIDE_OUTLINE_MM of them, on the head, neck and shoulders: a hand or weapon further out is not the head's."""
+    full = guide_mask.shape[0]
     picture, guide_mask = mv.at_check_size(picture), mv.at_check_size(guide_mask)
-    outline = round(sp.iou(mv.redraw_mask(picture, guide_mask), guide_mask), 4)
+    got = mv.redraw_mask(picture, guide_mask)
+    if near is not None and near.any():
+        import cv2  # noqa: PLC0415
+
+        r = max(1, round(SIDE_OUTLINE_MM / (mm_per_px * full / guide_mask.shape[0])))
+        zone = cv2.dilate(mv.at_check_size(near).astype(np.uint8),
+                          cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))).astype(bool)
+        got, guide_mask = got & zone, guide_mask & zone
+    outline = round(sp.iou(got, guide_mask), 4)
     return {"outline": outline, "ok": bool(outline >= mv.MIN_OUTLINE)}
 
 
@@ -429,7 +443,8 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
     render had it. A redraw that holds neither is lined up to the render (line_up) and checked again. When neither
     shows a face, a three-quarter is held to its outline and, when the finder reads a face on it, to the head frame's
     eyes (to FRAME_EYE_MM); the front cannot be checked then.
-    The others are held to their outline and, given the head's pixels, to the head's light and dark (head_match)."""
+    The others are held to their outline (a side view's on the head and shoulders only) and, given the head's pixels,
+    to the head's light and dark (head_match)."""
     prompt = mv.head_prompt(spec.kind, hair_note, spec.where)
     refs: dict[str, dict[str, Any]] = {}
     if spec.kind == "face":
@@ -467,7 +482,8 @@ async def draw_view(spec: ViewSpec, render: mv.Render, draw: Draw, hair_note: st
         elif spec.front:
             result = {"ok": False, "why": "no face to compare with"}
         else:
-            result = check_outline(picture, render.mask)
+            near = head_px if spec.kind == "side" else None     # back and above keep the whole outline: no hand to drop
+            result = check_outline(picture, render.mask, near, render.mm_per_px)
             if head_px is not None and result["ok"]:
                 match = head_match(picture, render.image, head_px)
                 result["head_match"] = match            # None: the head is too even to judge, the outline decides
