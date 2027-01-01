@@ -73,7 +73,7 @@ def _lost_to_few_bends(spot: sm.Spot, poses: sm.Poses) -> float:
     segments = sm.bone_segments(sm.sample_poses(document, binary, 0, document["animations"][0]), mesh)
     area = sm.soft_area(mesh, segments, spot, HEIGHT)
     period, mass = len(poses.times), np.repeat(area.mass, 3)
-    beats = np.fft.rfft(sm.shake(area, np.eye(len(mass)), poses, period, np.zeros(3)), axis=0)
+    beats = np.fft.rfft(sm.shake(area, np.eye(len(mass)), poses, period, np.zeros(3))[0], axis=0)
     w = 2 * np.pi * spot.hertz
     slowest = eigsh(area.stiffness, k=1, M=sparse.diags(mass), sigma=0, which="LM")[0][0]
     stiffness = area.stiffness * (w * w / slowest)
@@ -236,6 +236,68 @@ def test_a_one_off_move_starts_and_ends_on_its_own_pose():
     added = _movement(out)
     assert np.abs(added[0]).max() == 0 and np.abs(added[-1]).max() < 1e-7
     assert report["spots"][0]["moves"][0]["leftover_wobble_percent"] > 0
+
+
+def _held(degrees: float, frames: int = 20, fps: float = 30, size: float = 1.0) -> sm.Poses:
+    """The column held still, tipped over sideways by `degrees` about its feet, drawn `size` times as large."""
+    angle = np.radians(degrees)
+    turn = np.diag([size, size, size, 1.0])
+    turn[:3, :3] = size * np.eye(3)
+    turn[0, 0], turn[0, 1], turn[1, 0], turn[1, 1] = (size * v for v in (np.cos(angle), -np.sin(angle), np.sin(angle), np.cos(angle)))
+    return sm.Poses(np.arange(frames) / fps, np.tile(turn, (frames, 2, 1, 1)), np.array([[0, 0.2, 0], [0, 0.9, 0]]), [-1, 0])
+
+
+def _belly_area() -> tuple[sm.SoftArea, np.ndarray]:
+    document, binary = parse_glb(animated_glb())
+    mesh = gs.skinned_mesh(document, binary)
+    segments = sm.bone_segments(sm.sample_poses(document, binary, 0, document["animations"][0]), mesh)
+    area = sm.soft_area(mesh, segments, BELLY, HEIGHT)
+    return area, np.eye(3 * len(area.mass))
+
+
+def test_gravity_counts_only_as_far_as_the_body_tilts_from_its_rest_pose():
+    """Standing as it was made, the flesh already hangs the way it hangs: no extra pull. Lying on its side, gravity
+    pulls across the body, along its own sideways axis, with the weight of the area."""
+    area, every = _belly_area()
+    standing = sm.shake(area, every, _held(0), None, np.zeros(3))[1]
+    lying = sm.shake(area, every, _held(90), None, np.zeros(3))[1][0].reshape(-1, 3)
+    assert np.abs(standing).max() < 1e-9
+    along = lying.sum(0) / (area.mass.sum() * sm.GRAVITY)
+    assert np.allclose(along, [-1, 1, 0], atol=1e-6)      # the pull to the feet gone, one to the side instead
+    # A rig drawn twice as large (an armature scale) feels the same metres of pull, half as many of its own units.
+    assert np.abs(sm.shake(area, every, _held(0, size=2.0), None, np.zeros(3))[1]).max() < 1e-9
+    doubled = sm.shake(area, every, _held(90, size=2.0), None, np.zeros(3))[1][0].reshape(-1, 3)
+    assert np.allclose(doubled.sum(0) / (area.mass.sum() * sm.GRAVITY), [-0.5, 0.5, 0], atol=1e-6)
+
+
+def test_a_body_lying_still_sags_and_stays_sagged():
+    """Lying still from the first frame, the flesh holds the sag of that pose: no jolt, no drift back upright."""
+    area, _ = _belly_area()
+    speeds, bends = sm.natural_bends(area, BELLY.hertz)
+    force, weight = sm.shake(area, bends, _held(90, 40), None, np.zeros(3))
+    scale = np.full(len(speeds), 0.5 * speeds.min() ** 2 / np.linalg.norm(weight[0]))     # well inside the limit
+    still = weight[0] * scale / speeds ** 2
+    q = sm.bounded_spring_response(force, speeds, scale, 1 / 30, start=still)
+    assert np.linalg.norm(still) > 0
+    assert np.abs(q - still).max() < 1e-6 * np.abs(still).max()
+
+
+def test_a_heavy_sag_holds_where_the_springs_come_to_rest():
+    """A load past the spot's bound rests on the bound, exactly where the springs settle: no jump on the first frame."""
+    speeds = np.array([10.0, 17.0])
+    load = np.tile([2.5 * 100.0, 0.0], (30, 1))
+    q = sm.bounded_spring_response(load, speeds, np.ones(2), 1 / 30, start=sm.settled(load[0] / speeds ** 2))
+    assert np.allclose(q, sm.settled(load[0] / speeds ** 2), atol=1e-6)
+
+
+def test_a_one_off_move_lying_down_keeps_its_sag_in_the_file(monkeypatch):
+    """Through the whole bake: a move held lying on its side carries the same sag on its first and last frames,
+    neither eased back to the upright shape nor jolted."""
+    monkeypatch.setattr(sm, "sample_poses", lambda *a: _held(90, 30))
+    out, _ = sm.add_soft_motion(animated_glb(np.zeros((30, 3))), [BELLY])
+    added = _movement(out)
+    assert np.abs(added[0]).max() > 1e-4
+    assert np.abs(added - added[0]).max() < 1e-3 * np.abs(added[0]).max()
 
 
 def test_a_still_character_does_not_wobble():

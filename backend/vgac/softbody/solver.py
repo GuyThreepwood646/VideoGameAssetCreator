@@ -11,8 +11,9 @@ The move itself is left alone. For each soft spot this:
 5. keeps the movement under a limit, out of the body and above the floor;
 6. saves the bends as shape keys (`glb_shapes.py`), so the file plays anywhere shape keys do.
 
-No gravity is added: the model was made already hanging the way it hangs. Pure numpy and scipy.
-Ideas: Kim et al. 2017 (firm core, soft layer), load-dependent Ritz vectors (Wilson 1982).
+Gravity counts only as far as it differs from the rest pose: the model was made already hanging the way it hangs
+standing up, so a spot sags afresh only when the body tilts (bending over, crouching, lying down). Pure numpy and scipy.
+Ideas: Kim et al. 2017 (firm core, soft layer, gravity on the soft layer), load-dependent Ritz vectors (Wilson 1982).
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ RITZ_STEPS = 3                  # rounds of corrections natural_bends adds to it
 SEAM_BLEND = 5 / 30             # seconds: the shortest loop blend the retargeter makes (LOOP_BLEND_FRAMES at 30 fps)
 SEAM_RESTART = 2 / 30           # seconds after a loop's seam over which the stiff move picks up speed again
 SEAM_EDGE = 1 / 30              # seconds outside the blend where the straight push across the seam starts
+GRAVITY = 9.81                  # metres a second squared; a glTF scene is in metres
 CORNERS = np.array([[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)])
 
 
@@ -447,8 +449,11 @@ def natural_bends(area: SoftArea, hertz: float, steps: int = RITZ_STEPS,
 # ----------------------------------------------------------------------------- shaking it
 
 
-def shake(area: SoftArea, bends: np.ndarray, poses: Poses, period: int | None, travel: np.ndarray) -> np.ndarray:
-    """Force on each bend on every frame: the body's acceleration, felt from inside it."""
+def shake(area: SoftArea, bends: np.ndarray, poses: Poses, period: int | None, travel: np.ndarray,
+          gravity: float = GRAVITY) -> tuple[np.ndarray, np.ndarray]:
+    """(force on each bend on every frame, the part of it that is gravity): the body's acceleration felt from inside
+    it, plus gravity's change from the rest pose, where the model already hangs (so a spot standing upright feels
+    none of it)."""
     frames, home = len(poses.times), np.c_[area.nodes, np.ones(len(area.nodes))]
     path = np.empty((frames, len(area.nodes), 3))
     for t in range(frames):
@@ -465,12 +470,16 @@ def shake(area: SoftArea, bends: np.ndarray, poses: Poses, period: int | None, t
         pull[0], pull[-1] = pull[1], pull[-2]
     pull /= poses.dt ** 2
     heavy, force = bends * np.repeat(area.mass, 3)[:, None], np.empty((frames, bends.shape[1]))
+    weight, down = np.empty_like(force), np.array([0.0, -gravity, 0.0])
     for t in range(frames):
         carried = np.einsum("nk,nkij->nij", area.weights, poses.skin[t][area.joints][:, :, :3, :3])
-        scale = np.einsum("nij,nij->n", carried, carried) / 3
-        felt = -np.einsum("nij,ni->nj", carried, pull[t]) / np.maximum(scale, 1e-12)[:, None]
-        force[t] = felt.ravel() @ heavy
-    return smooth_seam(force, period, poses.dt) if period else force
+        scale = np.maximum(np.einsum("nij,nij->n", carried, carried) / 3, 1e-12)[:, None]
+        felt = -np.einsum("nij,ni->nj", carried, pull[t]) / scale
+        # Gravity turned into the spot's own rest frame, less the gravity it already hangs under at rest.
+        sag = np.einsum("nij,i->nj", carried, down) / scale - down / np.sqrt(scale)
+        weight[t] = sag.ravel() @ heavy
+        force[t] = felt.ravel() @ heavy + weight[t]
+    return (smooth_seam(force, period, poses.dt) if period else force), weight
 
 
 def smooth_seam(force: np.ndarray, period: int, dt: float) -> np.ndarray:
@@ -496,11 +505,13 @@ def smooth_seam(force: np.ndarray, period: int, dt: float) -> np.ndarray:
 
 
 def bounded_spring_response(force: np.ndarray, speeds: np.ndarray, scale: np.ndarray, dt: float,
-                            damping: float = DAMPING, period: int | None = None) -> np.ndarray:
+                            damping: float = DAMPING, period: int | None = None,
+                            start: np.ndarray | None = None) -> np.ndarray:
     """Damped modal springs in limit-scaled coordinates (`u = q * scale`, where `||u|| ~ 1` is the
     spot's limit). Each spring is damped in proportion to its speed, as flesh is. Absorbs excess energy
     near the limit and caps single-frame force spikes so very soft spots do not store 10x energy
-    and slam from one limit to the other in a single frame.
+    and slam from one limit to the other in a single frame. start: where a one-off move begins, at rest (in
+    the same coordinates); zero when not given.
     """
     frames, modes = force.shape
     f_norm = force * scale[None, :]
@@ -534,6 +545,8 @@ def bounded_spring_response(force: np.ndarray, speeds: np.ndarray, scale: np.nda
         return u, v
 
     u, v = np.zeros(modes), np.zeros(modes)
+    if start is not None and not period:
+        u = np.array(start, float)
     if period:
         for _ in range(12):
             u0, v0 = u.copy(), v.copy()
@@ -547,6 +560,16 @@ def bounded_spring_response(force: np.ndarray, speeds: np.ndarray, scale: np.nda
         nxt = (k + 1) % period if period else min(k + 1, last)
         u, v = step_frame(u, v, f_norm[k], f_norm[nxt])
     return out
+
+
+def settled(sag: np.ndarray) -> np.ndarray:
+    """Where `bounded_spring_response` comes to rest under each frame's steady load `sag` (f * scale / w^2, rows):
+    the same force cap and the same 1.2 bound, so a move that starts or ends under a heavy load holds still."""
+    out = np.array(sag, float)
+    r = np.linalg.norm(out, axis=-1, keepdims=True)
+    out = np.where(r > 4.0, out * 4.0 * np.tanh(r / 4.0) / np.maximum(r, 1e-12), out)
+    r = np.linalg.norm(out, axis=-1, keepdims=True)
+    return np.where(r > 1.2, out * 1.2 / np.maximum(r, 1e-12), out)
 
 
 def furthest(strengths: np.ndarray, shapes: np.ndarray) -> np.ndarray:
@@ -781,13 +804,18 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool | Collection[st
             period = frames - 1 if looped else None
             scale = float(np.cbrt(np.linalg.det(poses.skin[0, 0, :3, :3])))   # file units -> scene units
             travel = travel_per_loop(poses, height * scale) if looped else np.zeros(3)
-            force = shake(area, bends, poses, period, travel)
-            q = hold_to_limit(bounded_spring_response(force, speeds, amount * size / limit, poses.dt, period=period),
+            force, weight = shake(area, bends, poses, period, travel)
+            scaled = amount * size / limit
+            # A one-off move starts and ends sagged as its first and last poses hang (lying down, sideways),
+            # so a move that begins or ends tilted has no jolt there.
+            sag = settled((weight * scaled) / speeds ** 2)
+            q = hold_to_limit(bounded_spring_response(force, speeds, scaled, poses.dt, period=period, start=sag[0]),
                               moved, limit, edges=spot_edges, edge_lengths=spot_lengths)
-            leftover = furthest(q[-1:], moved)[0]
+            rest = hold_to_limit(sag[-1:], moved, limit, edges=spot_edges, edge_lengths=spot_lengths)[0]
+            leftover = furthest(q[-1:] - rest, moved)[0]
             if not looped and settle > 0:
                 left = np.clip((poses.times[-1] - poses.times) / settle, 0, 1)
-                q = q * (left * left * (3 - 2 * left))[:, None]
+                q = rest + (q - rest) * (left * left * (3 - 2 * left))[:, None]
             q, eased = keep_clear(q, moved, mesh, vertices, poses, others,
                                   float(mesh.points[:, 1].min()) * scale, OVERLAP * height * scale, period)
             if period:
