@@ -72,7 +72,8 @@ def head_prompt(kind: str, hair: str = "", where: str = "") -> str:
     """The prompt of a head close-up. kind: "face" (Picture 2 the head picture), "side" (the same, seen from a side) or
     "back" (one picture, no face). hair is a sentence about the hair, so every view draws it alike ("The hair is ...,
     the same colour all over, smooth, with fine strands."); where ends the back view's first sentence
-    (", seen from directly behind")."""
+    (", seen from directly behind") and the side view's second (", the face looking towards the left edge": the edit
+    model otherwise often turns the head to face the way Picture 2 does)."""
     if kind == "face":
         return ("Picture 1 is a rough 3D render of a character's head. Redraw Picture 1 as a clean, sharp, finished picture of the same person as in "
                 "Picture 2. Keep exactly the head's outline, the camera angle, the framing, the size and the position of the eyes, nose and mouth of "
@@ -80,8 +81,8 @@ def head_prompt(kind: str, hair: str = "", where: str = "") -> str:
     hair = f"{hair.strip()} " if hair.strip() else ""
     if kind == "side":
         return ("Picture 1 is a rough 3D render of a character's head and shoulders seen from the side. Redraw Picture 1 as a clean, sharp, finished "
-                "picture of the same person as in Picture 2, seen from that same side. Keep exactly the head's outline, the camera angle, the framing "
-                "and the size of Picture 1: do not move or turn anything. " + hair + "Plain light grey background, soft even light.")
+                "picture of the same person as in Picture 2, seen from that same side" + where + ". Keep exactly the head's outline, the camera "
+                "angle, the framing and the size of Picture 1: do not move or turn anything. " + hair + "Plain light grey background, soft even light.")
     if kind == "back":
         return (f"Picture 1 is a rough 3D render of the back of a character's head and shoulders{where}. Redraw Picture 1 as a clean, sharp, finished picture "
                 "of the same thing. Keep exactly the head's outline, the camera angle, the framing, the size and the colours of Picture 1: do not move, "
