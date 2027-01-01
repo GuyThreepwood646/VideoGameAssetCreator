@@ -152,6 +152,15 @@ def crop_views(views: dict[str, Path], dest_dir: Path | str, share: float = CROP
             "share": round(float(share), 3)}
 
 
+def crop_scale(body_verts: np.ndarray, head_verts: np.ndarray, outline_px: tuple[float, float]) -> float:
+    """The factor taking the head build's units to the body build's, when both were built from the same views: each
+    model's height spans its outline's height in those views (outline_px: body, head), so a view pixel is body height
+    over body outline in the body's units, and head height over head outline in the head's."""
+    body_h = float(np.ptp(body_verts[:, 1]))
+    head_h = float(np.ptp(head_verts[:, 1]))
+    return (float(outline_px[1]) / max(head_h, 1e-9)) * (body_h / float(outline_px[0]))
+
+
 def head_fov(body_fov: float | None, frame_px: int, body_frame_px: int) -> float | None:
     """The four-view head build's camera angle (degrees, horizontal): the whole-figure build's, narrowed to the head
     crop. Each view is framed square on its outline's longer side, so the crop sees frame_px of what the whole figure's
@@ -1028,13 +1037,17 @@ NEUTRAL = {"base_color": (0.5, 0.5, 0.5), "metallic": (0.0, 0.0, 0.0), "roughnes
 
 
 def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps: dict[str, Path], out_dir: Path,
-          same_frame: bool = False) -> dict[str, Any]:
+          same_frame: bool = False, outline_px: tuple[float, float] | None = None) -> dict[str, Any]:
     """The head model put on the body model. Writes <out_dir>/graft.glb (one mesh, UVs on the double sheet) and
     <out_dir>/graft_<key>.png (the sheets). Returns {ok, reason (a REASONS key or None), glb, maps, metrics}.
     same_frame: both were built from the same views (the four-view head build), so the head is turned as the body is;
     read from the head-and-shoulders alone, a turned head under a fringe was read 19 degrees off (Pixal3D knight).
     It also reads the head build's head as its whole top band, takes the nose only in the centre window and keeps the
-    hair at the back of the neck (see _find_head, _nose and the keep rules); without it the graft is the bald route's."""
+    hair at the back of the neck (see _find_head, _nose and the keep rules); without it the graft is the bald route's.
+    outline_px: (the body's outline height, the head crop's outline height), in the pixels of the views both were built
+    from (crop_views' figure_px and frame_px). Given with same_frame, the head's scale comes from them and each model's
+    height, not from the top-to-chin heights: a high collar reads as the body's chin and made the knight's head 26 per
+    cent too big, where the crops give the scale exactly."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     body = face.load_mesh(body_glb)
@@ -1060,6 +1073,10 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         return {"ok": False, "reason": "no_keys", "metrics": metrics}
     H = kb["top"] - kb["chin_bottom"]
     s = H / max(kh["top"] - kh["chin_bottom"], 1e-9)
+    if same_frame and outline_px is not None and min(outline_px) > 0:
+        metrics["key_scale"] = round(float(s), 5)
+        s = crop_scale(body["verts"], head["verts"], outline_px)
+        metrics["scale_from"] = "crop"
     t = np.array([kb["centre_x"] - kh["centre_x"] * s, kb["top"] - kh["top"] * s, kb["tip_z"] - kh["tip_z"] * s])
     hv = head["verts"] * s + t
     width_ratio = (kh["head_width"] * s) / max(kb["head_width"], 1e-9)

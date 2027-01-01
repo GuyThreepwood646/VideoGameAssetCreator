@@ -123,6 +123,16 @@ def test_four_view_crops_refuse_an_empty_view(tmp_path):
         headgraft.crop_views(views, tmp_path / "head")
 
 
+def test_crop_scale_puts_both_models_in_the_views_pixels():
+    # a 0.95-tall body over 760 px and a 0.96-tall head build over 207 px: the head's units shrink by about 0.27
+    body = np.array([[0, -0.475, 0], [0, 0.475, 0]], float)
+    head = np.array([[0, -0.48, 0], [0, 0.48, 0]], float)
+    s = headgraft.crop_scale(body, head, (760, 207))
+    assert abs(s - (207 / 0.96) * (0.95 / 760)) < 1e-9
+    # the head build's height after scaling is its share of the body's, as in the views
+    assert abs(0.96 * s / 0.95 - 207 / 760) < 1e-9
+
+
 def test_head_camera_angle_narrows_with_the_crop():
     assert headgraft.head_fov(None, 300, 900) is None
     assert headgraft.head_fov(40.0, 900, 900) == 40.0
@@ -345,9 +355,10 @@ def head_stage(tmp_path, monkeypatch):
     def fake_depth(_glb):
         return next(depths)
 
-    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir, same_frame=False):
+    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir, same_frame=False, outline_px=None):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         state["same_frame"] = same_frame
+        state["outline_px"] = outline_px
         g = dict(state["graft"])
         if g["ok"]:
             (Path(out_dir) / "graft.glb").write_text("graft")
@@ -402,6 +413,7 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
     kw = state["build_kw"]
     assert set(kw["views"]) == {"front", "left", "back", "right"} and kw["fov"] == hb["camera_fov_deg"]
     assert state["same_frame"] is True
+    assert state["outline_px"] == (hb["crop"]["figure_px"], hb["crop"]["frame_px"])
     assert sc.registered["head_input"].name == "front_head.png"
     assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
 
@@ -411,6 +423,7 @@ def test_one_picture_head_is_built_as_before(head_stage):
     sc = run()
     assert state["build_kw"].get("views") is None and state["build_kw"].get("fov") is None
     assert state["same_frame"] is False and "builder" not in sc.version.metrics["head_build"]
+    assert state["outline_px"] is None
     assert sc.frees == 0
 
 

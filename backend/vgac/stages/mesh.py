@@ -676,8 +676,9 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
             return
         sc.progress(0.79, "Joining the head to the body")
         body_maps = {k: sc.dir / f"{k}.png" for k in TEXTURE_KEYS if (sc.dir / f"{k}.png").is_file()}
+        outline = (cv["figure_px"], cv["frame_px"]) if views is not None else None
         g = await heavywork.to_thread(headgraft.graft, sc.dir / "model.glb", body_maps, hdir / "model.glb", built["maps"], hdir / "graft",
-                                      views is not None)
+                                      views is not None, outline)
         rec.update({k: v for k, v in g["metrics"].items() if not k.endswith("_rows")})
         if not g["ok"]:
             rec["reason"] = g["reason"]
