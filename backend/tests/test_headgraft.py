@@ -116,6 +116,19 @@ def test_four_view_crops_keep_one_scale(tmp_path):
     assert rec["body_frame_px"] > rec["frame_px"] > 0
 
 
+def test_four_view_crops_centre_the_head_beside_a_raised_hand(tmp_path):
+    # a hand raised to the head's height, apart from it, must not move the crop off the head's middle
+    plain = _standing(tmp_path / "p.png", 90, False)
+    a = np.asarray(Image.open(plain)).copy()
+    a[110:200, 300:360] = (120, 80, 60, 255)
+    Image.fromarray(a, "RGBA").save(tmp_path / "h.png")
+    views = {"front": _standing(tmp_path / "f.png", 240, True), "left": plain, "right": tmp_path / "h.png"}
+    rec = headgraft.crop_views(views, tmp_path / "head", 0.26)
+    side = rec["boxes"]["left"][2] - rec["boxes"]["left"][0]
+    assert rec["boxes"]["right"][0] == rec["boxes"]["left"][0] and side > 0
+    assert abs((rec["boxes"]["left"][0] + side / 2) - 500) <= 2
+
+
 def test_four_view_crops_refuse_an_empty_view(tmp_path):
     views = {"front": _standing(tmp_path / "f.png", 240, True), "left": tmp_path / "l.png"}
     Image.new("RGBA", (64, 64), (0, 0, 0, 0)).save(views["left"])

@@ -291,8 +291,9 @@ def _own_pieces(fills, old, uv):
     k = (num / den) ** 0.5 if den > 0 and num > 0 else 1.0
     for f in fills:
         a, b, c = (l.vert.co for l in f.loops[:3])
+        # from the corners: a face made by the fills has no normal yet
         e1 = (b - a).normalized()
-        e2 = f.normal.cross(e1).normalized()
+        e2 = (b - a).cross(c - a).cross(e1).normalized()
         for l in f.loops:
             d = l.vert.co - a
             l[uv].uv = (0.5 + d.dot(e1) * k, 0.5 + d.dot(e2) * k)
@@ -560,6 +561,7 @@ out_dir = os.path.dirname(dst)
 written, images, sizes = {}, {}, {}
 cache = {}
 fill_texels = {}
+fill_without = {}
 fills = np.zeros(len(me.polygons), dtype=bool)
 if fill_nearest and FILL_ATTR in me.attributes:
     fv = np.zeros(len(me.polygons), dtype=np.int32)
@@ -588,6 +590,8 @@ for key in ("base_color", "metallic", "roughness", "ao", "normal"):
             fill_texels[size] = int(m.sum())
         cache[size] = r
     rows, cols, su, sv, tri_of, _ = cache[size]
+    if fill_nearest and size not in fill_without:
+        fill_without[size] = int((fills & ~np.isin(np.arange(len(fills)), tri_of)).sum())
     vals = _sample(sheet, su, sv)
     if key == "normal":
         vals[sel[tri_of]] = (0.5, 0.5, 1.0, 1.0)  # the bridge: no detail of its own
@@ -611,7 +615,7 @@ bpy.context.view_layer.objects.active = mesh
 bpy.ops.export_scene.gltf(filepath=dst, export_format="GLB", use_selection=True, export_apply=True)
 report = {"faces": len(mesh.data.polygons), "tex": tex_size, "padding_px": padding_px, "margin_px": margin_px,
           "copy": {"maps": written, "sizes": sizes, "seconds": copy_seconds, "fill_faces": int(fills.sum()),
-                   "fill_texels": fill_texels}, "closing": closing,
+                   "fill_texels": fill_texels, "fill_faces_without_texels": fill_without}, "closing": closing,
           "seconds": round(time.time() - t0, 1)}
 with open(os.path.splitext(dst)[0] + "_report.json", "w") as f:
     json.dump(report, f, indent=1, default=str)
