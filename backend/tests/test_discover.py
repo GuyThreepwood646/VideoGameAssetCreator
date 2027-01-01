@@ -231,3 +231,15 @@ def test_gpus_show_the_found_address_and_the_setup_problem(settings, tmp_path, m
         rows = {r["instance"]: r for r in c.get("/api/gpus").json()}
         assert rows["b"]["reachable"] is False
         assert rows["b"]["setup_problem"].startswith("Another copy of ComfyUI is using port 8189")
+
+
+def test_a_start_searches_the_ports_even_just_after_another_search(settings, tmp_path):
+    """The app's start looks for the card and asks for its engine at once; the start must not skip its own search
+    and launch a second copy on a card whose ComfyUI is on another port."""
+    world: dict[str, str | None] = {}
+    s, clients, sup, _ = make(settings, tmp_path, world)
+    sup.ops.port_open = lambda url: False
+    assert asyncio.run(sup.answers("a")) is False  # a search has just run
+    world["http://127.0.0.1:8190"] = DEV_3060
+    asyncio.run(sup.ensure_running("a"))
+    assert sup.ops.spawned == [] and clients["a"].base_url == "http://127.0.0.1:8190"

@@ -66,11 +66,15 @@ async def lifespan(app: FastAPI):
     q = JobQueue(settings)  # registers itself as jobs.active_queue() for the API and the autopilot
     await q.start()
     autopilot.resume_all()
-    for name in restart_mod.engines_to_start_again():  # after a restart with engines "restart": bring back what was running
+    engines = restart_mod.engines_to_start_again()  # after a restart with engines "restart": what was running
+    if restart_mod.launched_by_launcher():  # the app itself: every card that is on gets its engine now, not at first job
+        engines += [n for n in q.settings.instances
+                    if n not in engines and n not in q.disabled and q.supervisor.can_start(n)]
+    for name in engines:
         try:
             q.start_engine(name)
         except (KeyError, ValueError) as e:
-            log.warning("could not start the graphics engine %s again after the restart: %s", name, e)
+            log.warning("could not start the graphics engine %s with the app: %s", name, e)
     log.info("library at %s, db at %s", settings.library_path, settings.db_path)
     loop_watch = asyncio.create_task(serverlog.watch_loop())  # writes a vgac.loop line when the loop is held
     await phone.listener.start(app)  # also listen on the Meshnet address for the owner's phone, when turned on (phone.py)
