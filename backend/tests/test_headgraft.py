@@ -123,6 +123,71 @@ def test_four_view_crops_refuse_an_empty_view(tmp_path):
         headgraft.crop_views(views, tmp_path / "head")
 
 
+def test_crop_scale_puts_both_models_in_the_views_pixels():
+    # a 0.95-tall body over 760 px and a 0.96-tall head build over 207 px: the head's units shrink by about 0.27
+    body = np.array([[0, -0.475, 0], [0, 0.475, 0]], float)
+    head = np.array([[0, -0.48, 0], [0, 0.48, 0]], float)
+    s = headgraft.crop_scale(body, head, (760, 207))
+    assert abs(s - (207 / 0.96) * (0.95 / 760)) < 1e-9
+    # the head build's height after scaling is its share of the body's, as in the views
+    assert abs(0.96 * s / 0.95 - 207 / 760) < 1e-9
+
+
+def _keys_only_graft(monkeypatch, tmp_path, outline_px, same_frame=True, head_width=0.6):
+    """graft up to the neck-ring search, with the models and the side keys given: the body's chin read at a collar
+    (0.6 under a top of 1.0), the head's top-to-chin 0.5 of its 1.0 height; returns the metrics and the chin the
+    ring search was given (level 0 tilt)."""
+    body = {"verts": np.array([[0, -1.0, 0], [0, 1.0, 0], [0.1, 0.9, 0]]), "faces": np.array([[0, 1, 2]])}
+    head = {"verts": np.array([[0, 0.0, 0], [0, 1.0, 0], [0.1, 0.9, 0]]), "faces": np.array([[0, 1, 2]])}
+    meshes = iter([body, head])
+    monkeypatch.setattr(headgraft.face, "load_mesh", lambda p: dict(next(meshes)))
+    monkeypatch.setattr(headgraft.face, "read_rgb", lambda p: np.zeros((4, 4, 3)))
+    monkeypatch.setattr(headgraft.face, "smooth_normals", lambda v, f: np.zeros_like(v))
+    monkeypatch.setattr(headgraft, "facing_yaw", lambda m, s: 0.0)
+    monkeypatch.setattr(headgraft, "_find_head", lambda v, s, w=False: SimpleNamespace(centre=np.zeros(3)))
+    keys = iter([{"top": 1.0, "tip": 0.8, "chin_bottom": 0.6, "neck": 0.55, "tip_z": 0.1, "centre_x": 0.0, "centre_z": 0.0,
+                  "head_width": 0.3, "rows": {}, "refs": None},
+                 {"top": 1.0, "tip": 0.7, "chin_bottom": 0.5, "neck": 0.4, "tip_z": 0.2, "centre_x": 0.0, "centre_z": 0.0,
+                  "head_width": head_width, "rows": {}, "refs": None}])
+    monkeypatch.setattr(headgraft, "side_keys", lambda *a, **k: next(keys))
+    seen = []
+
+    def no_ring(verts, faces, lo, hi, start, width):
+        seen.append((lo, hi))
+        return None
+
+    monkeypatch.setattr(headgraft, "_neck_level", no_ring)
+    g = headgraft.graft(tmp_path / "b.glb", {"base_color": tmp_path / "b.png"}, tmp_path / "h.glb",
+                        {"base_color": tmp_path / "h.png"}, tmp_path / "out", same_frame, outline_px)
+    return g, seen
+
+
+def test_four_view_graft_scales_by_the_crops_and_takes_the_chin_from_the_head(monkeypatch, tmp_path):
+    # body 2.0 tall over 800 px, head 1.0 tall over 200 px: scale 0.5, where the keys (0.4 over 0.5) would give 0.8
+    g, seen = _keys_only_graft(monkeypatch, tmp_path, (800, 200))
+    m = g["metrics"]
+    assert m["scale_from"] == "crop" and m["scale"] == 0.5 and m["key_scale"] == 0.8
+    assert m["width_ratio"] == 1.0
+    # the head's chin (0.5) scaled and set on the body's top: 0.5 * 0.5 + 0.5 = 0.75, not the collar's 0.6
+    assert m["body_chin_read"] == 0.6
+    chin, H = 0.75, 0.25
+    lo, hi = seen[0]
+    assert abs(lo - (chin - headgraft.RING_LOW * H)) < 1e-9 and abs(hi - (chin - headgraft.RING_HIGH * H)) < 1e-9
+
+
+def test_graft_without_the_crops_keeps_the_key_scale_and_the_body_chin(monkeypatch, tmp_path):
+    g, seen = _keys_only_graft(monkeypatch, tmp_path, None)
+    m = g["metrics"]
+    assert "scale_from" not in m and "body_chin_read" not in m and m["scale"] == 0.8
+    assert g["reason"] == "size"  # 0.6 * 0.8 / 0.3: the width check still refuses a wrong scale
+    g, _ = _keys_only_graft(monkeypatch, tmp_path, (800, 200), same_frame=False)
+    assert "scale_from" not in g["metrics"]
+    # a head whose width agrees at the key scale reaches the ring search, which is measured from the body's own chin
+    g, seen = _keys_only_graft(monkeypatch, tmp_path, None, head_width=0.375)
+    lo, hi = seen[0]
+    assert abs(lo - (0.6 - headgraft.RING_LOW * 0.4)) < 1e-9 and abs(hi - (0.6 - headgraft.RING_HIGH * 0.4)) < 1e-9
+
+
 def test_head_camera_angle_narrows_with_the_crop():
     assert headgraft.head_fov(None, 300, 900) is None
     assert headgraft.head_fov(40.0, 900, 900) == 40.0
@@ -345,9 +410,10 @@ def head_stage(tmp_path, monkeypatch):
     def fake_depth(_glb):
         return next(depths)
 
-    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir, same_frame=False):
+    def fake_graft(body_glb, body_maps, head_glb, head_maps, out_dir, same_frame=False, outline_px=None):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         state["same_frame"] = same_frame
+        state["outline_px"] = outline_px
         g = dict(state["graft"])
         if g["ok"]:
             (Path(out_dir) / "graft.glb").write_text("graft")
@@ -402,6 +468,7 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
     kw = state["build_kw"]
     assert set(kw["views"]) == {"front", "left", "back", "right"} and kw["fov"] == hb["camera_fov_deg"]
     assert state["same_frame"] is True
+    assert state["outline_px"] == (hb["crop"]["figure_px"], hb["crop"]["frame_px"])
     assert sc.registered["head_input"].name == "front_head.png"
     assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
 
@@ -411,6 +478,7 @@ def test_one_picture_head_is_built_as_before(head_stage):
     sc = run()
     assert state["build_kw"].get("views") is None and state["build_kw"].get("fov") is None
     assert state["same_frame"] is False and "builder" not in sc.version.metrics["head_build"]
+    assert state["outline_px"] is None
     assert sc.frees == 0
 
 
