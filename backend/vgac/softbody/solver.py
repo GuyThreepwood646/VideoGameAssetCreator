@@ -562,6 +562,16 @@ def bounded_spring_response(force: np.ndarray, speeds: np.ndarray, scale: np.nda
     return out
 
 
+def settled(sag: np.ndarray) -> np.ndarray:
+    """Where `bounded_spring_response` comes to rest under each frame's steady load `sag` (f * scale / w^2, rows):
+    the same force cap and the same 1.2 bound, so a move that starts or ends under a heavy load holds still."""
+    out = np.array(sag, float)
+    r = np.linalg.norm(out, axis=-1, keepdims=True)
+    out = np.where(r > 4.0, out * 4.0 * np.tanh(r / 4.0) / np.maximum(r, 1e-12), out)
+    r = np.linalg.norm(out, axis=-1, keepdims=True)
+    return np.where(r > 1.2, out * 1.2 / np.maximum(r, 1e-12), out)
+
+
 def furthest(strengths: np.ndarray, shapes: np.ndarray) -> np.ndarray:
     """The largest movement of any point on each frame."""
     return np.array([np.linalg.norm(np.tensordot(row, shapes, 1), axis=1).max() for row in strengths])
@@ -798,7 +808,7 @@ def add_soft_motion(glb: bytes, spots: list[Spot], *, loop: bool | Collection[st
             scaled = amount * size / limit
             # A one-off move starts and ends sagged as its first and last poses hang (lying down, sideways),
             # so a move that begins or ends tilted has no jolt there.
-            sag = (weight * scaled) / speeds ** 2
+            sag = settled((weight * scaled) / speeds ** 2)
             q = hold_to_limit(bounded_spring_response(force, speeds, scaled, poses.dt, period=period, start=sag[0]),
                               moved, limit, edges=spot_edges, edge_lengths=spot_lengths)
             rest = hold_to_limit(sag[-1:], moved, limit, edges=spot_edges, edge_lengths=spot_lengths)[0]

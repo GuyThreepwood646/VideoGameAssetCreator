@@ -39,17 +39,17 @@ def test_a_side_of_the_chest_counts_as_the_chest():
     assert "part of the body" in _decide("chest (R)", {"on_body_part": 0.1})
 
 
-def _torso(bumps: list[tuple[float, float]]) -> np.ndarray:
-    """A flat-fronted torso slab 1.8 high, with a round bump of the given (x, depth) at breast height for each."""
+def _torso(bumps: list[tuple[float, ...]]) -> np.ndarray:
+    """A flat-fronted torso slab 1.8 high, with a round bump for each (x, depth[, height]), at 1.33 m unless given."""
     x, y = np.meshgrid(np.arange(-0.2, 0.2001, 0.005), np.arange(0, 1.8001, 0.005))
     z = np.full_like(x, 0.1)
-    for at, depth in bumps:
-        z += depth * np.exp(-((x - at) ** 2 + (y - 1.33) ** 2) / (2 * 0.035 ** 2))
+    for at, depth, *high in bumps:
+        z += depth * np.exp(-((x - at) ** 2 + (y - (high[0] if high else 1.33)) ** 2) / (2 * 0.035 ** 2))
     front = np.stack([x, y, z], -1).reshape(-1, 3)
     return np.vstack([front, front * [1, 1, -1] + [0, 0, 0]])
 
 
-def _chest_spots(bumps: list[tuple[float, float]]) -> list[dict]:
+def _chest_spots(bumps: list[tuple[float, ...]]) -> list[dict]:
     pts = _torso(bumps)
     t = pts[:, 1] / 1.8
     return [spot for _, spot in soft_tissue._breasts(pts, t, 0.0, 0.0, 1.8)]
@@ -63,10 +63,22 @@ def test_each_breast_gets_its_own_spot_on_its_tip():
     assert left["size"] * 1.8 < 0.11          # stops short of the breastbone, so the two never overlap
 
 
-@pytest.mark.parametrize("bumps", [[], [(0.11, 0.015), (-0.11, 0.015)], [(0.11, 0.06)], [(0.11, 0.06), (-0.05, 0.06)]],
-                         ids=["flat", "shallow", "one side", "lopsided"])
+@pytest.mark.parametrize("bumps", [[], [(0.11, 0.015), (-0.11, 0.015)], [(0.11, 0.06)], [(0.11, 0.06), (-0.05, 0.06)],
+                                   [(0.11, 0.05, 1.25), (-0.11, 0.05, 1.38)]],
+                         ids=["flat", "shallow", "one side", "lopsided", "different heights"])
 def test_a_flat_shallow_or_one_sided_chest_gets_none(bumps):
     assert _chest_spots(bumps) == []
+
+
+def test_a_full_list_keeps_both_breasts_or_neither(monkeypatch, tmp_path):
+    """When only one breast would make the cut, the pair displaces the weakest other spot instead."""
+    others = [(1.0 - i / 100, {"name": f"other {i}"}) for i in range(6)]
+    pair = [(0.975, {"name": "chest (L)"}), (0.5, {"name": "chest (R)"})]
+    monkeypatch.setattr(soft_tissue, "_breasts", lambda *a: others + pair)
+    glb = tmp_path / "m.glb"
+    glb.write_bytes(animated_glb())
+    names = [s["name"] for s in soft_tissue.suggest_spots(glb)]
+    assert len(names) == 6 and {"chest (L)", "chest (R)"} <= set(names) and "other 0" in names
 
 
 def test_hair_and_hat_need_evidence():

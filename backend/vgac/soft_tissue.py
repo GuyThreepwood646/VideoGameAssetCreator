@@ -27,7 +27,7 @@ FLESH_DEPTH = 0.072  # minimum protrusion off torso midline (share of height)
 # breasts measured 0.017 and 0.024 to 0.029 of the height; a suit, a cloak and armour at most 0.012.
 BREAST_BUMP = 0.015
 BREAST_ROWS = (0.66, 0.78)       # heights searched for a breast's tip, a share of the height from the feet
-BREAST_REACH = (0.02, 0.10)      # how far from the middle a tip may sit, a share of the height
+BREAST_REACH = (0.03, 0.10)      # how far from the middle a tip may sit, a share of the height
 BREAST_MATCH = 0.4               # most the two sides' bumps may differ, a share of the larger one
 BREAST_OFFSET = 0.015            # most the two tips may sit off mirror images of each other, a share of the height
 SIDES = {1.0: "chest (L)", -1.0: "chest (R)"}   # glTF faces +Z, so the character's left is +X
@@ -186,7 +186,12 @@ def suggest_spots(glb_path: Path | str, *, max_spots: int = MOST_SUGGESTIONS) ->
             }))
 
     found.sort(key=lambda pair: pair[0], reverse=True)
-    return [spot for _, spot in found[:max_spots]]
+    kept = [spot for _, spot in found[:max_spots]]
+    sides = [spot for _, spot in found if spot["name"] in SIDES.values()]
+    if len(sides) == 2 and sum(spot in kept for spot in sides) == 1:   # both breasts or neither, never one
+        last = next(i for i in range(len(kept) - 1, -1, -1) if kept[i] not in sides)
+        kept[last] = next(spot for spot in sides if spot not in kept)
+    return kept
 
 
 def _breasts(pts: np.ndarray, t: np.ndarray, cx: float, cz: float, height: float) -> list[tuple[float, dict[str, Any]]]:
@@ -211,13 +216,14 @@ def _breasts(pts: np.ndarray, t: np.ndarray, cx: float, cz: float, height: float
             return []
         tips[side] = best
     (left, at_left), (right, at_right) = tips[1.0], tips[-1.0]
-    mirrored = abs(pts[at_left, 0] + pts[at_right, 0] - 2 * cx) / height
+    mirrored = max(abs(pts[at_left, 0] + pts[at_right, 0] - 2 * cx), abs(pts[at_left, 1] - pts[at_right, 1])) / height
     if min(left, right) < BREAST_BUMP or abs(left - right) > BREAST_MATCH * max(left, right) or mirrored > BREAST_OFFSET:
         return []
     out = []
     for side, (bump, tip) in tips.items():
-        size = float(np.clip(0.85 * abs(pts[tip, 0] - cx) / height, 0.04, 0.08))   # stops short of the breastbone
-        out.append((bump * height, {"name": SIDES[side], "kind": "flesh", "at": [round(float(v), 4) for v in pts[tip]],
+        size = float(np.clip(0.85 * abs(pts[tip, 0] - cx) / height, 0.025, 0.08))   # stops short of the breastbone
+        # Ranked as a belly of the same standing: just past its own cut-off reads like just past FLESH_DEPTH.
+        out.append((bump / BREAST_BUMP * FLESH_DEPTH * height, {"name": SIDES[side], "kind": "flesh", "at": [round(float(v), 4) for v in pts[tip]],
                                     "size": round(size, 3), "softness": SPOT_SOFTNESS["chest"]}))
     return out
 
