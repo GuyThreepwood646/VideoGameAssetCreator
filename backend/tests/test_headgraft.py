@@ -138,16 +138,20 @@ def test_hair_only_when_the_crown_is_not_skin():
     assert not headgraft.is_hair(lab, np.stack([skin, skin])).any()  # a bald crown: no hair at all
 
 
-def test_head_of_a_head_build_is_its_top_share_whatever_its_units():
+def test_head_of_a_four_view_head_build_is_its_top_share_whatever_its_units():
     """face.find_head's width cap is in metres; a head build comes out about one unit tall, where the cap took a thin
-    band of hair at the crown for the head."""
+    band of hair at the crown for the head. The bald route keeps the capped head."""
     rng = np.random.default_rng(1)
     head = rng.normal(size=(400, 3)) * [0.2, 0.15, 0.2] + [0, 0.35, 0]
     shoulders = rng.uniform([-0.6, -0.5, -0.15], [0.6, 0.0, 0.15], size=(400, 3))
     verts = np.concatenate([head, shoulders])
-    h = headgraft._find_head(verts, headgraft.HEAD_MODEL_SHARE)
+    h = headgraft._find_head(verts, headgraft.HEAD_MODEL_SHARE, whole_band=True)
     top, bottom = verts[:, 1].max(), verts[:, 1].min()
     assert abs(h.centre[1] - (top - 0.5 * headgraft.HEAD_MODEL_SHARE * (top - bottom))) < 1e-9
+    from vgac import face
+
+    capped = headgraft._find_head(verts, headgraft.HEAD_MODEL_SHARE)
+    assert np.allclose(capped.centre, face.find_head(verts, headgraft.HEAD_MODEL_SHARE).centre)
 
 
 # --- the flat-board check ---------------------------------------------------------------------------------------

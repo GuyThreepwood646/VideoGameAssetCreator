@@ -8,8 +8,8 @@ back and right cut-outs of step 2 with graphs/pixal3d.py (same output, same post
 Pixal3D build records input_view "front" (the picture the model is posed to and painted from first) and the camera angle
 it used (metrics.camera_fov_deg, with camera_fov_source "picture" for MoGe-2's estimate of the front picture, the default,
 or "chosen" for the version's camera_angle). It is refused, in plain words, when its files are missing (vgac/pixal3d.py)
-and on the bald route (no bald back picture is drawn); it never edits the picture (no hand edit, no described edit) and
-never builds the head on its own. The builder is in params.builder, metrics.builder and metrics.recipe.mesh.builder.
+and on the bald route (no bald back picture is drawn); it never edits the picture (no hand edit, no described edit); with
+head_build on it builds the head a second time from the four views cropped to the head (_head_build). The builder is in params.builder, metrics.builder and metrics.recipe.mesh.builder.
 The default triangle target sits 2 percent under the budget so prep need not decimate again (G05 a). UnwrapMesh
 padding is max(4, texture / 256) texels and every map is grown max(8, texture / 128) texels into the empty space
 after the bake (G03); metrics record the atlas share used, the measured gutter and the UV hash of the baked mesh.

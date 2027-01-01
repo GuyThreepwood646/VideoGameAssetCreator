@@ -133,7 +133,7 @@ def crop_views(views: dict[str, Path], dest_dir: Path | str, share: float = CROP
         sx0, sy0 = max(0, x0), max(0, y0)
         sub = a[sy0: y0 + side, sx0: x0 + side]
         canvas[sy0 - y0: sy0 - y0 + sub.shape[0], sx0 - x0: sx0 - x0 + sub.shape[1]] = sub
-        keep = np.abs(np.arange(side) - side // 2) <= frame // 2
+        keep = np.abs(np.arange(side) - side // 2) < (frame + 1) // 2
         canvas[:, ~keep] = 0
         canvas[canvas[..., 3] <= 127] = 0
         im = Image.fromarray(canvas, "RGBA").resize((size, size), Image.LANCZOS)
@@ -256,12 +256,13 @@ def profile_keys(mask: np.ndarray, faces_left: bool, top_row: int | None = None)
 
 
 # --- colours -----------------------------------------------------------------------------------------------------
-def _find_head(verts: np.ndarray, head_share: float) -> face.Head | None:
-    """The head of a full figure (face.find_head), or of a head-and-shoulders build (head_share HEAD_MODEL_SHARE or
-    more): the top share as it is. face.find_head's width cap is in metres, for a raised arm beside a full figure's
-    head; a head build comes out in the builder's units (about one tall), so the cap took a thin band of hair at the
-    crown for the head and the colours read there were black (Pixal3D knight, 2026-12-31)."""
-    if head_share >= HEAD_MODEL_SHARE:
+def _find_head(verts: np.ndarray, head_share: float, whole_band: bool = False) -> face.Head | None:
+    """The head of a figure (face.find_head), or with whole_band the top share as it is. whole_band is for the four-view
+    head build (hair and all): face.find_head's width cap is in metres, for a raised arm beside a full figure's head;
+    a head build comes out in the builder's units (about one tall), so the cap took a thin band of hair at the crown
+    for the head and the colours read there were black (Pixal3D knight, 2026-12-31). The bald route keeps the capped
+    head it was tuned on."""
+    if whole_band:
         return face._head_band(verts, head_share)
     return face.find_head(verts, head_share)
 
@@ -276,13 +277,15 @@ def face_lab(mesh: dict[str, np.ndarray], tex: np.ndarray, faces: np.ndarray | N
     return face.to_lab(tex[y, x][:, None, :])[:, 0, :]
 
 
-def _nose(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: face.Camera, head: face.Head) -> tuple[int, int]:
+def _nose(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: face.Camera, head: face.Head,
+          windowed: bool = False) -> tuple[int, int]:
     pos = face.interpolate(mesh["verts"], mesh["faces"], view["raster"])
     nz = face.find_nose(view["raster"]["z"], view["mask"], pos, cam, head)
     S = cam.size
-    # only inside the window the fallback searches: a fringe standing out in front of the brow was taken for the nose
-    # (Pixal3D knight's bob), and the skin colour read there was the hair's
-    if nz is not None and 0.3 * S <= nz[1] <= 0.73 * S and 0.34 * S <= nz[0] <= 0.66 * S:
+    # windowed (the four-view head build): only inside the window the fallback searches; a fringe standing out in front
+    # of the brow was taken for the nose (Pixal3D knight's bob), and the skin colour read there was the hair's
+    inside = nz is not None and 0.3 * S <= nz[1] <= 0.73 * S and 0.34 * S <= nz[0] <= 0.66 * S
+    if nz is not None and (inside or not windowed):
         return int(nz[0]), int(nz[1])
     z = np.where(view["mask"], view["raster"]["z"], np.inf)
     sub = z[int(0.3 * S): int(0.73 * S), int(0.34 * S): int(0.66 * S)]
@@ -290,13 +293,13 @@ def _nose(view: dict[str, Any], mesh: dict[str, np.ndarray], cam: face.Camera, h
     return int(ix + 0.34 * S), int(iy + 0.3 * S)
 
 
-def colour_refs(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float) -> np.ndarray:
+def colour_refs(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float, whole_band: bool = False) -> np.ndarray:
     """[skin, crown] in Lab: the nose (always skin; a cheek can sit in a fringe's shadow) and the top of the head (hair,
     or skin on a bald head), on a front render of the head."""
-    head = _find_head(mesh["verts"], head_share)
+    head = _find_head(mesh["verts"], head_share, whole_band)
     cam = face.head_camera(head, 0, 1024)
     view = face.render_view(mesh, tex, cam)
-    nx, ny = _nose(view, mesh, cam, head)
+    nx, ny = _nose(view, mesh, cam, head, windowed=whole_band)
     lab = face.to_lab(view["image"])
     win = lab[max(0, ny - 30): ny + 4, max(0, nx - 8): nx + 9]
     ok = view["mask"][max(0, ny - 30): ny + 4, max(0, nx - 8): nx + 9]
@@ -335,16 +338,17 @@ def is_head_colour(lab: np.ndarray, refs: np.ndarray) -> np.ndarray:
     return out
 
 
-def side_keys(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float, span_share: float) -> dict[str, Any]:
+def side_keys(mesh: dict[str, np.ndarray], tex: np.ndarray, head_share: float, span_share: float,
+              whole_band: bool = False) -> dict[str, Any]:
     """Keystone heights in model units from a side render: top, tip, chin_bottom, neck, and tip_z (the nose tip's
     forward position), centre_x and head_width. The face's outline is read from skin pixels only."""
-    head = _find_head(mesh["verts"], head_share)
+    head = _find_head(mesh["verts"], head_share, whole_band)
     span = span_share * head.height * 1.1
     tgt = np.array([head.centre[0], head.top - 0.5 * span + 0.04 * span, head.centre[2]])
     cam = face.Camera(target=tgt, yaw_deg=90, scale=span, size=1024)
     view = face.render_view(mesh, tex, cam)
     p, _ = cam.project(np.array([[head.centre[0], head.centre[1], head.centre[2] + 0.1]]))
-    refs = colour_refs(mesh, tex, head_share)
+    refs = colour_refs(mesh, tex, head_share, whole_band)
     lab = face.to_lab(view["image"]).reshape(-1, 3)
     skin_px = is_skin(lab, refs[0]).reshape(view["mask"].shape)
     skin_px = face.fill_holes(skin_px & view["mask"])
@@ -1023,7 +1027,9 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     """The head model put on the body model. Writes <out_dir>/graft.glb (one mesh, UVs on the double sheet) and
     <out_dir>/graft_<key>.png (the sheets). Returns {ok, reason (a REASONS key or None), glb, maps, metrics}.
     same_frame: both were built from the same views (the four-view head build), so the head is turned as the body is;
-    read from the head-and-shoulders alone, a turned head under a fringe was read 19 degrees off (Pixal3D knight)."""
+    read from the head-and-shoulders alone, a turned head under a fringe was read 19 degrees off (Pixal3D knight).
+    It also reads the head build's head as its whole top band, takes the nose only in the centre window and keeps the
+    hair at the back of the neck (see _find_head, _nose and the keep rules); without it the graft is the bald route's."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     body = face.load_mesh(body_glb)
@@ -1036,13 +1042,13 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     head_yaw = body_yaw if same_frame else facing_yaw(head, HEAD_MODEL_SHARE)
     body_centre = _find_head(body["verts"], 0.13).centre
     body = {**body, "verts": _turned(body["verts"], body_yaw, body_centre)}
-    head = {**head, "verts": _turned(head["verts"], head_yaw, _find_head(head["verts"], HEAD_MODEL_SHARE).centre)}
+    head = {**head, "verts": _turned(head["verts"], head_yaw, _find_head(head["verts"], HEAD_MODEL_SHARE, same_frame).centre)}
     body["vnormals"] = face.smooth_normals(body["verts"], body["faces"])
     head["vnormals"] = face.smooth_normals(head["verts"], head["faces"])
     btex = face.read_rgb(body_maps["base_color"])
     htex = face.read_rgb(head_maps["base_color"])
     kb = side_keys(body, btex, 0.13, BODY_SPAN)
-    kh = side_keys(head, htex, HEAD_MODEL_SHARE, HEAD_SPAN)
+    kh = side_keys(head, htex, HEAD_MODEL_SHARE, HEAD_SPAN, whole_band=same_frame)
     need = ("top", "tip", "chin_bottom", "neck", "tip_z")
     metrics: dict[str, Any] = {"body_rows": kb["rows"], "head_rows": kh["rows"], "body_yaw": body_yaw, "head_yaw": head_yaw}
     if any(kb.get(n) is None for n in need) or any(kh.get(n) is None for n in ("top", "tip", "chin_bottom", "tip_z")):
@@ -1143,10 +1149,11 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     h_skin = h_out & _in_layer(hc, _inner_profile(hv, h_faces[h_out], ring_h, chin, axis, kb["head_width"], SHEET_BINS),
                                axis, SHEET_SLACK)
     keep_top = (~h_grey | front) & (hc[:, 1] > chin) & (h_lo >= ring_h)
-    # a haired head keeps the hair at the back of its neck under the chin down to the ring (a bob's back reaches below
+    # a haired four-view head keeps the hair at the back of its neck under the chin down to the ring (a bob's back reaches below
     # the chin; cut at the chin, the nape showed skin where the body's own hair was dropped); in front the body's own
     # hair stays (the head's made a flap across the chin of long hair lying on the chest)
-    keep_top |= is_hair(lab_h, kh["refs"]) & ~front & cone(hc, ring_h, 2.0) & (h_lo >= ring_h) & (hc[:, 1] <= chin)
+    if same_frame:
+        keep_top |= is_hair(lab_h, kh["refs"]) & ~front & cone(hc, ring_h, 2.0) & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     h_neck = cone(hc, ring_h, 2.0) & (~h_grey | h_inner) & h_skin & (h_lo >= ring_h) & (hc[:, 1] <= chin)
     lab = _components(len(h_faces), h_pairs, h_neck | h_cross | keep_top)
     ring_labels = np.unique(lab[h_cross])
