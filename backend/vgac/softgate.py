@@ -47,7 +47,7 @@ LONG_HAIR = re.compile(r"\b(long|waist[- ]length|hip[- ]length|shoulder[- ]lengt
                        r"\W+(?:\w+\W+){0,3}?hair\b|\bhair\W+(?:\w+\W+){0,3}?(?:past|down|to|below)\W+(?:her|his|their|the)?\W*(?:shoulders?|waist|back|hips?)\b"
                        r"|\b(?:ponytail|braids?|plaits?|pigtails?)\b", re.I)
 CAPE = re.compile(r"\b(cape|cloak|cloaked|mantle|hood|hooded|shawl|poncho|scarf|robes?)\b", re.I)
-ABSENT = re.compile(r"\b(?:no|without)\s+\w+|\b\w+-?less\b", re.I)   # "no hat", "without a cape", "hooded-less", "hoodless"
+ABSENT = re.compile(r"\b(?:no|without)\s+(?:(?:a|an|the|any)\s+)?\w+|\b\w+-?less\b", re.I)   # "no hat", "without a cape", "hooded-less", "hoodless"
 
 
 def says(words: re.Pattern[str], description: str | None) -> bool:
