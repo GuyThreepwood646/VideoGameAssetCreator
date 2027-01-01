@@ -70,6 +70,11 @@ TIDY_SMALL = 60  # triangles: smaller loose pieces and holes the cut leaves are 
 HEAD_SHARE_MAX = 0.3  # the head's share of the packed texture area, at most
 MIN_HEAD_FACES = 300
 MIN_DROPPED = 30
+# The four-view head build's upsample ceiling: a head filling the whole grid at 1536 gives a surface whose remesh ran out
+# of memory on the 10 GB card even after a free (8.0 GB held); at 1024 it built in 208 s. On the knight that is still
+# 2.6 times the fine grid cells across the head that a 1536 body build gives it (3.8 times in the coarse shape stage,
+# which the upsample does not change).
+HEAD_UPSAMPLE_MAX = 1024
 HEAD_FACES_SHARE = 0.5  # the head build's triangle target over the body's: the joined model stays near the target
 
 REASONS = {

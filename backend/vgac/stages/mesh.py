@@ -648,6 +648,8 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
         built = None
         tries: list[dict[str, Any]] = []
         if views is not None:
+            upsample = min(upsample, headgraft.HEAD_UPSAMPLE_MAX)
+            rec["upsample"] = upsample
             # The four-view body build leaves its models and cached results on the card, and the head build's remesh
             # then runs out of memory on a 10 GB card; freeing first costs only the reload of the models.
             await _free_card(sc)
