@@ -100,11 +100,27 @@ NECK_AB, NECK_LAB = 19.0, 29.5      # and near the cheeks' colour (Lab a-b, and 
                                     # marks on it 17 and 27.5; a tan leather band (31 Lab, nearly all lightness) or a beige
                                     # cloth one (21 a-b, the case NECK_AB is for) is clothing. A band of the skin's own colour
                                     # cannot be told from skin and is painted; a mark darker than NECK_LAB keeps its colour
+NECK_TOOTH_M = 0.006                # the builder's skin on the neck is read as the share of skin over this much of the surface:
+                                    # its torn edge against a collar (grey teeth a few millimetres long) becomes smooth
+NECK_TOOTH_KEEP = 0.3               # (skin with less than this share of skin round it is a speck, not neck)
+NECK_DOWN_M = 0.01                  # and the neck paint reaches this far below it over the strip the teeth leave ...
+NECK_DOWN_C = 15.0                  # ... where the builder's colour is greyish (Lab chroma under this) or the pictures' is
+                                    # greyish or the skin's (NECK_LAB): a scarf or leather collar of its own colour is left alone
+NECK_FOLD_OUT = 0.5                 # and not where the neck turns in under the collar (facing out from the centre line less
+                                    # than this), which the pictures paint dark
+NECK_LOW = (1.7, 1.9)               # eye spacings below eye height: from here down the paint ends crisply, over NECK_EDGE_M
+NECK_EDGE_M = 0.0025
 CROWN_HAIR_SHARE = 0.5              # the hair map must find this much of the crown hair for hair's colour to be read there
 NECK_VOTE_M = 0.015                 # the neck is read over this much of the surface round each texel
 NECK_SHARE = (0.35, 0.65)           # and the share of neck round a texel over which the fresh paint fades in
 NECK_FILL_CELL_M, NECK_FILL_K = 0.003, 64   # the fresh paint is the mean of the face's skin (cheeks to jaw) at the 64
                                     # nearest points of a 3 mm grid, about 1.3 cm round the nearest
+FLAT_FADE = (0.9, 1.5)              # eye spacings below eye height: inside the face the normal map goes flat gradually from the
+                                    # nose tip to below the mouth (the chin and jaw fully) ...
+FLAT_SIDE_FADE = (0.3, 0.7)         # ... and beside it from the ear lobes down, so the ears keep theirs. The 3D builder's own
+                                    # normal map carries its colour patches on the jaw and neck as steep steps, which light
+                                    # shows as a seam along the jaw and torn bands down the neck; the chin's and jaw's shape is
+                                    # the mesh's (the head keeps more triangles)
 KIND_MIN_PX = 2000                  # face pixels a redraw needs to read its own skin colour from (at SIZE); fewer, and the
                                     # colour read from the views before it is used
 SIDE_OUTLINE_MM = 120.0             # a side redraw's outline is judged this near the head's pixels (about two eye spacings):
@@ -251,8 +267,10 @@ def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: hea
     outside the face, within NECK_R of the skull's centre line and not facing in towards it, not hair by the hair map
     unless it lies on the neck itself, and not of the crown's hair colour (when the crown has hair). Its colour also rules out clothing: the builder's must be of the skin's hue (it paints dark marks
     onto the neck, which pass; a scarf does not), and the pictures' must not be blue or light grey (a high collar or a
-    metal rim the builder coloured as skin). Read as the share of neck round each texel, so the paint fades out towards
-    the face, the hair and the clothing."""
+    metal rim the builder coloured as skin). The builder's skin is read over NECK_TOOTH_M, so its torn edge becomes a smooth
+    one, and on the lower neck it reaches NECK_DOWN_M further down (neck_down). Read as the share of neck round each
+    texel, so the paint fades out towards the face, the hair and the clothing; on the lower neck (NECK_LOW) over
+    NECK_EDGE_M only, so the colours under a wide fade (the same torn edge) do not show through it."""
     s, pos = frame.spacing, atlas.pos
     below = (frame.eye_y - pos[:, 1]) / s
     r, _, _ = _in_frame(frame, pos)
@@ -274,12 +292,40 @@ def neck_weight(atlas: Any, painted: np.ndarray, builder: np.ndarray, frame: hea
                  & (np.linalg.norm(built[:, 1:] - skin_c[1:], axis=1) < NECK_AB) & (np.linalg.norm(built - skin_c, axis=1) < NECK_LAB))
     radial = np.stack([pos[:, 0] - frame.centre[0], np.zeros(len(pos)), pos[:, 2] - frame.centre[1]], 1)
     outward = (atlas.nrm * radial).sum(1) / np.maximum(r, 1e-12)
-    neck = ((below > NECK_FROM) & (below < headframe.BELOW_OUT) & (r < NECK_R * s) & (outward > NECK_OUT)
-            & ~face_core(frame, pos) & (~hair | (r < NECK_HAIR_R * s)) & ~hanging
-            & skin_hued & ~neck_cloth(painted.reshape(-1, 3)[atlas.idx]))
-    share = EdgeFade(pos, near, NECK_VOTE_M / real).share(neck)
-    out[near] = (face.smoothstep(*NECK_SHARE, share) * face.smoothstep(NECK_FROM - 0.1, NECK_FROM + 0.2, below[near])
+    shape = ((below > NECK_FROM) & (below < headframe.BELOW_OUT) & (r < NECK_R * s) & (outward > NECK_OUT)
+             & ~face_core(frame, pos) & (~hair | (r < NECK_HAIR_R * s)) & ~hanging
+             & ~neck_cloth(painted.reshape(-1, 3)[atlas.idx]))
+    skin_shape = shape & skin_hued
+    neck = np.zeros(len(pos), bool)
+    tooth = EdgeFade(pos, near, NECK_TOOTH_M / real).share(skin_shape)
+    neck[near] = (tooth > 0.5) | (skin_shape[near] & (tooth > NECK_TOOTH_KEEP))    # teeth filled, specks dropped, edges kept
+    neck &= shape
+    low = face.smoothstep(*NECK_LOW, below[near])
+    chroma = lambda lab: np.hypot(lab[:, 1], lab[:, 2])
+    plab = _lab(painted.reshape(-1, 3)[atlas.idx])
+    strip = ((chroma(built) < NECK_DOWN_C) | (chroma(plab) < NECK_DOWN_C)
+             | (np.linalg.norm(plab - np.median(plab[_cheeks(frame, pos)], 0), axis=1) < NECK_LAB))
+    neck |= neck_down(pos, neck, shape & strip & (outward > NECK_FOLD_OUT) & (below > NECK_LOW[0]), real)
+    wide = face.smoothstep(*NECK_SHARE, EdgeFade(pos, near, NECK_VOTE_M / real).share(neck))
+    crisp = face.smoothstep(*NECK_SHARE, EdgeFade(pos, near, NECK_EDGE_M / real).share(neck))
+    out[near] = ((wide * (1 - low) + crisp * low) * face.smoothstep(NECK_FROM - 0.1, NECK_FROM + 0.2, below[near])
                  * (1 - face.smoothstep(headframe.BELOW_IN, headframe.BELOW_OUT, below[near])))
+    return out
+
+
+def neck_down(pos: np.ndarray, neck: np.ndarray, may: np.ndarray, real: float) -> np.ndarray:
+    """Per texel: of the texels in may, those within NECK_DOWN_M below a neck texel (the nearest one lies above, more up
+    than across, so a scarf or a collar beside bare skin is not reached into sideways). The builder's skin ends on the
+    lower neck in a torn line of grey teeth, and the painter's picture, laid on its model, tears in the same place; the
+    neck paint reaches down over them to where the neck turns in under the collar (may leaves that out)."""
+    out = np.zeros(len(pos), bool)
+    have, want = np.flatnonzero(neck), np.flatnonzero(may & ~neck)
+    if not len(have) or not len(want):
+        return out
+    d, j = cKDTree(pos[have]).query(pos[want], distance_upper_bound=NECK_DOWN_M / real, workers=-1)
+    ok = np.isfinite(d)
+    ok[ok] = pos[have[j[ok]], 1] - pos[want[ok], 1] > 0.7 * d[ok]    # over 45 degrees up
+    out[want[ok]] = True
     return out
 
 
@@ -304,6 +350,48 @@ def neck_paint(col: np.ndarray, pos: np.ndarray, weight: np.ndarray, have: np.nd
         w = weight[part, None]
         col[part] = col[part] * (1 - w) + fill * w
     return int(len(need))
+
+
+def flat_weight(atlas: Any, frame: headframe.HeadFrame, region: np.ndarray, skin: np.ndarray, hair: np.ndarray,
+                neck: np.ndarray, real: float) -> np.ndarray:
+    """Per texel 0..1: how far the normal map goes flat. The skin the bake paints (builder skin in the bake region, not
+    hair), read as the share of such skin round each texel so it fades out towards the hair and the clothing; inside the
+    face (read the same way, so its sides fade too) only from the nose down (FLAT_FADE), beside it from the ear lobes
+    down (FLAT_SIDE_FADE); and the neck as neck_weight paints it."""
+    pos = atlas.pos
+    below = (frame.eye_y - pos[:, 1]) / frame.spacing
+    near = np.flatnonzero(region > 0)
+    out = np.zeros(len(pos))
+    if len(near):
+        fade = EdgeFade(pos, near, NECK_VOTE_M / real)
+        baked = (region > 0.5) & skin & ~hair
+        share = EdgeFade(pos, near, NECK_TOOTH_M / real).share(baked)
+        baked[near] = (share > 0.5) | (baked[near] & (share > NECK_TOOTH_KEEP))     # the seams' own thin lines are filled
+        skin_w = face.smoothstep(*NECK_SHARE, fade.share(baked & ~hair))
+        in_face = fade.share(face_core(frame, pos))
+        b = below[near]
+        out[near] = skin_w * (in_face * face.smoothstep(*FLAT_FADE, b) + (1 - in_face) * face.smoothstep(*FLAT_SIDE_FADE, b))
+    return np.maximum(out, neck)
+
+
+def flatten_normal(normal: np.ndarray, atlas: Any, weight: np.ndarray) -> np.ndarray:
+    """The tangent-space normal map (S, S, 3, 0..1) turned towards flat by weight (per texel of atlas, whose size may
+    differ from the map's)."""
+    from scipy.ndimage import grey_dilation  # noqa: PLC0415
+
+    w = np.zeros(atlas.T * atlas.T)
+    w[atlas.idx] = weight
+    w = w.reshape(atlas.T, atlas.T)
+    empty = np.ones(atlas.T * atlas.T, bool)
+    empty[atlas.idx] = False
+    # a few texels into the empty texture round the islands, so filtering at a seam does not bring the steps back
+    w = np.where(empty.reshape(w.shape), grey_dilation(w, size=5), w)
+    if normal.shape[0] != atlas.T:
+        w = np.asarray(Image.fromarray(w.astype(np.float32), "F").resize(normal.shape[1::-1], Image.BILINEAR), np.float64)
+    n = normal * 2.0 - 1.0
+    n = n * (1.0 - w[..., None]) + np.array([0.0, 0.0, 1.0]) * w[..., None]
+    n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-9)
+    return np.where(w[..., None] > 0, (n + 1.0) / 2.0, normal)
 
 
 def bake_region(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, hair: np.ndarray, real: float) -> np.ndarray:
@@ -991,8 +1079,25 @@ async def run(sc: Any, glb: Path, current: dict[str, Path], builder: Path | None
         await asyncio.to_thread(face.save_rgb, out, dest)
         await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=dest)
         sc.register("base_color", dest)
+        maps = {**current, "base_color": dest}
+        if current.get("normal") is not None:
+            def flatten() -> tuple[Path, int]:
+                w = flat_weight(p["atlas"], p["frame"], p["region"], p["skin"], p["hair"], p["neck"], real_scale(mesh))
+                to = folder / "normal.png"
+                face.save_rgb(flatten_normal(face.read_rgb(current["normal"]), p["atlas"], w), to)
+                return to, int((w > 0.01).sum())
+
+            try:    # the colour is already in the model: a failure here leaves the builder's normal map, not the old head
+                flat_png, record["normal_flattened"] = await asyncio.to_thread(flatten)
+                if await asyncio.to_thread(imaging.glb_replace_images, glb, normal=flat_png):
+                    sc.register("normal", flat_png)
+                    maps["normal"] = flat_png
+                else:               # the model carries no normal map (a look without one)
+                    record["normal_flattened"] = 0
+            except Exception as e:  # noqa: BLE001
+                record["normal_flattened"] = f"failed: {str(e)[:200]}"
         done()
-        return {**current, "base_color": dest}, p["frame"]
+        return maps, p["frame"]
     except Skip as e:
         return done(str(e))
     except (JobCancelled, asyncio.CancelledError):
