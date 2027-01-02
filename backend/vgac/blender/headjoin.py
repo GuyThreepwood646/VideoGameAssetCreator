@@ -7,7 +7,7 @@ Run: blender -b --python headjoin.py -- <graft.glb> <out.glb> --maps maps.json [
 Input: the joined mesh with its UVs on a square sheet twice the texture size (the body's texture top-left, the head's
 top-right), and the sheets (maps.json: {key: png}). headgraft cut the body and the head at two rings one triangle's
 height apart, already matched in shape and skin tone, and closed the gap with a strip of triangles (the last N faces,
---strip), which read the body's texture. Here:
+--strip), which read the body's texture (a four-view head's read its own throat skin). Here:
 1. Vertices are welded into one closed surface; head faces nobody can see (the inner wall of a head built as a thin
    shell) are deleted with any loose bits they leave; what is still open, a small tear, is filled, and the result is
    repaired until it is one piece with no open or folded edge; the strip's vertices
