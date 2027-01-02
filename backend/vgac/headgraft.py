@@ -60,7 +60,8 @@ RING_COVER = 0.9  # share of the slices round the axis a ring height must find s
 HAIR_AB_TOL = 12.0  # four-view join: hair under the chin is this close to the crown's hue (Lab a and b)
 HEAD_RING_LIFT = 0.9  # four-view join: the head's ring this share of the way from the cut up to the chin (its neck
 # just over the ring is crumpled, and a dent there survived Clean up at 0.75)
-RING_CHIN_MIN = 0.005  # ... and at least this share of top-to-chin under the chin (about 1 mm on a 1.75 m figure)
+RING_CHIN_MIN = 0.005  # ... and at least this share of top-to-chin under the chin (about 1 mm on a 1.75 m figure; a
+# backstop: with the cut at least RING_HIGH under the chin the lift already leaves 0.01 of it)
 SKIN_NECK_WIDTH = 1.3  # four-view join: the neck itself is within this many times the neck's radius of its axis
 SKIN_SHADE_MIN = 0.85  # ... and painted skin there keeps its shading down to this share of the skin's lightness
 LUMA = np.array([0.2126, 0.7152, 0.0722])
@@ -1300,9 +1301,10 @@ def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: 
 
 def _lofted(bv: np.ndarray, b_new: np.ndarray, b_first: int, hv: np.ndarray, huv: np.ndarray,
             h_new: np.ndarray, h_first: int, h_faces: np.ndarray, axis: tuple[float, float],
-            edge: float) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+            edge: float, chin: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The four-view join's strip, lofted between the rings (see _loft); texture from the head's throat just over its
-    ring, which the neck repaint makes skin. None when a ring has no loop."""
+    ring, which the neck repaint makes skin, read no higher than most of the way to the chin (over it is the chin's
+    own texture, which the repaint leaves). None when a ring has no loop."""
     lb = _ring_loop(bv, b_new, b_first)
     lh = _ring_loop(hv, h_new, h_first)
     if lb is None or lh is None:
@@ -1316,13 +1318,15 @@ def _lofted(bv: np.ndarray, b_new: np.ndarray, b_first: int, hv: np.ndarray, huv
     r_h = np.hypot(ph[:, 0] - axis[0], ph[:, 2] - axis[1])
 
     def uv_at(th: np.ndarray, frac: np.ndarray) -> np.ndarray | None:
-        # the strip mirrors the head's throat just over its ring: its top row (by the head's ring) reads a quarter of
-        # an edge over the ring and its bottom row (by the body's ring) about two edges over, so it matches the head
-        # at the seam and each triangle reads a piece of the throat with some area
+        # the strip mirrors the head's throat just over its ring: its top row (by the head's ring) reads an eighth of
+        # the band over the ring and its bottom row (by the body's ring) the top of the band, two edges over the ring
+        # or 0.9 of the way to the chin if that is lower, so it matches the head at the seam and each triangle reads a
+        # piece of the throat with some area
+        band = 2.0 * edge if chin is None else min(2.0 * edge, 0.9 * max(chin - yh, 0.0))
         ref = np.interp(th, a_h, r_h, period=2 * np.pi)
         out = np.full((len(frac), len(th), 2), np.nan)
         for i, fr in enumerate(frac):
-            out[i] = _uv_round(hv, huv, h_faces, yh + (2.0 - 1.75 * fr) * edge, axis, th, ref)
+            out[i] = _uv_round(hv, huv, h_faces, yh + band * (1.0 - 0.875 * fr), axis, th, ref)
         filled = ~np.isnan(out[:, :, 0]).all(axis=1)
         if not filled.any():
             return None
@@ -1881,7 +1885,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # a four-view head's strip is lofted between the rings and reads the head's own throat skin (the body's texture over
     # the cut was the inside of a collar or a torn dark band); other heads' read the body's
     if same_frame:
-        strip = _lofted(bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), hk, axis, gap)
+        strip = _lofted(bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), hk, axis, gap, chin)
     else:
         strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis)
     if strip is None:
