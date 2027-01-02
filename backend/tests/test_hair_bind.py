@@ -114,7 +114,7 @@ def test_off_hair_shipped_vars_have_no_source(tmp_path):
 
 def test_off_hair_shader_untouched_and_cutout_separate():
     hair = (SANDBOX / "VgacShaders" / "VgacHair.shader").read_text(encoding="utf-8")
-    assert "VgacHair Version 2" in hair and "HairCutout" not in hair and "alphatest" not in hair
+    assert "VgacHair Version 3" in hair and "HairCutout" not in hair and "alphatest" not in hair
     cut = (SANDBOX / "VgacShaders" / "VgacHairCutout.shader").read_text(encoding="utf-8")
     for needle in ('Shader "VGAC/HairCutout"', "alphatest:_Cutoff", "Cull [_Cull]", "VFACE", "addshadow", '"Queue" = "AlphaTest"',
                    "StrandSpec", "_FlowMap"):

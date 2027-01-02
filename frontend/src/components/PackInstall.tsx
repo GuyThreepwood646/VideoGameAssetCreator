@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import { api, type PackKit, type PackSource } from '../api'
 import { arrivalNote, canStart, dependencyNote, downloadBytes, enoughSpace, fmtSize, kitText, neededSources, progressWords } from '../packsText'
 import { humanError } from '../help'
+import { PcFileButton } from './PcFileButton'
 
 export function DropZone<S extends { name: string }>({ source, busy, onFile }: { source: S; busy: boolean; onFile: (s: S, f: File) => void }) {
   const input = useRef<HTMLInputElement>(null)
@@ -30,6 +31,7 @@ export function DropZone<S extends { name: string }>({ source, busy, onFile }: {
       <button type="button" className="small-btn" disabled={busy} onClick={() => input.current?.click()}>
         Choose the zip
       </button>
+      <PcFileButton kinds={['.zip']} what="zip" disabled={busy} onFile={(f) => onFile(source, f)} />
       <input
         ref={input}
         type="file"

@@ -570,6 +570,127 @@ def glb_add_anisotropy(glb: Path | str, flow_png: Path | str, material_suffix: s
     return True
 
 
+# --- the highlight on hair that shares the body's textures (PL-449) --------------------------------------------------
+# No texture of its own: the hair's triangles become the second material with the body's texture coordinates and maps,
+# and only the flow map is written, in those coordinates. Made at export from the clean-up step's triangle list.
+
+SHINE_FADE_M = 0.02  # where the region ends inside the hair, the highlight fades out over this far
+SHINE_LAB = (25.0, 40.0)  # a texel this near a hair colour group shines fully; none at all beyond the second
+SHINE_TEX_MAX = 2048  # the flow map is smooth: no larger than this
+
+
+def strand_flow(mesh: dict[str, np.ndarray], pos: np.ndarray, nrm: np.ndarray, base: np.ndarray, centres: np.ndarray,
+                hair_i: int) -> np.ndarray:
+    """The strand direction at surface points: down from the crown, turned to the baked colour's own strands where
+    renders of it show a confident direction (as the hair pass does)."""
+    down = hair.flow_down_from_crown(pos, nrm)
+    flow, weight = down.copy(), np.zeros(len(pos))
+    for fp in hair.baked_flow_pictures(mesh, base, centres, hair_i):
+        d, w = hair.picture_flow(pos, nrm, down, fp["picture"], fp["hair_px"], fp["cam"], mesh)
+        if float((w > 0.5).mean()) < hair.FLOW_USE_MIN:
+            continue
+        flow = np.where((w > weight)[:, None], hair.tangent(down * (1 - w[:, None]) + d * w[:, None], nrm), flow)
+        weight = np.maximum(weight, w)
+    grid, F = hair.smooth_flow(pos, flow)
+    return hair.tangent(grid.read(F, pos), nrm)
+
+
+def median_lab(mesh: dict[str, np.ndarray], tris: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """The selected triangles' middle colour (Lab median)."""
+    uv = face.uv_pixels(mesh["uv"][mesh["faces"][tris]].mean(axis=1), base.shape[0])
+    return np.median(face.to_lab(np.clip(face.sample(base, uv[:, 0], uv[:, 1]), 0, 1)), axis=0)
+
+
+def edge_points(mesh: dict[str, np.ndarray], tris: np.ndarray, beyond: np.ndarray | None = None, steps: int = 8) -> np.ndarray:
+    """Points along the edges where a selected triangle meets an unselected one (`beyond`: only those among these; by
+    default any), corners joined by position, so a texture seam is not an edge."""
+    v, f = mesh["verts"], mesh["faces"]
+    _, wid = np.unique(np.round(v * 1e5).astype(np.int64), axis=0, return_inverse=True)
+    wf = wid.reshape(-1)[f]
+    pairs = np.concatenate([wf[:, [0, 1]], wf[:, [1, 2]], wf[:, [2, 0]]])
+    ends = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    sel = np.concatenate([tris, tris, tris])
+    key = np.sort(pairs, axis=1)
+    _, ek = np.unique(key, axis=0, return_inverse=True)
+    ek = ek.reshape(-1)
+    inside, outside = np.zeros(ek.max() + 1, dtype=bool), np.zeros(ek.max() + 1, dtype=bool)
+    inside[ek[sel]] = True
+    outside[ek[~sel & (True if beyond is None else np.concatenate([beyond] * 3))]] = True
+    on = sel & (inside & outside)[ek]
+    a, b = v[ends[on, 0]], v[ends[on, 1]]
+    t = np.linspace(0.0, 1.0, steps)[None, :, None]
+    return (a[:, None, :] * (1 - t) + b[:, None, :] * t).reshape(-1, 3)
+
+
+def shine_flow_map(mesh: dict[str, np.ndarray], tris: np.ndarray, base: np.ndarray, centres: np.ndarray,
+                   hair_i: int, protect: np.ndarray | None = None) -> np.ndarray:
+    """(T,T,4) uint8, T the base colour's size up to SHINE_TEX_MAX: flow_map's layout on the body's texture
+    coordinates, with B the highlight's weight: by the texel's own colour (0 on skin or cloth inside a hair triangle), 0
+    on the face's protected texels (protect (T,T) 0..1), fading where the region ends inside the hair."""
+    from scipy.spatial import cKDTree  # noqa: PLC0415
+
+    T = min(int(base.shape[0]), SHINE_TEX_MAX)
+    if base.shape[0] != T:
+        base = face.resize(base, T, Image.BOX)
+    reg = hair.texel_region(mesh, T, tris)
+    ys, xs, pos = reg["ys"], reg["xs"], reg["pos"]
+    flow = strand_flow(mesh, pos, reg["nrm"], base, centres, hair_i)
+    lum = face.luminance(base[ys, xs])
+    shift = np.clip((lum - lum.mean()) / max(float(lum.std()), 1e-6) * 0.4, -1.0, 1.0)
+    out = flow_map(mesh, T, ys, xs, flow, shift).astype(np.float64) / 255.0
+    lab = face.to_lab(np.clip(base[ys, xs], 0, 1))
+    groups = hair.hair_groups(centres, hair_i)
+    near = np.min([hair.lab_dist(lab, centres[i]) for i in groups], axis=0)
+    weight = 1.0 - face.smoothstep(*SHINE_LAB, near)
+    if protect is not None:
+        p = protect if protect.shape[0] == T else face.resize(protect, T, Image.BILINEAR)
+        # the features (brows, lashes: hair-coloured) only; the fringe over the face's region keeps its shine
+        weight = weight * (1.0 - face.smoothstep(hair.FACE_REGION_KEEP, 0.9, p[ys, xs]))
+    # hair-coloured triangles left out of the region: the highlight fades toward them instead of stopping at a line
+    uv = face.uv_pixels(mesh["uv"][mesh["faces"]].mean(axis=1), T)
+    tl = face.to_lab(np.clip(face.sample(base, uv[:, 0], uv[:, 1]), 0, 1))
+    hairish = np.min([hair.lab_dist(tl, centres[i]) for i in groups], axis=0) < SHINE_LAB[0]
+    edge = edge_points(mesh, tris, ~tris & hairish)
+    if len(edge):
+        weight = weight * face.smoothstep(0.0, SHINE_FADE_M, cKDTree(edge).query(pos, workers=-1)[0])
+    written = np.zeros((T, T), dtype=bool)
+    written[ys, xs] = True
+    w = np.zeros((T, T, 1))
+    w[ys, xs, 0] = weight
+    # padded past the islands' edges before it is softened, or the softening would dim every island's border
+    out[..., 2] = face.blur(hair.spill(w, written, np.zeros((T, T), dtype=bool), px=6)[..., 0], 1.0)
+    return (np.clip(out, 0, 1) * 255).round().astype(np.uint8)
+
+
+def write_layout(mesh: dict[str, np.ndarray], tris: np.ndarray, dest: Path, tex: int) -> Path:
+    """hair_layout.json (as blender/hairmat.py writes it) for triangles that keep the body's texture coordinates."""
+
+    def blender(a: np.ndarray) -> np.ndarray:  # glTF (x, y, z) -> Blender (x, -z, y)
+        return np.stack([a[..., 0], -a[..., 2], a[..., 1]], axis=-1)
+
+    v, f = blender(mesh["verts"]), mesh["faces"][np.nonzero(tris)[0]]
+    rows = np.concatenate([v[f].mean(axis=1), v[f].reshape(len(f), 9), mesh["uv"][f].reshape(len(f), 6)], axis=1)
+    atomicfile.write_bytes_atomic(Path(dest), json.dumps({
+        "tex": int(tex), "coords": "blender", "box": [v.min(axis=0).tolist(), v.max(axis=0).tolist()],
+        "row": "centre xyz, corner xyz x3, uv x3 (v up)", "faces": rows.tolist()}).encode())
+    return Path(dest)
+
+
+def glb_share_material(glb: Path | str, material_suffix: str = "_Hair", body_suffix: str = "_Body") -> bool:
+    """Give the GLB's hair material the body material's textures and factors (the hair keeps the body's texture
+    coordinates), keeping its name. False when either material is missing."""
+    p = Path(glb)
+    gltf, bin_data = _read_glb(p)
+    mats = gltf.get("materials") or []
+    body = next((m for m in mats if str(m.get("name", "")).endswith(body_suffix)), None)
+    i = next((i for i, m in enumerate(mats) if str(m.get("name", "")).endswith(material_suffix)), None)
+    if body is None or i is None:
+        return False
+    mats[i] = {**json.loads(json.dumps(body)), "name": mats[i]["name"]}
+    _write_glb(p, gltf, bin_data)
+    return True
+
+
 # --- the README lines ------------------------------------------------------------------------------------------------------
 
 
@@ -578,12 +699,14 @@ def readme_lines(name: str, hair_tex: int, flow_file: str, files: dict[str, str]
     anisotropy settings by hand. Only what docs/HAIR-RESEARCH.md says those engines do."""
     return [
         "Hair material",
-        f"The hair has its own material ({name}_Hair) and its own {hair_tex} px textures: {', '.join(files.values())}.",
+        f"The hair has its own material ({name}_Hair) and its own {hair_tex} px textures: {', '.join(files.values())}." if hair_tex else
+        f"The hair has its own material ({name}_Hair) on the character's own textures, plus the flow map.",
         "The rest of the character uses the body material and the usual textures. Two materials cost one more draw call per character.",
-        f"{flow_file} is the flow map: the strand direction at each texel of the hair texture. Red is the direction along the texture's "
-        "width, green along its height (up, as in OpenGL normal maps), each stored as 0.5 + 0.5 times the direction; blue is 1.",
+        f"{flow_file} is the flow map: the strand direction at each texel of the hair material's texture. Red is the direction along the texture's "
+        "width, green along its height (up, as in OpenGL normal maps), each stored as 0.5 + 0.5 times the direction; blue is "
+        + ("1." if hair_tex else "how strongly the texel is treated as hair."),
         "Unity: the importer builds the hair material for you (the VGAC/Hair shader with a stretched highlight on the built-in render "
-        "pipeline; URP and HDRP get their own Lit shader with the hair textures).",
+        "pipeline, VGAC/HairURP on URP; HDRP gets its own Lit shader with the hair textures).",
         "Godot: on the hair material (StandardMaterial3D), turn on Anisotropy and set Flowmap to the flow map. Godot does not read "
         "glTF anisotropy, so this is done by hand. Not tried here.",
         "Other GLB readers: the GLB's hair material carries KHR_materials_anisotropy (the app's own preview uses it); readers that "

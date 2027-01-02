@@ -141,6 +141,13 @@
 // Version 33: Snapshot takes the hair close-ups only where LOD0's second slot has a material of its own. A mesh with more
 // than one sub-mesh and no hair material carries the body material in every slot, so there is no hair to show.
 //
+// Version 35: a hair highlight on hair that shares the body's textures. With -vgacHairShared on (with -vgacHair on) the
+// FBX has the same two material slots, the hair's faces keep the body's texture coordinates, and the input holds only
+// hair_flow.png (R, G the strand direction; B how much of the hair shading a texel gets; A the strand noise).
+// <name>_Hair.mat then reads base_color.png, normal.png, ao.png and T_<name>_MetallicSmoothness.png, keeps their metal
+// (_MetalKeep 1) and takes the highlight from the flow map. Under URP the hair material takes "VGAC/HairURP"
+// (Assets/VgacShaders/VgacHairURP.shader), shared or not.
+//
 // Version: raise it with every change. The backend (stages/export.py) copies this file into a user's Unity project
 // when the copy there is missing or has a lower Version (docs/GREAT-ASSETS-PLAN.md 2.6).
 using System;
@@ -156,9 +163,10 @@ using UnityEngine.Rendering;
 
 public static class VgacImport
 {
-    public const string Version = "34";
+    public const string Version = "35";
     public const string HairShaderName = "VGAC/Hair";
     public const string HairCutoutShaderName = "VGAC/HairCutout";
+    public const string HairUrpShaderName = "VGAC/HairURP";
 
     [Serializable]
     class ClipInfo
@@ -404,6 +412,7 @@ public static class VgacImport
         public bool humanoid, keepPose;
         public bool normalMap = true;
         public bool hair;                      // -vgacHair on: the hair's own material (Version 13)
+        public bool hairShared;                // -vgacHairShared on: the hair material reads the body's textures (Version 35)
         public string hairShader = "vgac";     // vgac | lit
         public bool hairCutout;                // -vgacHairCutout on: alpha cutout hair (Version 17)
         public bool hairTwoSided;              // -vgacHairTwoSided on: two-sided hair (Version 17)
@@ -451,6 +460,7 @@ public static class VgacImport
                 lodHeights = ParseFloats(A("-vgacLodHeights")),
                 normalMap = (A("-vgacNormalMap") ?? "on").ToLowerInvariant() != "off",
                 hair = (A("-vgacHair") ?? "off").ToLowerInvariant() == "on",
+                hairShared = (A("-vgacHairShared") ?? "off").ToLowerInvariant() == "on",
                 hairShader = (A("-vgacHairShader") ?? "vgac").ToLowerInvariant() == "lit" ? "lit" : "vgac",
                 hairCutout = (A("-vgacHairCutout") ?? "off").ToLowerInvariant() == "on",
                 hairTwoSided = (A("-vgacHairTwoSided") ?? "off").ToLowerInvariant() == "on",
@@ -587,7 +597,7 @@ public static class VgacImport
             AssetDatabase.CreateAsset(mat, assetDir + "/" + name + ".mat");
             Material hairMat = null;
             var staleHair = assetDir + "/" + name + "_Hair.mat";
-            if (a.hair && File.Exists(assetDir + "/hair_base_color.png"))
+            if (a.hair && File.Exists(assetDir + (a.hairShared ? "/hair_flow.png" : "/hair_base_color.png")))
             {
                 hairMat = BuildHairMaterial(assetDir, name, report, a);
                 AssetDatabase.CreateAsset(hairMat, staleHair);
@@ -1759,24 +1769,32 @@ public static class VgacImport
         bool builtin = GraphicsSettings.currentRenderPipeline == null;
         // Version 17: cut-out or two-sided hair (from the library) takes VGAC/HairCutout; everything else VGAC/Hair.
         bool cutoutShader = a.hairCutout || a.hairTwoSided;
-        var hairShader = Shader.Find(cutoutShader ? HairCutoutShaderName : HairShaderName);
+        var rp = GraphicsSettings.currentRenderPipeline;
+        bool urp = !builtin && rp.GetType().Name.Contains("Universal") && !cutoutShader;
+        var hairShader = Shader.Find(urp ? HairUrpShaderName : cutoutShader ? HairCutoutShaderName : HairShaderName);
+        // one that does not compile here counts as missing: the body's shader, with the warning below
+        if (hairShader != null && (ShaderUtil.ShaderHasError(hairShader) || !hairShader.isSupported)) hairShader = null;
         Material mat;
-        var hs = "T_" + name + "_Hair_MetallicSmoothness.png";
-        if (a.hairShader == "vgac" && builtin && hairShader != null)
+        // the hair's own textures, or (shared) the body's
+        var pre = a.hairShared ? "" : "hair_";
+        var hs = "T_" + name + (a.hairShared ? "" : "_Hair") + "_MetallicSmoothness.png";
+        if (a.hairShader == "vgac" && (builtin || urp) && hairShader != null)
         {
             mat = new Material(hairShader);
-            var b = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/hair_base_color.png");
-            var n = report.normalMap ? AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/hair_normal.png") : null;
-            var o = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/hair_ao.png");
+            var b = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + pre + "base_color.png");
+            var n = report.normalMap ? AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + pre + "normal.png") : null;
+            var o = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + pre + "ao.png");
             var m = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/" + hs);
             var f = AssetDatabase.LoadAssetAtPath<Texture2D>(assetDir + "/hair_flow.png");
             if (b) { mat.SetTexture("_MainTex", b); report.hairTexturesAssigned.Add("base_color"); }
             if (n) { mat.SetTexture("_BumpMap", n); report.hairTexturesAssigned.Add("normal"); }
             if (o) { mat.SetTexture("_OcclusionMap", o); report.hairTexturesAssigned.Add("ao"); }
             if (m) { mat.SetTexture("_MetallicGlossMap", m); report.hairTexturesAssigned.Add("metallic_smoothness"); }
-            if (f) { mat.SetTexture("_FlowMap", f); report.hairTexturesAssigned.Add("flow"); }
+            if (f) { mat.SetTexture("_FlowMap", f); mat.SetFloat("_HasFlow", 1f); report.hairTexturesAssigned.Add("flow"); }
             // the strand highlight in the hair's own colour family: a warm white for the primary band
-            if (b) mat.SetColor("_SpecColor1", Color.Lerp(Color.white, AverageColour(b), 0.5f));
+            // (shared: the base colour is the whole body's, so the average is taken where the flow map marks hair)
+            if (b) mat.SetColor("_SpecColor1", Color.Lerp(Color.white, AverageColour(b, a.hairShared ? f : null), 0.5f));
+            mat.SetFloat("_MetalKeep", a.hairShared ? 1f : 0f);
             if (cutoutShader)
             {
                 mat.SetFloat("_Cutoff", a.hairCutout ? 0.5f : 0f);
@@ -1786,14 +1804,16 @@ public static class VgacImport
         }
         else
         {
+            if (a.hairShader == "vgac" && urp && hairShader == null)
+                report.warnings.Add("VGAC/HairURP shader not found or not compiling (Assets/VgacShaders/VgacHairURP.shader); the hair uses the body's shader");
             if (a.hairShader == "vgac" && builtin && hairShader == null)
-                report.warnings.Add((cutoutShader ? "VGAC/HairCutout shader not found (Assets/VgacShaders/VgacHairCutout.shader)"
-                                                  : "VGAC/Hair shader not found (Assets/VgacShaders/VgacHair.shader)") + "; the hair uses the body's shader");
+                report.warnings.Add((cutoutShader ? "VGAC/HairCutout shader not found or not compiling (Assets/VgacShaders/VgacHairCutout.shader)"
+                                                  : "VGAC/Hair shader not found or not compiling (Assets/VgacShaders/VgacHair.shader)") + "; the hair uses the body's shader");
             var tmp = new Report { normalMap = report.normalMap };
-            mat = BuildMaterialFrom(assetDir, "hair_base_color.png", "hair_normal.png", "hair_ao.png", hs, tmp);
+            mat = BuildMaterialFrom(assetDir, pre + "base_color.png", pre + "normal.png", pre + "ao.png", hs, tmp);
             report.hairTexturesAssigned.AddRange(tmp.texturesAssigned);
             // Version 24: URP and HDRP Lit have no strand highlight; keep only the share of smoothness the hair shader keeps.
-            if (!builtin && mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", HairLitSmoothness);
+            if (!builtin && !a.hairShared && mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", HairLitSmoothness);
             if (cutoutShader) SetLitCutout(mat, a);
         }
         report.hairCutout = a.hairCutout;
@@ -1857,7 +1877,7 @@ public static class VgacImport
         return any;
     }
 
-    static Color AverageColour(Texture2D t)
+    static Color AverageColour(Texture2D t, Texture2D mask = null)
     {
         try
         {
@@ -1866,13 +1886,17 @@ public static class VgacImport
             var tex = new Texture2D(2, 2);
             tex.LoadImage(bytes);
             var px = tex.GetPixels32();
+            Texture2D m = null;  // only texels whose mask's blue is set
+            if (mask != null) { m = new Texture2D(2, 2); m.LoadImage(File.ReadAllBytes(AssetDatabase.GetAssetPath(mask))); }
             double r = 0, g = 0, bl = 0; int n = 0;
             for (int i = 0; i < px.Length; i += 17)
             {
                 if (px[i].r + px[i].g + px[i].b < 12) continue;  // the empty space between the pieces
+                if (m != null && m.GetPixelBilinear((i % tex.width + 0.5f) / tex.width, (i / tex.width + 0.5f) / tex.height).b < 0.5f) continue;
                 r += px[i].r; g += px[i].g; bl += px[i].b; n++;
             }
             UnityEngine.Object.DestroyImmediate(tex);
+            if (m != null) UnityEngine.Object.DestroyImmediate(m);
             return n == 0 ? Color.white : new Color((float)(r / n / 255.0), (float)(g / n / 255.0), (float)(bl / n / 255.0));
         }
         catch { return Color.white; }
@@ -1930,7 +1954,7 @@ public static class VgacImport
             ti.GetSourceTextureWidthAndHeight(out sw, out sh);
             var need = Mathf.Min(16384, Mathf.NextPowerOfTwo(Mathf.Max(sw, sh)));
             if (need > ti.maxTextureSize) ti.maxTextureSize = need;
-            var sharpColour = t == "base_color.png" || t == "hair_base_color.png" || t == "eye_base_color.png";
+            var sharpColour = t == "base_color.png" || t == "hair_base_color.png" || t == "eye_base_color.png" || t == "hair_flow.png";  // (the flow map stays linear)
             var quality = "";
             if (sharpColour)
             {
@@ -3646,8 +3670,9 @@ public static class VgacImport
         var kept = suns.Select(l => l.transform.rotation).ToList();
         var lights = new[] { ("l1", (Quaternion.AngleAxis(-40f, Vector3.up) * fwd + Vector3.up * 1.0f).normalized),
                              ("l2", (Quaternion.AngleAxis(100f, Vector3.up) * fwd + Vector3.up * 0.6f).normalized) };
-        var lit = BuildMaterialFrom(assetDir, "hair_base_color.png", "hair_normal.png", "hair_ao.png",
-                                    "T_" + name + "_Hair_MetallicSmoothness.png", new Report());
+        var own = File.Exists(assetDir + "/hair_base_color.png");  // else the hair shares the body's textures (Version 35)
+        var lit = BuildMaterialFrom(assetDir, own ? "hair_base_color.png" : "base_color.png", own ? "hair_normal.png" : "normal.png",
+                                    own ? "hair_ao.png" : "ao.png", "T_" + name + (own ? "_Hair" : "") + "_MetallicSmoothness.png", new Report());
         var mats = r0.sharedMaterials;
         foreach (var (tag, mat) in new[] { (hairMat.shader.name == HairShaderName ? "vgac" : "own", hairMat), ("lit", lit) })
         {

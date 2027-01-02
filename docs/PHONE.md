@@ -11,6 +11,9 @@ between your own devices. It is off until you turn it on.
    your devices, but only while Meshnet is on: open the address only with Meshnet on.
 4. Anyone holding your unlocked phone can use the app, and the app runs programs on the PC. Keep a screen lock on.
 5. Buttons that open a window on the PC (choosing a folder or file, opening Blender or Unity) still open it on the PC.
+6. Boxes that take a file (a picture, a model, a hair or animation file, a pack zip) have "From the PC" next to their
+   own button. It lists the PC's Desktop, Downloads, Documents and Pictures, so you can pick a file from the PC as well as
+   from the phone. Only files of the kind that box takes are shown.
 
 ## Find the two addresses
 

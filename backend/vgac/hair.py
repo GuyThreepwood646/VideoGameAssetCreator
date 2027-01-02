@@ -152,6 +152,7 @@ REACH_BELOW = 0.42  # hair reaching lower than this share of the height from the
 BODY_SHARE_MAX = 1.0  # hair surface below the shoulders against hair surface on the head: more is clothing
 AGREE_MIN = 0.6  # the model's vote and the pictures' vote agree on at least this share of the seen hair candidates
 MIN_HAIR_TRIS = 40
+OUTLINE_SHINE_COVER = 0.8  # the share of the crown the outline saw that it calls hair
 OUTLINE_CROWN_SEEN_MIN = 0.5  # the finder's outline must be carried onto at least this share of the crown to be used
 
 REASONS = {
@@ -367,6 +368,11 @@ def find_hair(glb: Path, base_color: Path, metallic: Path | None = None, picture
         record["outline"] = outline_rec
     nb = triangle_neighbours(faces, verts)
     groups = {"centres": centres, "hair_i": hair_i, "skin_i": skin_i}  # for a skipped pass's metal clearing too
+    # the finder's outline alone, for the highlight's region (PL-449): wherever it saw the front and agrees with the
+    # crown it did see, also when too little of the crown was seen for it to decide the hair
+    if outline_rec and "front" in outline_rec["views"] and outline_rec["crown_cover"] >= OUTLINE_SHINE_COVER \
+            and int(oh_tri.sum()) >= MIN_HAIR_TRIS:
+        groups["outline_tris"] = oh_tri
     if verdict(record):
         # what would have been taken as hair (the colour group joined to the crown), for the picture
         return {"found": False, "reason": verdict(record), "tris": grow_tris(crown & (label == hair_i), label == hair_i, nb), **groups, **record}

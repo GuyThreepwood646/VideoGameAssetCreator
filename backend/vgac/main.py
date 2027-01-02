@@ -113,6 +113,7 @@ app.include_router(comfy_install.router)  # VGAC's own ComfyUI: install, stop, c
 app.include_router(hardware_setup.router)  # read the cards and memory, propose and save the engines and step layout (hardware_setup.py)
 app.include_router(tools_setup.router)  # find, link or get Blender; find or guide Unity (tools_setup.py)
 app.include_router(phone.router)  # the app on the owner's phone over Meshnet (phone.py)
+app.include_router(__import__("vgac.pc_files", fromlist=["router"]).router)  # files on this PC for the phone's upload boxes (pc_files.py)
 app.include_router(setup_settings.router)  # write this machine's settings from the setup card (setup_settings.py)
 app.include_router(__import__("vgac.packs", fromlist=["router"]).router)  # get the hair library (and later the animation packs) from inside the app (packs.py)
 

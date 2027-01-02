@@ -3,6 +3,7 @@
 // only ever sent to this app's own backend, which runs on this computer.
 import { useId, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 import { Info } from './Info'
+import { PcFileButton } from './PcFileButton'
 
 export type PickedImage = { dataUrl: string; name: string; bytes: number; width: number; height: number }
 
@@ -124,6 +125,7 @@ export function ImageDrop({
           <button type="button" className="small-btn" disabled={disabled} onClick={() => input.current?.click()}>
             {value ? 'Choose another' : 'Choose a picture'}
           </button>
+          <PcFileButton kinds={['.png', '.jpg', '.jpeg', '.webp']} what="picture" disabled={disabled} onFile={take} />
           {value && (
             <button type="button" className="link small tap" disabled={disabled} onClick={() => onChange(null)}>
               Remove

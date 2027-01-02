@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Runtime Forge LLC. MIT licence, on purpose: the backend copies this file into your game project, so it must
 // not carry the app's GPL. You may use, copy, change and distribute it, in any project including commercial games, as long as this
 // notice stays in the file. It is provided "as is", without warranty of any kind.
-// VgacHair Version 2
+// VgacHair Version 3
 // Hair shader for Video Game Asset Creator characters, built-in render pipeline (a surface shader).
 // The importer (Assets/Editor/VgacImport.cs, Version 13 and later) puts it on the hair's own material when the hand-off
 // carries the hair's textures; the backend copies this file into a user's project next to the importer
@@ -15,7 +15,8 @@
 // map), so the highlight stretches into a band across the strands. A white band is shifted toward the tips and a
 // coloured band (the hair's own colour) toward the roots; the flow map's alpha breaks both up along the strands.
 // Flow map (hair_flow.png): R the strand direction along the texture's u, G along v (up), each 0.5 + 0.5 x; A a strand
-// noise for the shift (0.5 none). URP and HDRP are not covered by this file.
+// noise for the shift (0.5 none). B is how much of the hair shading a texel gets (1 hair, fading to 0 where the region
+// ends on the body's own texture, which then shades as the body does). URP is VgacHairURP.shader; HDRP is not covered.
 Shader "VGAC/Hair"
 {
     Properties
@@ -36,6 +37,8 @@ Shader "VGAC/Hair"
         _Shift2 ("Secondary shift (toward the roots)", Range(-1, 1)) = -0.12
         _ShiftNoise ("Shift noise", Range(0, 1)) = 0.35
         _FlowSign ("Flow v sign", Float) = 1
+        _HasFlow ("A flow map is assigned", Float) = 0
+        _MetalKeep ("Metal kept in the hair (1 when it shares the body's textures)", Range(0, 1)) = 0
     }
     SubShader
     {
@@ -54,7 +57,7 @@ Shader "VGAC/Hair"
         sampler2D _FlowMap;
         half _OcclusionStrength;
         fixed4 _SpecColor1;
-        half _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2, _ShiftNoise, _FlowSign, _IsoKeep;
+        half _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2, _ShiftNoise, _FlowSign, _IsoKeep, _MetalKeep, _HasFlow;
 
         struct Input
         {
@@ -75,6 +78,8 @@ Shader "VGAC/Hair"
             float3 Strand;   // world-space strand direction
             half Shift;      // per-texel shift noise, -1..1
             half Smooth;     // smoothness from the metal-and-shine map
+            half Metal;      // metal from the same map (kept only where the hair shading fades out)
+            half Hair;       // how much of the hair shading the texel gets (flow map B)
         };
 
         // Kajiya-Kay: the highlight of a thread along T for the half vector H is sin(T, H) raised to a power.
@@ -93,8 +98,8 @@ Shader "VGAC/Hair"
             o.Albedo = s.Albedo;
             o.Normal = s.Normal;
             o.Emission = s.Emission;
-            o.Metallic = 0;
-            o.Smoothness = s.Smooth * _IsoKeep;
+            o.Metallic = s.Metal * lerp(1.0, _MetalKeep, s.Hair);
+            o.Smoothness = s.Smooth * lerp(1.0, _IsoKeep, s.Hair);
             o.Occlusion = s.Occlusion;
             o.Alpha = s.Alpha;
             return o;
@@ -112,7 +117,7 @@ Shader "VGAC/Hair"
             half spec2 = StrandSpec(s.Strand, N, _Shift2 + noise, H, _SpecExp2) * _SpecStrength2;
             // the strands shadow each other: the highlight fades where the light grazes the surface
             half shadowing = saturate(nl * 1.5 + 0.1);
-            half3 spec = (spec1 * _SpecColor1.rgb + spec2 * s.Albedo) * gi.light.color * shadowing * lerp(0.6, 1.0, s.Smooth) * s.Occlusion;
+            half3 spec = (spec1 * _SpecColor1.rgb + spec2 * s.Albedo) * gi.light.color * shadowing * lerp(0.6, 1.0, s.Smooth) * s.Occlusion * s.Hair;
             c.rgb += spec;
             return c;
         }
@@ -130,13 +135,16 @@ Shader "VGAC/Hair"
             o.Normal = UnpackNormal(tex2D(_BumpMap, IN.uv_MainTex));
             half ao = tex2D(_OcclusionMap, IN.uv_MainTex).g;
             o.Occlusion = lerp(1.0, ao, _OcclusionStrength);
-            o.Smooth = tex2D(_MetallicGlossMap, IN.uv_MainTex).a;
+            half4 ms = tex2D(_MetallicGlossMap, IN.uv_MainTex);
+            o.Smooth = ms.a;
+            o.Metal = ms.r;
             half4 f = tex2D(_FlowMap, IN.uv_MainTex);
             float2 d = f.rg * 2.0 - 1.0;
             d.y *= _FlowSign;
             // the flow is in the texture's own directions: WorldNormalVector carries a tangent-space vector to world space
             o.Strand = normalize(WorldNormalVector(IN, float3(d.x, d.y, 0.0)) + 1e-5);
             o.Shift = f.a * 2.0 - 1.0;
+            o.Hair = lerp(1.0, f.b, _HasFlow);  // without a map, all of the material is hair
         }
         ENDCG
     }

@@ -884,3 +884,71 @@ def test_a_deep_brown_neck_is_neck(neck):
                        np.zeros(len(pos), bool), hb.real_scale(mesh))
     bare = (below > 1.5) & (below < 2.0) & (np.abs(turn) < 60) & (np.abs(np.hypot(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]) - R_NECK) < 0.002)
     assert bare.any() and w[bare].min() > 0.9
+
+
+def test_a_torn_skin_edge_on_the_lower_neck_is_painted_over_smoothly(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    r, _, _ = hb._in_frame(FRAME, pos)
+    tube = np.abs(r - R_NECK) < 0.002
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    # the builder's skin ends in grey teeth 5 mm long (0.08 eye spacings), one every 10 degrees round the neck
+    edge = 2.0 - 0.08 * ((turn / 10.0) % 1.0)
+    builder = np.where((below > edge)[:, None], [0.3, 0.25, 0.17], SKIN_RGB)
+    painted = np.tile([0.5, 0.35, 0.3], (len(pos), 1))
+    w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, np.zeros(len(pos), bool),
+                       hb.real_scale(mesh))
+    front = tube & (np.abs(turn) < 60)
+    teeth = front & (below > 1.75) & (below < 2.0)
+    assert (teeth & (below > edge)).any() and w[teeth].min() > 0.9         # the grey teeth take the skin
+    # the paint ends on one smooth line: where it falls under a half, the same height all round the front
+    ends = [below[front & (np.abs(turn - a) < 3) & (w > 0.5)].max() for a in range(-50, 51, 5)]
+    assert np.ptp(ends) < 0.05 and min(ends) > 2.0                      # one texel row (0.036) against 0.08 teeth
+    assert w[front & (below > 2.0 + hb.NECK_DOWN_M / hb.real_scale(mesh) / S + 0.1)].max() < 0.1   # and not far below
+
+
+def test_the_normal_map_goes_flat_on_the_baked_skin_below_the_nose(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    hair = (np.abs(turn) > 150) & (below < 1.0)
+    n = len(pos)
+    w = hb.flat_weight(atlas, FRAME, np.ones(n), np.ones(n, bool), hair, np.zeros(n), hb.real_scale(mesh))
+    tilted = np.full((SIDE * 2, SIDE * 2, 3), [0.8, 0.5, 0.8])              # steps the builder left: 37 degrees off
+    flat = hb.flatten_normal(tilted, atlas, w)
+    up = lambda sel: flat[2 * (atlas.idx[sel] // SIDE), 2 * (atlas.idx[sel] % SIDE)]      # the map is twice the atlas's size
+    inner = lambda sel: sel & EdgeShrink(pos, sel, 0.02 / hb.real_scale(mesh))   # past the fade (NECK_VOTE_M)
+    jaw = inner((below > 1.4) & (below < 2.0) & (np.abs(turn) < 40))
+    nose = inner(hb.face_core(FRAME, pos) & (below < hb.FLAT_FADE[0]) & (below > 0.3))
+    assert jaw.any() and np.abs(up(jaw) - [0.5, 0.5, 1.0]).max() < 0.02
+    assert nose.any() and np.abs(up(nose) - [0.8, 0.5, 0.8]).max() < 0.02  # the eyes and nose keep theirs
+    assert inner(hair).any() and np.abs(up(inner(hair)) - [0.8, 0.5, 0.8]).max() < 0.02
+    assert np.array_equal(hb.flatten_normal(tilted, atlas, np.zeros(n)), tilted)
+
+
+def test_a_coloured_collar_under_the_skin_keeps_its_colour(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    r, _, _ = hb._in_frame(FRAME, pos)
+    turn = np.degrees(np.arctan2(pos[:, 0] - FRAME.centre[0], pos[:, 2] - FRAME.centre[1]))
+    red = below > 2.0                                       # a red collar (builder and pictures) straight under bare skin
+    builder = np.where(red[:, None], [0.7, 0.12, 0.12], SKIN_RGB)
+    painted = np.where(red[:, None], [0.65, 0.15, 0.12], [0.5, 0.35, 0.3])
+    w = hb.neck_weight(atlas, _colour_tex(atlas, painted), _colour_tex(atlas, builder), FRAME, np.zeros(len(pos), bool),
+                       hb.real_scale(mesh))
+    collar = (np.abs(r - R_NECK) < 0.002) & (np.abs(turn) < 60) & (below > 2.0 + 0.003 / hb.real_scale(mesh) / S)
+    assert collar.any() and w[collar].max() < 0.1
+
+
+def test_the_ears_keep_their_normal_map(neck):
+    mesh, atlas = neck
+    pos = atlas.pos
+    below = (EYE_Y - pos[:, 1]) / S
+    n = len(pos)
+    w = hb.flat_weight(atlas, FRAME, np.ones(n), np.ones(n, bool), np.zeros(n, bool), np.zeros(n), hb.real_scale(mesh))
+    side = ~hb.face_core(FRAME, pos) & (below > 0.0) & (below < hb.FLAT_SIDE_FADE[0])    # beside the face, above the lobes
+    assert side.any() and w[side].max() == 0.0
+    assert w[(below > 1.6) & (below < 2.0)].min() > 0.9
