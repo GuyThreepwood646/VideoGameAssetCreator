@@ -871,7 +871,7 @@ def test_seam_check_passes_a_lofted_strip_and_fails_one_turned_over():
     bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, 23)
     sv, _, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1)
     good = headgraft.seam_check(sv, sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
-    assert good["ok"] and good["folded"] == 0.0
+    assert good["ok"] and good["folded"] == 0.0 and good["missed"] == []
     assert good["seam"]["body"] < 30 and good["seam"]["head"] < 30
     # a sixth of the strip's faces turned over (a strip folded back on itself there): fails on both counts
     c = sv[sf].mean(axis=1)
@@ -883,9 +883,27 @@ def test_seam_check_passes_a_lofted_strip_and_fails_one_turned_over():
     assert max(bad["seam"].values()) > headgraft.SEAM_SHARP
     # a strip that misses its rings (moved off them) is no join
     off = headgraft.seam_check(sv + np.array([0.0, 0.0, 1e-3]), sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
-    assert not off["ok"] and off["seam"]["body"] is None
+    assert not off["ok"] and off["missed"] == ["body", "head"]
     # ... but one off by a rounding error is still on them
     assert headgraft.seam_check(sv + 1e-9, sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))["ok"]
+
+
+def test_seam_check_passes_a_good_join_beside_an_inner_wall_the_cut_also_crosses():
+    # the head's neck a double skin at the ring (an inner wall facing in, just inside): the cut pieces hold a second
+    # loop the strip does not join, which must not count against it
+    bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, 23)
+    wv, wuv, wf = _tube(23, 8, 0.85, 0.9, 2.0, centre=(0.03, 0.0))
+    wf = wf[:, ::-1]
+    cw = (wv[wf][:, :, 1].min(axis=1) < 1.3) & (wv[wf][:, :, 1].max(axis=1) > 1.3)
+    wv2, _, w_new, _ = headgraft._split(wv, wuv, wf[cw], 1.3, keep_above=True)
+    sv, _, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1)
+    # one vertex list: the head's and the wall's old vertices first, then both rings' new ones
+    nh, nw = h_first, len(wv)
+    hv3 = np.concatenate([hv2[:nh], wv, hv2[nh:], wv2[nw:]])
+    h_idx = np.where(h_new < nh, h_new, h_new + nw)
+    w_idx = np.where(w_new < nw, w_new + nh, w_new - nw + len(hv2) + nw)
+    check = headgraft.seam_check(sv, sf, bv2, b_new, b_first, hv3, np.concatenate([h_idx, w_idx]), nh + nw, (0.0, 0.0))
+    assert check["ok"] and check["missed"] == []
 
 
 def test_fit_lofted_evens_out_a_spike_and_holds_the_range():

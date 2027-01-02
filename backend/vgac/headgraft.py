@@ -1331,8 +1331,9 @@ def seam_check(s_v: np.ndarray, s_f: np.ndarray, bv: np.ndarray, b_new: np.ndarr
                h_new: np.ndarray, h_first: int, axis: tuple[float, float]) -> dict[str, Any]:
     """The strip checked where it meets the rings and in itself: {ok, seam (per ring, body and head, the sharpest
     stretch: the middle angle between the faces across its seam edges, in degrees), folded (share of the strip's faces
-    turned toward the axis)}. It fails when a stretch of either seam is sharper than SEAM_SHARP degrees, when the strip
-    shares at most half of a ring's edges (None), or when more than FOLD_SHARE of the strip's faces fold inward."""
+    turned toward the axis), missed (the rings whose loop the strip does not share)}. It fails when a stretch of either
+    seam is sharper than SEAM_SHARP degrees, when the strip shares at most half of a ring loop's edges, or when more
+    than FOLD_SHARE of the strip's faces fold inward."""
     def unit(v: np.ndarray, f: np.ndarray) -> np.ndarray:
         t = v[f]
         n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
@@ -1352,23 +1353,25 @@ def seam_check(s_v: np.ndarray, s_f: np.ndarray, bv: np.ndarray, b_new: np.ndarr
             pa, pb_ = key(s_v[tri[a]]), key(s_v[tri[b]])
             strip_edges[(min(pa, pb_), max(pa, pb_))] = i
     res: dict[str, Any] = {}
+    missed: list[str] = []
     ok = folded <= FOLD_SHARE
     for name, v, faces, first in (("body", bv, b_new, b_first), ("head", hv, h_new, h_first)):
         rn = unit(v, faces)
         ang, where = [], []
-        ring_edges = 0
+        loop = _ring_loop(v, faces, first)
         for j, tri in enumerate(faces):
             for a, b in ((0, 1), (1, 2), (2, 0)):
                 if tri[a] >= first and tri[b] >= first:
-                    ring_edges += 1
                     pa, pb_ = key(v[tri[a]]), key(v[tri[b]])
                     k = strip_edges.get((min(pa, pb_), max(pa, pb_)))
                     if k is not None:
                         ang.append(float(np.degrees(np.arccos(np.clip(float(sn[k] @ rn[j]), -1.0, 1.0)))))
                         where.append(0.5 * (v[tri[a]] + v[tri[b]]))
-        # a strip that misses its ring (at most half its edges shared) is no join, whatever its angles
-        if len(ang) <= 0.5 * ring_edges:
-            res[name] = None
+        # a strip that misses its ring (at most half the edges of the ring's loop shared; other pieces the cut crosses,
+        # an inner wall, are not the strip's) is no join, whatever its angles
+        if loop is None or len(ang) <= 0.5 * len(loop[0]):
+            res[name] = 0.0
+            missed.append(name)
             ok = False
             continue
         # per stretch of the ring, the middle angle (a cut's ring faces are slivers and a few stand at odd angles; a
@@ -1379,7 +1382,7 @@ def seam_check(s_v: np.ndarray, s_f: np.ndarray, bv: np.ndarray, b_new: np.ndarr
         worst = max(float(np.median(a_[k == i])) for i in np.unique(k))
         res[name] = round(worst, 1)
         ok &= worst <= SEAM_SHARP
-    return {"ok": bool(ok), "seam": res, "folded": round(folded, 4)}
+    return {"ok": bool(ok), "seam": res, "missed": missed, "folded": round(folded, 4)}
 
 
 def _neck_colour(verts: np.ndarray, faces: np.ndarray, uv: np.ndarray, tex: np.ndarray, lo: float, hi: float,
