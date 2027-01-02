@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { hairApi, type MyHairForm, type MyHairListing, type MyHairStyle } from '../api'
 import { fmtBytes } from '../components/ImageDrop'
 import { ErrorText } from '../components/ui'
+import { PcFileButton } from '../components/PcFileButton'
 
 const KINDS = ['.glb', '.gltf', '.fbx']
 const FALLBACK: MyHairListing = {
@@ -120,6 +121,9 @@ export function AddMyHairstyle({ editing, onDone, onCancel }: { editing?: MyHair
           <label className="field">
             <span className="field-label">Hair file</span>
             <input ref={input} type="file" accept={KINDS.join(',')} disabled={busy} aria-label="Choose a hair file" onChange={(e) => chooseFile(e.target.files?.[0])} />
+            <span className="row-gap">
+              <PcFileButton kinds={KINDS} what="hair file" disabled={busy} onFile={chooseFile} />
+            </span>
           </label>
         </>
       )}

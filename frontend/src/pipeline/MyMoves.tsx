@@ -7,6 +7,7 @@ import { movesApi, type MyMoveFile } from '../api'
 import { fmtBytes } from '../components/ImageDrop'
 import { Info } from '../components/Info'
 import { Disclosure, ErrorText } from '../components/ui'
+import { PcFileButton } from '../components/PcFileButton'
 
 const KINDS = ['.fbx', '.glb', '.bvh']
 export const RESPONSIBILITY = 'You are responsible for being allowed to use this file in your game.'
@@ -56,6 +57,9 @@ export function MyMoveUpload({ maxMb, onDone, onCancel }: { maxMb: number; onDon
         folder and copies the moves onto your character's skeleton.
       </p>
       <input ref={input} type="file" accept={KINDS.join(',')} disabled={busy} aria-label="Choose an animation file" onChange={(e) => choose(e.target.files?.[0])} />
+      <div className="row-gap">
+        <PcFileButton kinds={KINDS} what="animation file" disabled={busy} onFile={choose} />
+      </div>
       {state.phase === 'sending' && (
         <div className="muted small" role="status">
           Copying the file into the app... {Math.round(state.progress * 100)}%

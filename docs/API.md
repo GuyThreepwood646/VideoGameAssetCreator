@@ -414,6 +414,14 @@ where a row is still in the old label form.
 - POST /api/comfy/packs/apply (a linked ComfyUI) replaces an outdated copy with the same backup rule, backing up under `local/pack-backups/`, and lists it in `added` as "<name> (updated: restart ComfyUI)".
 - GET /api/setup gains one item per ComfyUI the app uses that has an outdated vgac-nodes: id `node_pack.<n>`, group tools, state `warn`, label "Node pack out of date", needed_for `mesh` and `rig`. The checked ComfyUIs are VGAC's own install and each instance's linked engine (preflight.py `comfy_apps`). A current copy gives state `ok`; a ComfyUI with no vgac-nodes gives no item.
 
+## Additions (2027-01-01, files on the PC for the phone)
+
+The upload boxes on the owner's phone (docs/PHONE.md) offer "From the PC", which reads these (backend/vgac/pc_files.py). Only the person's Desktop, Downloads, Documents and Pictures folders and the folders inside them; hidden files and folders are left out.
+
+- GET /api/pc-files -> `{roots: [{name, path}]}`.
+- GET /api/pc-files `?path=<folder>&kinds=.png,.jpg` -> `{path, name, parent, folders: [{name, path}], files: [{name, path, bytes, modified}], more}`. Files newest first, only the kinds asked for (without `kinds`, every kind an upload box takes: .png .jpg .jpeg .webp .glb .gltf .fbx .obj .bvh .zip). `parent` is null at a root; `more` is true when the folder held more than 400 entries. 404 for a folder outside the roots or missing.
+- GET /api/pc-files/file `?path=<file>` -> the file's bytes, with its content type. 404 outside the roots, for another kind of file, or for a missing file.
+
 ## Endpoints not listed above (checked 2026-11-28)
 
 Each route below is in the routers under `backend/vgac` (file and line in brackets). Bodies are plain JSON; the code is the reference for their fields.
