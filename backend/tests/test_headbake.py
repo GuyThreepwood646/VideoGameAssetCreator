@@ -129,6 +129,25 @@ def test_a_bare_heads_skin_comes_from_the_picture(ball):
     assert np.abs(guide.reshape(-1, 3)[atlas.idx][front] - drawn).mean() < 0.01
 
 
+def test_a_haired_head_is_untouched_by_the_bare_head_rule(ball, monkeypatch):
+    mesh, atlas = ball
+    on_head, real = headframe.head_region(FRAME, atlas.pos), hb.real_scale(mesh)
+    y = atlas.pos[:, 1]
+    skin, brown = np.array([0.80, 0.60, 0.50]), np.array([0.30, 0.18, 0.10])
+    tex = _colour_tex(atlas, np.where((y > EYE_Y + 0.7 * S)[:, None], brown, skin))
+    hair = hb.hair_texels(atlas, tex, FRAME, on_head, real)
+    monkeypatch.setattr(hb, "BARE_SEP", 0.0)                # the rule switched off: the map as it was before it
+    assert hair.any() and np.array_equal(hair, hb.hair_texels(atlas, tex, FRAME, on_head, real))
+    # and with hair on the map, a picture's hair colour still may not paint the face's skin
+    size = 128
+    camera = mv.head_camera(FRAME, 0.0, size=size)
+    pictures = {sp.HEAD_VIEW: hb.HeadPicture(camera, np.full((size, size, 3), brown), np.ones((size, size), bool))}
+    guide = hb.clean_guide(mesh, atlas, tex, tex, hair, on_head, FRAME, pictures, real)
+    _, ahead, side = hb._in_frame(FRAME, atlas.pos)
+    front = (ahead > 1.2 * S) & (side < 0.8 * S) & (np.abs(y - (EYE_Y - 0.7 * S)) < 0.4 * S)
+    assert np.abs(guide.reshape(-1, 3)[atlas.idx][front] - skin).mean() < 0.01
+
+
 def test_eyes_and_mouth_limits():
     ref = {"eyes": np.array([[10.0, 10.0], [30.0, 10.0]]), "mouth": np.array([20.0, 30.0])}
     at = lambda e, m: {"eyes": ref["eyes"] + [e, 0], "mouth": ref["mouth"] + [m, 0]}
