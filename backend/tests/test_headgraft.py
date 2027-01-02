@@ -804,21 +804,24 @@ def _rings(n_body: int, n_head: int, head_radius: float = 0.9):
     return bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), np.concatenate([above, h_new])
 
 
-def _closed_band(bv2, b_new, hv2, h_new, sv, sf):
+def _closed_band(bv2, b_new, hv2, h_new, sv, sf, open_edges):
+    """Joined by position, the strip and both rings' cut pieces make one band: no edge used more than twice, and the
+    only edges used once are the pieces' own far edges (open_edges of them)."""
     allv = np.concatenate([bv2, hv2, sv])
     faces = np.concatenate([b_new, h_new + len(bv2), sf + len(bv2) + len(hv2)])
     _, w = np.unique(np.round(allv * 1e9), axis=0, return_inverse=True)
     w = w.reshape(-1)[faces]
     e = np.sort(np.concatenate([w[:, [0, 1]], w[:, [1, 2]], w[:, [2, 0]]]), axis=1)
     _, counts = np.unique(e, axis=0, return_counts=True)
-    return (counts <= 2).all()
+    return (counts <= 2).all() and (counts == 1).sum() == open_edges
 
 
 @pytest.mark.parametrize("n_head", [40, 23])
 def test_loft_joins_the_rings_without_twist_in_evenly_spaced_rows(n_head):
     bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, n_head)
     sv, suv, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1)
-    assert _closed_band(bv2, b_new, hv2, h_new, sv, sf)
+    assert _closed_band(bv2, b_new, hv2, h_new, sv, sf, 40 + n_head)
+    assert not _closed_band(bv2, b_new, hv2, h_new, sv + 10.0, sf, 40 + n_head)
     tri = sv[sf]
     n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     c = tri.mean(axis=1)
@@ -844,6 +847,11 @@ def test_loft_joins_the_rings_without_twist_in_evenly_spaced_rows(n_head):
     t = suv[sf]
     area = np.abs((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1]))
     assert (area > 0).all()
+    # ... read along the throat, not from a few spots: away from the tube's own texture seam (where u runs from 1 back
+    # to 0, at the back) hardly any triangle falls back to the small stand-in triangle
+    stand_in = np.isclose(area, headgraft.LOFT_UV_DOT ** 2, rtol=1e-3)
+    away = np.abs(np.arctan2(c[:, 2], c[:, 0])) < np.radians(160)
+    assert stand_in[away].mean() < 0.03
 
 
 def test_loft_leaves_each_ring_along_its_surface_within_the_cap():
@@ -873,6 +881,11 @@ def test_seam_check_passes_a_lofted_strip_and_fails_one_turned_over():
     bad = headgraft.seam_check(sv, bad_f, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
     assert not bad["ok"] and bad["folded"] > headgraft.FOLD_SHARE
     assert max(bad["seam"].values()) > headgraft.SEAM_SHARP
+    # a strip that misses its rings (moved off them) is no join
+    off = headgraft.seam_check(sv + np.array([0.0, 0.0, 1e-3]), sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
+    assert not off["ok"] and off["seam"]["body"] is None
+    # ... but one off by a rounding error is still on them
+    assert headgraft.seam_check(sv + 1e-9, sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))["ok"]
 
 
 def test_fit_lofted_evens_out_a_spike_and_holds_the_range():

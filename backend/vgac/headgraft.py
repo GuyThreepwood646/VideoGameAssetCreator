@@ -17,8 +17,9 @@ The steps, each its own function so the 3D step can run them in order and fall b
    above the chin the head keeps its head and the body drops what lies inside the new head, below the chin the head
    keeps only the neck inside a cone round the axis and the body drops only its neck surface joined to the ring. The
    head is moved so the two rings' middles meet, its neck is fitted radially to the body's old neck at the same height
-   and faded upward, and its skin tone is matched to the old neck's (also faded). A strip of triangles zipped round
-   the axis in order of angle closes the gap, reading the body's texture.
+   and faded upward, and its skin tone is matched to the old neck's (also faded). A strip of triangles closes the gap:
+   for a one-picture head zipped round the axis in order of angle, reading the body's texture; for a four-view head
+   lofted between the rings (_loft), reading the head's throat skin, and checked (seam_check).
    The joined mesh is written with both textures on one square sheet twice the size (body top-left, head top-right),
    for blender/headjoin.py to weld, smooth the strip, pack into one texture of the usual size and copy every map
    across texel by texel. The head's share of the packed texture is capped at HEAD_SHARE_MAX so the body keeps most
@@ -74,7 +75,7 @@ SHEET_BINS, SHEET_SLACK = 72, 0.05  # the head's neck under its chin read finely
 NECK_CONE = 1.4  # the cut's cone: this many times the neck's own radius at the ring, per slice (three times at the chin)
 BLEND = 0.6  # of the height from the ring to the chin: the head's neck is fitted to the body's over this
 FIT_RANGE = (0.7, 1.4)  # the head's neck radius is scaled by at most this
-LOFT_FIT = (0.85, 1.15)
+LOFT_FIT = (0.85, 1.15)  # four-view join: the head's neck fitted within this instead, evened out round the neck first
 LOFT_SLOPE_MAX = 0.5  # four-view join: the strip leaves each ring along its surface, leaning out or in at most this
 LOFT_ROWS_MAX = 12  # ... in rows about one body edge apart, at most this many
 LOFT_SMOOTH = 3.0  # ... its middle rows evened round the neck over about this many columns
@@ -1110,27 +1111,43 @@ def _strip(bv: np.ndarray, buv: np.ndarray, b_new: np.ndarray, b_whole: np.ndarr
     return v, np.array(out_uv), np.arange(len(v)).reshape(-1, 3)
 
 
-def _cross_near(ring: np.ndarray, verts: np.ndarray, faces: np.ndarray, y: float,
-                axis: tuple[float, float]) -> tuple[np.ndarray, np.ndarray]:
-    """Per ring point, where the faces cross height y at its angle round the axis: of the crossings within one slice's
-    angle, the one nearest its own radius (a collar further out is not its surface). (points, their faces); nan and -1
-    where there is none."""
-    out = np.full((len(ring), 3), np.nan)
-    own_out = -np.ones(len(ring), dtype=np.int64)
+def _uv_round(verts: np.ndarray, uv: np.ndarray, faces: np.ndarray, y: float, axis: tuple[float, float], th: np.ndarray,
+              ref: np.ndarray) -> np.ndarray:
+    """The texture positions where a ray from the axis at each angle th meets the faces' crossing of height y: of the
+    crossing's pieces (one per crossed face) the ray meets, the one nearest the radius ref at that angle (a collar
+    further out is not the neck), read through that face. (len(th), 2); nan where the ray meets none."""
+    out = np.full((len(th), 2), np.nan)
     pts, own = _crossings(verts, faces, y)
     if not len(pts):
-        return out, own_out
-    ta = np.arctan2(pts[:, 2] - axis[1], pts[:, 0] - axis[0])
-    tr = np.hypot(pts[:, 0] - axis[0], pts[:, 2] - axis[1])
-    a = np.arctan2(ring[:, 2] - axis[1], ring[:, 0] - axis[0])
-    r = np.hypot(ring[:, 0] - axis[0], ring[:, 2] - axis[1])
-    dang = np.abs(np.angle(np.exp(1j * (a[:, None] - ta[None, :]))))
-    cand = np.where(dang < np.pi / RING_BINS, np.abs(tr[None, :] - r[:, None]), np.inf)
-    j = np.argmin(cand, axis=1)
-    ok = np.isfinite(cand[np.arange(len(r)), j])
-    out[ok] = pts[j[ok]]
-    own_out[ok] = own[j[ok]]
-    return out, own_out
+        return out
+    o = np.argsort(own, kind="stable")
+    pts, own = pts[o], own[o]
+    pair = np.where(own[:-1] == own[1:])[0]  # a face the height crosses has two edges crossing it
+    if not len(pair):
+        return out
+    p1 = pts[pair][:, [0, 2]] - np.array(axis)
+    p2 = pts[pair + 1][:, [0, 2]] - np.array(axis)
+    fi = own[pair]
+    d = np.stack([np.cos(th), np.sin(th)], axis=1)
+    c1 = d[:, :1] * p1[None, :, 1] - d[:, 1:] * p1[None, :, 0]
+    c2 = d[:, :1] * p2[None, :, 1] - d[:, 1:] * p2[None, :, 0]
+    den = c1 - c2
+    t = np.where(np.abs(den) > 1e-15, c1 / np.where(np.abs(den) > 1e-15, den, 1.0), -1.0)
+    hit = p1[None] + t[:, :, None] * (p2 - p1)[None]
+    rad = (hit * d[:, None, :]).sum(axis=2)
+    ok = (t >= 0.0) & (t <= 1.0) & (rad > 0.0)
+    cost = np.where(ok, np.abs(rad - ref[:, None]), np.inf)
+    j = np.argmin(cost, axis=1)
+    got = np.isfinite(cost[np.arange(len(th)), j])
+    if not got.any():
+        return out
+    tj = t[got, j[got]][:, None]
+    q = pts[pair[j[got]]] + tj * (pts[pair[j[got]] + 1] - pts[pair[j[got]]])
+    f = faces[fi[j[got]]]
+    w = np.clip(_barycentric(verts[f], q), 0.0, None)
+    w /= np.maximum(w.sum(axis=1, keepdims=True), 1e-12)
+    out[got] = (uv[f] * w[:, :, None]).sum(axis=1)
+    return out
 
 
 def _edge_slope(loop: list[int], verts: np.ndarray, faces: np.ndarray, first: int, axis: tuple[float, float]) -> np.ndarray:
@@ -1183,7 +1200,7 @@ def _fit_lofted(a: np.ndarray, q: np.ndarray) -> np.ndarray:
 
 
 def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: tuple[float, float], edge: float,
-          uv_at: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+          uv_at: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The strip between the body's ring pb (under) and the head's ring ph (over) as a smooth loft: (vertices, texture
     positions, faces), three vertices of its own per triangle (Blender joins them to the rings by position).
 
@@ -1191,8 +1208,8 @@ def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: 
     to the head's, leaving each along its own surface (sb, sh: dr/dy per ring point), so it meets both with no crease.
     Rows about one edge apart. Round the neck its middle rows are evened out (the rings' own small ins and outs fade
     toward the middle), so the cross-section follows the two rings' own widths front to back and side to side. The
-    rings themselves are zipped to the first and last rows. uv_at(angles) gives each column its texture position
-    (the head's throat just over its ring)."""
+    rings themselves are zipped to the first and last rows. uv_at(angles, row shares) gives each row and column its
+    texture position (the head's throat just over its ring); None when it has none (then so is the loft)."""
     n = max(len(pb), len(ph), 24)
     th = (np.arange(n) + 0.5) / n * 2 * np.pi - np.pi
 
@@ -1223,6 +1240,8 @@ def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: 
     y = y + w * (_round_smooth(y, LOFT_SMOOTH) - y)
     grid = np.stack([axis[0] + r * np.cos(th), y, axis[1] + r * np.sin(th)], axis=-1)  # (rows - 1, n, 3)
     col_uv = uv_at(th, np.linspace(0.0, 1.0, rows + 1))  # (rows + 1, n, 2): per row from the body's ring, per column
+    if col_uv is None:
+        return None
 
     def col_of(p: np.ndarray) -> np.ndarray:
         a = np.arctan2(p[:, 2] - axis[1], p[:, 0] - axis[0])
@@ -1283,23 +1302,26 @@ def _lofted(bv: np.ndarray, b_new: np.ndarray, b_first: int, hv: np.ndarray, huv
     sb = _edge_slope(lb[0], bv, b_new, b_first, axis)
     sh = _edge_slope(lh[0], hv, h_new, h_first, axis)
 
-    def uv_at(th: np.ndarray, frac: np.ndarray) -> np.ndarray:
-        # rows from the body's ring read the head's throat from just over its ring up to about two edges over it,
-        # so each triangle reads a small piece of it with some area
-        r = float(np.median(np.hypot(ph[:, 0] - axis[0], ph[:, 2] - axis[1])))
-        probe = np.stack([axis[0] + r * np.cos(th), np.full(len(th), yh), axis[1] + r * np.sin(th)], axis=1)
-        out = np.zeros((len(frac), len(th), 2))
+    a_h = np.arctan2(ph[:, 2] - axis[1], ph[:, 0] - axis[0])
+    r_h = np.hypot(ph[:, 0] - axis[0], ph[:, 2] - axis[1])
+
+    def uv_at(th: np.ndarray, frac: np.ndarray) -> np.ndarray | None:
+        # the strip mirrors the head's throat just over its ring: its top row (by the head's ring) reads a quarter of
+        # an edge over the ring and its bottom row (by the body's ring) about two edges over, so it matches the head
+        # at the seam and each triangle reads a piece of the throat with some area
+        ref = np.interp(th, a_h, r_h, period=2 * np.pi)
+        out = np.full((len(frac), len(th), 2), np.nan)
         for i, fr in enumerate(frac):
-            y = yh + (2.0 - 1.75 * fr) * edge
-            pts, own = _cross_near(probe, hv, h_faces, y, axis)
-            ok = own >= 0
-            if ok.any():
-                f = h_faces[own[ok]]
-                w = np.clip(_barycentric(hv[f], pts[ok]), 0.0, None)
-                w /= np.maximum(w.sum(axis=1, keepdims=True), 1e-12)
-                out[i, ok] = (huv[f] * w[:, :, None]).sum(axis=1)
-                for c in range(2):
-                    out[i, :, c] = np.interp(th, th[ok], out[i, ok, c], period=2 * np.pi)
+            out[i] = _uv_round(hv, huv, h_faces, yh + (2.0 - 1.75 * fr) * edge, axis, th, ref)
+        filled = ~np.isnan(out[:, :, 0]).all(axis=1)
+        if not filled.any():
+            return None
+        for i in range(len(frac)):
+            if not filled[i]:  # a row that crossed nothing takes the nearest row that did
+                out[i] = out[np.where(filled)[0][np.argmin(np.abs(np.where(filled)[0] - i))]]
+            ok = ~np.isnan(out[i, :, 0])
+            for c in range(2):
+                out[i, :, c] = np.interp(th, th[ok], out[i, ok, c], period=2 * np.pi)
         return out
 
     return _loft(pb, ph, sb, sh, axis, edge, uv_at)
@@ -1309,8 +1331,8 @@ def seam_check(s_v: np.ndarray, s_f: np.ndarray, bv: np.ndarray, b_new: np.ndarr
                h_new: np.ndarray, h_first: int, axis: tuple[float, float]) -> dict[str, Any]:
     """The strip checked where it meets the rings and in itself: {ok, seam (per ring, body and head, the sharpest
     stretch: the middle angle between the faces across its seam edges, in degrees), folded (share of the strip's faces
-    turned toward the axis)}. It fails when a stretch of either seam is sharper than SEAM_SHARP degrees, or more than
-    FOLD_SHARE of the strip's faces fold inward."""
+    turned toward the axis)}. It fails when a stretch of either seam is sharper than SEAM_SHARP degrees, when the strip
+    shares at most half of a ring's edges (None), or when more than FOLD_SHARE of the strip's faces fold inward."""
     def unit(v: np.ndarray, f: np.ndarray) -> np.ndarray:
         t = v[f]
         n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
@@ -1321,26 +1343,33 @@ def seam_check(s_v: np.ndarray, s_f: np.ndarray, bv: np.ndarray, b_new: np.ndarr
     out_r = np.stack([c[:, 0] - axis[0], np.zeros(len(c)), c[:, 2] - axis[1]], axis=1)
     out_r /= np.maximum(np.linalg.norm(out_r, axis=1, keepdims=True), 1e-15)
     folded = float(np.mean((sn * out_r).sum(axis=1) < -FOLD_COS)) if len(s_f) else 0.0
+    def key(p: np.ndarray) -> tuple:
+        return tuple(np.round(p * 1e7).astype(np.int64))
+
     strip_edges: dict[tuple, int] = {}
     for i, tri in enumerate(s_f):
         for a, b in ((0, 1), (1, 2), (2, 0)):
-            pa, pb_ = tuple(s_v[tri[a]]), tuple(s_v[tri[b]])
+            pa, pb_ = key(s_v[tri[a]]), key(s_v[tri[b]])
             strip_edges[(min(pa, pb_), max(pa, pb_))] = i
     res: dict[str, Any] = {}
     ok = folded <= FOLD_SHARE
     for name, v, faces, first in (("body", bv, b_new, b_first), ("head", hv, h_new, h_first)):
         rn = unit(v, faces)
         ang, where = [], []
+        ring_edges = 0
         for j, tri in enumerate(faces):
             for a, b in ((0, 1), (1, 2), (2, 0)):
                 if tri[a] >= first and tri[b] >= first:
-                    pa, pb_ = tuple(v[tri[a]]), tuple(v[tri[b]])
+                    ring_edges += 1
+                    pa, pb_ = key(v[tri[a]]), key(v[tri[b]])
                     k = strip_edges.get((min(pa, pb_), max(pa, pb_)))
                     if k is not None:
                         ang.append(float(np.degrees(np.arccos(np.clip(float(sn[k] @ rn[j]), -1.0, 1.0)))))
                         where.append(0.5 * (v[tri[a]] + v[tri[b]]))
-        if not ang:
-            res[name] = 0.0
+        # a strip that misses its ring (at most half its edges shared) is no join, whatever its angles
+        if len(ang) <= 0.5 * ring_edges:
+            res[name] = None
+            ok = False
             continue
         # per stretch of the ring, the middle angle (a cut's ring faces are slivers and a few stand at odd angles; a
         # crease runs along a stretch)
@@ -1591,8 +1620,8 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     ring_h = cut + gap
     if same_frame:
         # a four-view head is cut higher up its neck, where it is still clean: low down the head build models a shirt
-        # or a collar flaring out, which over the body's collar reads as a ruffle. The strip between the rings, a
-        # straight tube in the head's skin, carries the neck down (the head itself is not moved: its height and neck
+        # or a collar flaring out, which over the body's collar reads as a ruffle. The strip between the rings, lofted
+        # in the head's skin, carries the neck down (the head itself is not moved: its height and neck
         # length are unchanged)
         ring_h = max(ring_h, cut + HEAD_RING_LIFT * (chin - cut))
     h_faces = head["faces"]
@@ -1793,6 +1822,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         paint = on_neck & ~skin
         # the neck itself is skin: not metal (the head build can mark its collar's edge metal there, which its colour
         # repaint left; lit, those texels showed as dark glossy patches on the throat)
+        # (with too little skin to read a tone the neck is left as built, metal and all)
         neck_texels.update(rows=rows[on_neck], cols=cols[on_neck], size=img.shape[0])
         img = img.copy()
         img[rows[paint], cols[paint]] = np.clip(tone_rgb[None] * shade[paint, None], 0.0, 1.0)
@@ -1912,9 +1942,14 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         if key == "base_color" and h_img is not None:
             h_img = paint_neck(h_img)
         if key == "metallic" and h_img is not None and neck_texels:
-            k = h_img.shape[0] / neck_texels["size"]
+            n = neck_texels["size"]
+            mask = np.zeros((n, n), dtype=bool)
+            mask[neck_texels["rows"], neck_texels["cols"]] = True
+            # each metal texel by the colour texel over it (the maps can differ in size)
+            mask = mask[(np.arange(h_img.shape[0]) * n // h_img.shape[0])[:, None],
+                        (np.arange(h_img.shape[1]) * n // h_img.shape[1])[None, :]]
             h_img = h_img.copy()
-            h_img[(neck_texels["rows"] * k).astype(int), (neck_texels["cols"] * k).astype(int)] = 0.0
+            h_img[mask] = 0.0
         maps[key] = face.save_rgb(_sheet(b_img, h_img, f, neutral), out_dir / f"graft_{key}.png")
     metrics.update(head_sheet_scale=round(f, 4), head_texture_share=round(h_area * f * f / max(b_area + h_area * f * f, 1e-12), 4),
                    triangles=int(len(faces)))
