@@ -45,7 +45,8 @@ strip_faces = int(_common.opt("--strip", 0))
 # surface as it came in, where a Pixal3D head's outer skin has small holes that its inner wall hid
 fill_nearest = _common.flag("--fill-nearest")
 # ... and where a filled or bridging face touches the head (or the strip, which the graft put on the head's half of
-# the sheet), from the nearest point of the head's side only: next to it the body's surface is a collar's dark inside
+# the sheet, or on an open neck on the body's half), from the nearest point of the head's side only: next to it the
+# body's surface is a collar's dark inside
 skin_fill = fill_nearest and _common.flag("--skin-fill")
 SMOOTH_FACTOR = 0.5
 SMOOTH_STEPS = 3

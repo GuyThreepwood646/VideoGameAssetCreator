@@ -1068,6 +1068,9 @@ def test_neck_check_leaves_out_the_open_edge_of_a_hidden_inner_wall():
     both = np.concatenate([f, fi])
     check = headgraft.neck_check(np.concatenate([v, vi]), both, (0.0, 0.0), 0.3, 0.7, 3.0)
     assert check["ok"] and check["inner"] and check["inner"][0] >= headgraft.LOOP_MAX
+    # an inward sheet with no skin over it (the inside of kept hair, its outside dropped) still fails
+    check = headgraft.neck_check(np.concatenate([v, vi * [1.5, 1.0, 1.5]]), both, (0.0, 0.0), 0.3, 0.7, 3.0)
+    assert not check["ok"]
     # the same wall facing out (a torn hem standing in the band) still fails
     outward = np.concatenate([f, fi[:, ::-1]])
     check = headgraft.neck_check(np.concatenate([v, vi]), outward, (0.0, 0.0), 0.3, 0.7, 3.0)
