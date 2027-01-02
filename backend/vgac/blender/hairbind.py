@@ -17,6 +17,8 @@ group k) with the material VGAC_Hair, parents it to the armature with an Armatur
   of the two a vertex takes is its distance to the skin, evened out over the hair round it;
 - far down the back the chest's share passes slowly to the hips (LOW_SPAN), so waist-length hair hangs with the body
   rather than sticking out from a twisting chest;
+- at the nape, hair within a few mm of the skin takes the skin's own head, neck and torso shares (NAPE_SKIN), so
+  a turning head does not sink it into the neck; the change over to the rule by height is evened out;
 - hang-group vertices: the same rule; the spring chains, added next by springs.py, then take them over along the chain.
 The clips are left as they are; the file is written again with the same NLA export as procanim and springs.
 
@@ -46,6 +48,8 @@ HAIR_MATERIAL = "VGAC_Hair"
 NEAR_SPAN = (0.10, 0.10)   # hair lying on the skin
 FREE_SPAN = (0.14, 0.30)   # hair hanging free of it: a long soft bend, or a tumbling head tears it
 LOW_SPAN = (0.30, 1.10)    # metres below the neck joint over which the chest's share passes to the hips
+NAPE_SKIN = (0.008, 0.025)  # hair this close to the skin moves as the skin does, fading to not at all this far off...
+NAPE_BAND = (-0.10, -0.06, 0.08, 0.12)  # ... between these heights about the neck joint (fading in, full, fading out)
 NECK_SHARE = 0.5           # of the near hair's weights, how much follows the head -> neck -> chest chain
 FREE_FROM_M = 0.01         # hair this close to the skin counts as lying on it...
 FREE_AT_M = 0.05           # ... and this far from it as hanging free
@@ -165,6 +169,27 @@ def height_share(z, neck_z, span):
     1 at span[1] below it and lower (Blender z up)."""
     up, down = span
     return np.clip((neck_z + up - np.asarray(z, float)) / (up + down), 0.0, 1.0)
+
+
+def nape_follow(V, neck_z, weights, skin, skin_dist, head, neck, chest):
+    """The weights with the hair lying on the nape moved as the skin under it. skin (n, 3): the head, neck and torso
+    shares of the nearest body vertex; skin_dist its distance. -> a new list of {bone: w}."""
+    V = np.asarray(V, float)
+    if chest is None or not len(V):
+        return weights
+    dz = V[:, 2] - neck_z
+    lo, full, top, hi = NAPE_BAND
+    share = ((1.0 - smoothstep(NAPE_SKIN[0], NAPE_SKIN[1], skin_dist)) * smoothstep(lo, full, dz)
+             * (1.0 - smoothstep(top, hi, dz)))
+    share = even_out(V, share)
+    skin = np.stack([even_out(V, np.asarray(skin, float)[:, k]) for k in range(3)], axis=1)
+    out = []
+    for i, w in enumerate(weights):
+        mix = {b: x * (1.0 - share[i]) for b, x in w.items()}
+        for k, b in enumerate((head, neck if neck is not None else chest, chest)):
+            mix[b] = mix.get(b, 0.0) + float(share[i] * skin[i, k])
+        out.append(limit_normalise(mix))
+    return out
 
 
 def limit_normalise(w, n=MAX_INFLUENCES):
@@ -359,9 +384,20 @@ def main():  # pragma: no cover - runs inside Blender
     for j in range(len(BV)):
         kd.insert(Vector(BV[j]), j)
     kd.balance()
-    skin_d = np.array([kd.find(Vector(p))[2] for p in V])
+    closest = [kd.find(Vector(p)) for p in V]
+    skin_d = np.array([c[2] for c in closest])
+    gname = {g.index: g.name for g in body.vertex_groups}
+    skin = np.zeros((len(V), 3))   # head, neck and torso shares of the skin under each hair vertex
+    for i, c in enumerate(closest):
+        for g in body.data.vertices[int(c[1])].groups:
+            r = roles.get(gname.get(g.group))
+            skin[i, 0 if r in HEAD_ROLES else 1 if r in NECK_ROLES else 2] += g.weight
+    skin /= np.maximum(skin.sum(axis=1, keepdims=True), 1e-9)
     hips = next((b.name for r in HIPS_ROLES for b in bones if roles[b.name] == r), None)
     weights, stats = bind_weights(V, role, neck_z, head.name, neck, chest, hips, skin_d)
+    weights = nape_follow(V, neck_z, weights, skin, skin_d, head.name, neck, chest)
+    stats["rest_share"] = round(sum(w.get(head.name, 0.0) >= 1.0 - 1e-6 for w in weights) / max(len(weights), 1), 4)
+    stats["nape_blend_verts"] = int(sum(w.get(head.name, 0.0) < 1.0 - 1e-6 for w in weights))
     for i, w in enumerate(weights):
         for b, x in w.items():
             g = hair.vertex_groups.get(b) or hair.vertex_groups.new(name=b)

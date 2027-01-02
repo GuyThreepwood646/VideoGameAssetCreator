@@ -183,6 +183,16 @@ def test_bind_weights_on_a_skeleton_without_a_chest_stay_on_the_head():
     assert w == [{"Head": 1.0}] and st["nape_blend_verts"] == 0
 
 
+def test_hair_on_the_nape_moves_as_the_skin_under_it():
+    V = np.array([[0, 0.1, 1.5], [0.5, 0.1, 1.5], [0, 0.1, 1.2]])
+    weights = [{"Head": 0.5, "Spine2": 0.5}] * 3
+    skin = np.tile([0.9, 0.1, 0.0], (3, 1))
+    w = hairbind.nape_follow(V, 1.5, weights, skin, np.array([0.002, 0.2, 0.002]), "Head", "Neck", "Spine2")
+    assert w[0] == pytest.approx({"Head": 0.9, "Neck": 0.1})  # touching the nape: the skin's shares
+    assert w[1] == pytest.approx(weights[1])  # hanging free: the rule by height
+    assert w[2] == pytest.approx(weights[2])  # on the skin far below the nape: the rule by height
+
+
 def test_even_out_keeps_a_level_field_and_halves_a_flicker():
     V = np.random.default_rng(5).uniform(0, 0.2, size=(2000, 3))
     assert np.allclose(hairbind.even_out(V, np.full(len(V), 0.7)), 0.7)
