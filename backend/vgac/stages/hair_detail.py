@@ -243,7 +243,7 @@ async def find(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str
         raise
     except Exception as e:  # noqa: BLE001  (never fails the clean-up step)
         return {"plan": None, "record": {"ran": False, "skipped": "error", "error": str(e)[:300]}, "t0": t0}
-    measures = {k: v for k, v in found.items() if k not in ("tris", "centres", "tri_label", "found", "reason", "hair_i", "skin_i")}
+    measures = {k: v for k, v in found.items() if k not in ("tris", "centres", "tri_label", "found", "reason", "hair_i", "skin_i", "outline_tris")}
     if surface_only:
         return {"plan": None, "files": {}, "surface": found, "skin_metal": skin_metal,
                 "record": {"ran": False, "skipped": surface_only, "find": measures, "find_reason": found.get("reason"),
@@ -404,6 +404,30 @@ def scale_change(orig: np.ndarray, small_before: np.ndarray, small_after: np.nda
     return out
 
 
+def shine_region(found: dict[str, Any], grown: np.ndarray) -> np.ndarray:
+    """The triangles the highlight may go on: the finder's own, and of those the surface pass grew into only what the
+    finder's outline calls hair too (the growth by colour alone takes dark armour beside dark hair)."""
+    tris = np.asarray(found["tris"], dtype=bool)
+    outline = found.get("outline_tris")
+    return tris if outline is None else tris | (np.asarray(grown, dtype=bool) & np.asarray(outline, dtype=bool))
+
+
+def shine_points(sc: Any, mesh: dict[str, np.ndarray], tris: np.ndarray, centres: np.ndarray, hair_i: int, base: np.ndarray,
+                 params: dict[str, Any], dest: Path) -> dict[str, Any]:
+    """The triangles that get the hair highlight material while sharing the body's textures (PL-449), written for the
+    hand-off; which texels inside them shine is the flow map's weight. Same assets as a material of the hair's own
+    (hairmat.applies). -> {applies, use, reason, triangles}."""
+    not_here = hairmat.applies(sc.asset.category, getattr(sc, "platform", None), getattr(sc, "budget", None), params)
+    if not_here:
+        return {"applies": False, "reason": not_here}
+    n = int(tris.sum())
+    if n < hairmat.MIN_TRIS:
+        return {"applies": True, "use": False, "reason": "too_little", "triangles": n}
+    dest.write_text(json.dumps({"points": hair.hair_points(mesh, tris), "centres": centres.round(3).tolist(), "hair_i": int(hair_i),
+                                "lab": hairmat.median_lab(mesh, tris, base).round(3).tolist()}), encoding="utf-8")
+    return {"applies": True, "use": True, "reason": None, "triangles": n}
+
+
 SURFACE_MIN_TEXELS = 50  # fewer hair texels than this and the surface is not worth new maps
 
 
@@ -432,6 +456,13 @@ async def surface(sc: StageContext, glb: Path, maps: dict[str, Path], found: dic
         files = {k: _write(v, out_dir / f"{k}_surface.png") for k, v in res["maps"].items()}
         record = {"applied": True, "tier": res["tier"], "seconds": round(time.time() - t0, 1),
                   **{k: v for k, v in meas.items() if not isinstance(v, (list, dict))}}
+        try:
+            record["shine"] = shine_points(sc, mesh, shine_region(found, res["grown"]), np.asarray(found["centres"], dtype=np.float64),
+                                           int(found["hair_i"]), arrays["base_color"], params, out_dir / "hair_shine.json")
+            if record["shine"].get("use"):
+                files["hair_shine"] = out_dir / "hair_shine.json"
+        except Exception as e:  # noqa: BLE001  (the surface stands without it)
+            record["shine"] = {"use": False, "reason": "error", "error": str(e)[:300]}
         return {"files": files, "record": record}
 
     try:
@@ -667,6 +698,21 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
                                     metallic=redo["files"].get("metallic"), roughness=redo["files"].get("roughness"))
             if redo["files"].get("normal") is not None:
                 await asyncio.to_thread(hair.glb_replace_normal, glb, redo["files"]["normal"])
+    if not (mat_rec or {}).get("use"):
+        # no texture of its own: the highlight material over the body's textures instead (PL-449)
+        def shine_colour() -> dict[str, Any]:
+            mesh = face.load_mesh(glb)
+            fj = json.loads((out_dir / "hair_find.json").read_text())
+            tris = hair.match_tris(mesh, json.loads(Path(plan["points"]).read_text()))
+            return shine_points(sc, mesh, tris, np.asarray(fj["centres"], dtype=np.float64), int(fj["hair_i"]),
+                                face.read_rgb(Path(swap["base_color"] or maps["base_color"])), params, out_dir / "hair_shine.json")
+
+        try:
+            record["shine"] = await asyncio.to_thread(shine_colour)
+            if record["shine"].get("use"):
+                files["hair_shine"] = out_dir / "hair_shine.json"
+        except Exception as e:  # noqa: BLE001
+            record["shine"] = {"use": False, "reason": "error", "error": str(e)[:300]}
     if mat_rec is not None:
         metrics["hair_material"] = mat_rec
     record["seconds"] = round(float(record.get("find_seconds") or 0.0) + time.time() - t1, 1)
