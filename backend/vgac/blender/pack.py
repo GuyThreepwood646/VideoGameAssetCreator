@@ -99,6 +99,7 @@ hair_layout = _common.opt("--hair-layout", "")
 hair_base = _common.opt("--hair-base-color", "")
 hair_normal = _common.opt("--hair-normal", "")
 hair_orm = _common.opt("--hair-orm", "")
+hair_shared = "--hair-shared" in sys.argv  # the hair is drawn from the body's own textures (PL-449)
 # Hair from the library (docs/HAIR-LIBRARY-PLAN.md section 6): the rig step's VGAC_Hair object, joined as slot 1.
 hair_object = _common.opt("--hair-object", "")
 hair_mesh_npz = _common.opt("--hair-mesh", "")
@@ -443,7 +444,9 @@ if not library_hair and hair_layout and os.path.isfile(hair_layout) and mesh.dat
     # the model's own material (the rig step's, with its base colour, which the FBX embeds) stays as the body's slot
     body_slot = next((m for m in mesh.data.materials if m is not None), None) or bpy.data.materials.new(name + "_Body")
     body_slot.name = name + "_Body"
-    hair_slot = bpy.data.materials.new(name + "_Hair")
+    # (shared textures: a copy of the body's, so the hair is textured wherever the FBX is opened without our importer)
+    hair_slot = body_slot.copy() if hair_shared else bpy.data.materials.new(name + "_Hair")
+    hair_slot.name = name + "_Hair"
     mesh.data.materials.clear()
     mesh.data.materials.append(body_slot)
     mesh.data.materials.append(hair_slot)

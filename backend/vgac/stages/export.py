@@ -47,7 +47,7 @@ import numpy as np
 from PIL import Image
 from sqlalchemy import select
 
-from .. import colliders, declared_parts, drive, guidance, hairmat, items, library, provenance, quality, redo, reference, sockets, steptime
+from .. import colliders, declared_parts, drive, face, guidance, hair, hairmat, items, library, provenance, quality, redo, reference, sockets, steptime
 from .. import springs as springs_mod
 from ..beauty import render_beauty, showcase_sky
 from ..db import ProjectFolder, Version, _iso, utcnow
@@ -323,6 +323,33 @@ def sync_cutout_shader(src: Path | str, dest: Path | str) -> dict[str, Any]:
     if not src_p.is_file():
         return {"action": "no_source", "version": None, "previous": cutout_shader_version(dest_p)}
     new, old = cutout_shader_version(src_p), cutout_shader_version(dest_p)
+    existed = dest_p.is_file()
+    if not existed or old is None or (new is not None and old < new):
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_p, dest_p)
+        return {"action": "updated" if existed else "copied", "version": new, "previous": old}
+    return {"action": "current" if old == new else "kept_newer", "version": old, "previous": old}
+
+
+URP_SHADER_REL = Path("Assets") / "VgacShaders" / "VgacHairURP.shader"
+_URP_VERSION_RE = re.compile(r"VgacHairURP\s+Version\s+(\d+)")
+
+
+def urp_shader_version(path: Path | str) -> int | None:
+    """The "// VgacHairURP Version N" line of VgacHairURP.shader; None when the file or the line is missing."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    m = _URP_VERSION_RE.search(p.read_text(encoding="utf-8", errors="replace"))
+    return int(m.group(1)) if m else None
+
+
+def sync_urp_shader(src: Path | str, dest: Path | str) -> dict[str, Any]:
+    """Copy VgacHairURP.shader into a user's project when the copy there is missing or older (as sync_shader)."""
+    src_p, dest_p = Path(src), Path(dest)
+    if not src_p.is_file():
+        return {"action": "no_source", "version": None, "previous": urp_shader_version(dest_p)}
+    new, old = urp_shader_version(src_p), urp_shader_version(dest_p)
     existed = dest_p.is_file()
     if not existed or old is None or (new is not None and old < new):
         dest_p.parent.mkdir(parents=True, exist_ok=True)
@@ -737,9 +764,12 @@ def pack_args(src: Any, out_dir: Any, name: str, lods: list[float], pack_mode: s
             args += ["--hair-alpha", "cutout"]
         if lib.get("two_sided"):
             args.append("--hair-two-sided")
-    elif hair and hair.get("layout") and hair.get("base_color"):
-        args += ["--hair-layout", hair["layout"], "--hair-base-color", hair["base_color"]]
-        for flag, key in (("--hair-normal", "normal"), ("--hair-orm", "orm")):
+    elif hair and hair.get("layout"):
+        # (no hair_base_color: the hair shares the body's textures, PL-449)
+        args += ["--hair-layout", hair["layout"]]
+        if hair.get("shared"):
+            args.append("--hair-shared")
+        for flag, key in (("--hair-base-color", "base_color"), ("--hair-normal", "normal"), ("--hair-orm", "orm")):
             if hair.get(key) is not None:
                 args += [flag, hair[key]]
     return args
@@ -861,6 +891,33 @@ def hair_inputs(sc: Any, keep_normal: bool = True) -> dict[str, Path]:
     return out
 
 
+def shine_inputs(sc: Any, prep_glb: Path | None, base: Path | None) -> dict[str, Path]:
+    """hair_layout.json and hair_flow.png for hair that shares the body's textures (PL-449), from the clean-up step's
+    hair_shine triangle list: the body's own texture coordinates, nothing laid out again. {} when there is no list, the
+    hair has a material of its own or comes from the library, or the model's shape changed since."""
+    prep_v = sc.stage_version("prep") if hasattr(sc, "stage_version") else None
+    if prep_v is None or library_hair(sc) is not None or ((prep_v.metrics or {}).get("hair_material") or {}).get("use"):
+        return {}
+    listed = sc.lineage_file("hair_shine", ("prep",))
+    if listed is None or prep_glb is None or base is None:
+        return {}
+    doc = json.loads(Path(listed).read_text(encoding="utf-8"))
+    mesh = face.load_mesh(prep_glb)
+    if mesh is None:
+        return {}
+    tris = hair.match_tris(mesh, doc["points"])
+    if tris.sum() < max(hairmat.MIN_TRIS, 0.5 * len(doc["points"])):
+        return {}
+    tex = face.read_rgb(base)
+    # the colour may have been changed since the clean-up's hair pass (light removal, tint): the colour groups follow it
+    centres = np.asarray(doc["centres"], dtype=np.float64) + (hairmat.median_lab(mesh, tris, tex) - np.asarray(doc["lab"]))
+    protect = hair.face_protect(mesh, tex).get("protect")
+    rgba = hairmat.shine_flow_map(mesh, tris, tex, centres, int(doc["hair_i"]), protect)
+    flow = sc.dir / "hair_flow.png"
+    Image.fromarray(rgba, "RGBA").save(flow)
+    return {"hair_flow": flow, "hair_layout": hairmat.write_layout(mesh, tris, sc.dir / "hair_layout.json", rgba.shape[0])}
+
+
 def hair_glb_finish(glb_paths: list[Path], flow_png: Path | None, work_dir: Path) -> list[str]:
     """KHR_materials_anisotropy on the hair material of each GLB, with the flow map in glTF's direction convention.
     -> the GLB names it was added to."""
@@ -878,7 +935,8 @@ def hair_glb_finish(glb_paths: list[Path], flow_png: Path | None, work_dir: Path
 
 def hair_readme(name: str, hm: dict[str, Any], files: dict[str, str]) -> str:
     """README.txt for the hand-off: the hair material lines (hairmat.readme_lines)."""
-    lines = [f"{name}", ""] + hairmat.readme_lines(name, int(hm.get("tex") or 1024), files.get("hair_flow", "hair_flow.png"), files)
+    tex = 0 if hm.get("source") == "shared" else int(hm.get("tex") or 1024)
+    lines = [f"{name}", ""] + hairmat.readme_lines(name, tex, files.get("hair_flow", "hair_flow.png"), files)
     return "\n".join(lines) + "\n"
 
 
@@ -957,6 +1015,13 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     # Hair as its own material: its maps and layout from the clean-up step, resolved before the texture packs await, so
     # the body maps and the hair come from one state of the version.
     hair_in = hair_inputs(sc, keep_normal)
+    shared_hair = False
+    if not hair_in:
+        try:
+            hair_in = await in_thread(shine_inputs, sc, sc.lineage_file("glb", ("prep",)), textures.get("base_color"))
+            shared_hair = bool(hair_in)
+        except Exception as e:  # noqa: BLE001  (the highlight is extra: the export goes on with one material)
+            sc.set_metrics(hair_shine={"error": str(e)[:200]})
     packs = await in_thread(pack_texture_maps, textures, sc.dir, name)
     for key, p in packs.items():
         sc.register(key, p)
@@ -967,7 +1032,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     if hair_in:
         for key, p in hair_in.items():
             sc.register(key, p)
-        hp = await in_thread(pack_texture_maps, {k[5:]: hair_in.get(k) for k in ("hair_roughness", "hair_ao")}, sc.dir, name + "_Hair")
+        hp = {} if shared_hair else await in_thread(pack_texture_maps, {k[5:]: hair_in.get(k) for k in ("hair_roughness", "hair_ao")}, sc.dir, name + "_Hair")
         hair_packs = {f"hair_{k}": p for k, p in hp.items()}
         for key, p in hair_packs.items():
             sc.register(key, p)
@@ -986,7 +1051,11 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     (sc.dir / "soft_curves.json").unlink(missing_ok=True)
     lib_hair = library_hair(sc) if hair_in.get("hair_mesh") else None
     hair_arg = None
-    if hair_in:
+    if shared_hair:
+        # the body's own maps, so pack.py gives the hair slot a textured material (one image in the file for both)
+        hair_arg = {"layout": hair_in.get("hair_layout"), "shared": True, "base_color": textures.get("base_color"),
+                    "normal": textures.get("normal"), "orm": packs.get("orm")}
+    elif hair_in:
         hair_arg = {"layout": hair_in.get("hair_layout"), "base_color": hair_in.get("hair_base_color"),
                     "normal": hair_in.get("hair_normal"), "orm": hair_packs.get("hair_orm")}
         if lib_hair is not None:
@@ -1006,11 +1075,17 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     hr = report.get("hair_material") or None
     if hair_in:
         glbs = [sc.dir / f"{name}.glb", sc.dir / f"{name}_godot.glb"] + [Path(p) for p in (report.get("glb_lods") or {}).values()]
+        if shared_hair and hr and hr.get("ok"):
+            for g in glbs:
+                if Path(g).is_file():
+                    await in_thread(hairmat.glb_share_material, g)
         aniso = await in_thread(hair_glb_finish, glbs, hair_in.get("hair_flow"), sc.dir) if hr and hr.get("ok") else []
         block = {"planned": True, "ok": bool(hr and hr.get("ok")), "faces": (hr or {}).get("faces"),
                  "lod_triangles": (hr or {}).get("lod_triangles"), "slots": (hr or {}).get("slots"),
                  "anisotropy_glbs": aniso, "draws_added": hairmat.DRAWS_ADDED,
                  "error": None if hr and hr.get("ok") else ((hr or {}).get("reason") or "pack.py did not split the hair")}
+        if shared_hair:
+            block.update(source="shared")
         if lib_hair is not None:
             block.update(source="library", alpha=lib_hair.get("alpha") or "opaque", two_sided=bool(lib_hair.get("two_sided")),
                          kind=lib_hair.get("kind"), cap_faces=(hr or {}).get("cap_faces"), lods_body=report.get("lods_body"))
@@ -1131,9 +1206,15 @@ def _unity_args(sc: StageContext, params: dict[str, Any], name: str) -> tuple[di
     sj = Path(sc.dir) / "sockets.json"
     if sj.is_file():
         args["-vgacSockets"] = sj
-    hm = (sc.version.metrics.get("hair_material") or {}) if (Path(sc.dir) / "hair_base_color.png").is_file() else {}
-    if hm.get("ok"):
+    hm = {}
+    if (Path(sc.dir) / "hair_base_color.png").is_file() or (Path(sc.dir) / "hair_flow.png").is_file():
+        hm = sc.version.metrics.get("hair_material") or {}
+    shared = hm.get("source") == "shared"
+    if hm.get("ok") and (shared or (Path(sc.dir) / "hair_base_color.png").is_file()):
+
         args["-vgacHair"] = "on"  # the second material from the hair's own textures (VgacImport.cs Version 13)
+        if shared:
+            args["-vgacHairShared"] = "on"  # ... or from the body's, with the flow map (Version 35)
         if hm.get("source") == "library":
             # hair from the library: cut out and two-sided on VGAC/HairCutout (Version 17)
             if hm.get("alpha") == "cutout":
@@ -1352,7 +1433,7 @@ def _hair_manifest(sc: StageContext, unity_report: dict[str, Any] | None) -> dic
     m = sc.version.metrics.get("hair_material") or {}
     if not m.get("ok"):
         return None
-    prep_m = (getattr(sc.stage_version("prep"), "metrics", None) or {}).get("hair_material") or {}
+    prep_m = {} if m.get("source") == "shared" else (getattr(sc.stage_version("prep"), "metrics", None) or {}).get("hair_material") or {}
     files = {k: Path(p).name for k in HAIR_KEYS + HAIR_PACK_KEYS if (p := sc.file(k)) is not None}
     u = unity_report or {}
     if m.get("source") == "library":
@@ -1949,7 +2030,7 @@ async def _export(sc: StageContext, params: dict[str, Any]) -> None:
         hl = (getattr(sc.stage_version("prep"), "metrics", None) or {}).get("hair_library") or {}
         spring_lines = library_readme_lines(hl, sc.version.metrics.get("hair_material") or {}) + spring_lines
     if hm_block or spring_lines:
-        text = hair_readme(name, {"tex": hm_block.get("texture_size")}, hm_block["files"]) if hm_block else f"{name}\n\n"
+        text = hair_readme(name, {"tex": hm_block.get("texture_size"), "source": hm_block.get("source")}, hm_block["files"]) if hm_block else f"{name}\n\n"
         if hm_block and hm_block.get("source") == "library" and (hm_block.get("alpha") == "cutout" or hm_block.get("two_sided")):
             text = text.replace("the VGAC/Hair shader with a stretched highlight", "the VGAC/HairCutout shader, cut out and drawn from both "
                                 "sides as the hairstyle needs, with a stretched highlight")
@@ -2113,6 +2194,7 @@ async def import_into_project(sc: StageContext, name: str, params: dict[str, Any
     if script_src is not None and (sc.version.metrics.get("hair_material") or {}).get("ok"):
         # the hair shader travels with the importer (Assets/VgacShaders/VgacHair.shader), when the hair needs it
         importer["hair_shader"] = sync_shader(Path(sc.settings.unity_project) / SHADER_REL, proj / SHADER_REL)
+        importer["hair_urp_shader"] = sync_urp_shader(Path(sc.settings.unity_project) / URP_SHADER_REL, proj / URP_SHADER_REL)
         if (sc.version.metrics.get("hair_material") or {}).get("source") == "library":
             # cut-out and two-sided library hair needs VGAC/HairCutout (Assets/VgacShaders/VgacHairCutout.shader)
             importer["hair_cutout_shader"] = sync_cutout_shader(Path(sc.settings.unity_project) / CUTOUT_SHADER_REL,
