@@ -58,11 +58,15 @@ TILTS = (0.0, 10.0, 20.0)  # degrees the ring's plane may rise toward the back (
 LEVELS = 9  # heights tried for the ring...
 RING_COVER = 0.9  # share of the slices round the axis a ring height must find surface in
 HAIR_AB_TOL = 12.0  # four-view join: hair under the chin is this close to the crown's hue (Lab a and b)
-HEAD_RING_LIFT = 0.75  # four-view join: the head's ring this share of the way from the cut up to the chin
+HEAD_RING_LIFT = 0.9  # four-view join: the head's ring this share of the way from the cut up to the chin (its neck
+# just over the ring is crumpled, and a dent there survived Clean up at 0.75)
+RING_CHIN_MIN = 0.005  # ... and at least this share of top-to-chin under the chin (about 1 mm on a 1.75 m figure; a
+# backstop: with the cut at least RING_HIGH under the chin the lift already leaves 0.01 of it)
 SKIN_NECK_WIDTH = 1.3  # four-view join: the neck itself is within this many times the neck's radius of its axis
 SKIN_SHADE_MIN = 0.85  # ... and painted skin there keeps its shading down to this share of the skin's lightness
 LUMA = np.array([0.2126, 0.7152, 0.0722])
-RIM_LIFT = 0.03  # four-view join: the cut this far over a collar's levelled top edge, as a share of top-to-chin
+RIM_LIFT = 0.0  # four-view join: the cut this far over a collar's levelled top edge, as a share of top-to-chin (at the
+# rim: the strip is longer, and the body's crumpled stub over the rim goes)
 RING_LOW, RING_HIGH = 0.4, 0.1  # ...from this far under the chin to this far, as shares of the top-to-chin height
 PROFILE_LEVELS = 12  # heights at which the neck's innermost surface is read, from the ring to the chin
 INNER_SLACK = 0.25  # surface within this share outside the innermost radius is the neck too
@@ -1189,6 +1193,13 @@ def _round_smooth(v: np.ndarray, sigma: float) -> np.ndarray:
     return np.real(np.fft.ifft(np.fft.fft(v, axis=-1) * np.fft.fft(g)[None], axis=-1))
 
 
+def _head_ring(cut: float, gap: float, chin: float, H: float) -> float:
+    """The four-view head's ring height: HEAD_RING_LIFT of the way from the cut up to the chin, but at least
+    RING_CHIN_MIN of top-to-chin (H) under the chin (the strip must not take the chin), and never under one edge (gap)
+    over the cut."""
+    return max(cut + gap, min(cut + HEAD_RING_LIFT * (chin - cut), chin - RING_CHIN_MIN * H))
+
+
 def _fit_lofted(a: np.ndarray, q: np.ndarray) -> np.ndarray:
     """The four-view join's neck fit (ratios per ring vertex at angles a) when the strip is lofted: evened out round
     the neck and held to LOFT_FIT. At the head's ring height the body's dropped neck is also its own chin and jaw at the
@@ -1290,9 +1301,10 @@ def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: 
 
 def _lofted(bv: np.ndarray, b_new: np.ndarray, b_first: int, hv: np.ndarray, huv: np.ndarray,
             h_new: np.ndarray, h_first: int, h_faces: np.ndarray, axis: tuple[float, float],
-            edge: float) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+            edge: float, chin: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The four-view join's strip, lofted between the rings (see _loft); texture from the head's throat just over its
-    ring, which the neck repaint makes skin. None when a ring has no loop."""
+    ring, which the neck repaint makes skin, read no higher than most of the way to the chin (over it is the chin's
+    own texture, which the repaint leaves). None when a ring has no loop."""
     lb = _ring_loop(bv, b_new, b_first)
     lh = _ring_loop(hv, h_new, h_first)
     if lb is None or lh is None:
@@ -1306,13 +1318,15 @@ def _lofted(bv: np.ndarray, b_new: np.ndarray, b_first: int, hv: np.ndarray, huv
     r_h = np.hypot(ph[:, 0] - axis[0], ph[:, 2] - axis[1])
 
     def uv_at(th: np.ndarray, frac: np.ndarray) -> np.ndarray | None:
-        # the strip mirrors the head's throat just over its ring: its top row (by the head's ring) reads a quarter of
-        # an edge over the ring and its bottom row (by the body's ring) about two edges over, so it matches the head
-        # at the seam and each triangle reads a piece of the throat with some area
+        # the strip mirrors the head's throat just over its ring: its top row (by the head's ring) reads an eighth of
+        # the band over the ring and its bottom row (by the body's ring) the top of the band, two edges over the ring
+        # or 0.9 of the way to the chin if that is lower, so it matches the head at the seam and each triangle reads a
+        # piece of the throat with some area
+        band = 2.0 * edge if chin is None else min(2.0 * edge, 0.9 * max(chin - yh, 0.0))
         ref = np.interp(th, a_h, r_h, period=2 * np.pi)
         out = np.full((len(frac), len(th), 2), np.nan)
         for i, fr in enumerate(frac):
-            out[i] = _uv_round(hv, huv, h_faces, yh + (2.0 - 1.75 * fr) * edge, axis, th, ref)
+            out[i] = _uv_round(hv, huv, h_faces, yh + band * (1.0 - 0.875 * fr), axis, th, ref)
         filled = ~np.isnan(out[:, :, 0]).all(axis=1)
         if not filled.any():
             return None
@@ -1626,7 +1640,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
         # or a collar flaring out, which over the body's collar reads as a ruffle. The strip between the rings, lofted
         # in the head's skin, carries the neck down (the head itself is not moved: its height and neck
         # length are unchanged)
-        ring_h = max(ring_h, cut + HEAD_RING_LIFT * (chin - cut))
+        ring_h = _head_ring(cut, gap, chin, H)
     h_faces = head["faces"]
     h_lo, h_hi = hv[h_faces][:, :, 1].min(axis=1), hv[h_faces][:, :, 1].max(axis=1)
     h_pairs = _face_pairs(hv, h_faces)
@@ -1692,6 +1706,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     drop_b = ~tidy(bv, bf_all, ~drop_b, only_largest=False, region=near_cut) | neck_drop
     b_cross &= ~drop_b
     h_hair = is_hair(lab_h, kh["refs"])
+    metrics.update(ring_to_chin=round(float(chin - ring_h), 5), ring_to_chin_share=round(float((chin - ring_h) / H), 4))
     metrics.update(head_ring_y=round(float(ring_h), 5), chin_t=round(float(chin), 5), level_shift_at_chin=round(float(chin - chin_raw), 5) if rim is not None else None, head_neck_faces=int((keep_h & (hc[:, 1] <= chin)).sum()), head_ring_faces=int(h_cross.sum()),
                    hair_under_chin=round(float((h_hair & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4),
                    hair_under_chin_front=round(float((h_hair & front & (hc[:, 1] < chin)).sum() / max(int(h_hair.sum()), 1)), 4))
@@ -1870,7 +1885,7 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     # a four-view head's strip is lofted between the rings and reads the head's own throat skin (the body's texture over
     # the cut was the inside of a collar or a torn dark band); other heads' read the body's
     if same_frame:
-        strip = _lofted(bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), hk, axis, gap)
+        strip = _lofted(bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), hk, axis, gap, chin)
     else:
         strip = _strip(bv2, buv2, b_new, bf_all[b_cross][b_parent], len(bv), hv2, h_new, len(hv), axis)
     if strip is None:
