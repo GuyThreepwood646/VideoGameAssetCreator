@@ -116,3 +116,50 @@ def test_shine_points_skip_phone_budgets(tmp_path):
     doc = json.loads(out.read_text())
     assert len(doc["points"]) == len(m["faces"]) and doc["lab"] == hairmat.median_lab(
         m, np.ones(len(m["faces"]), dtype=bool), dark_texture()).round(3).tolist()
+
+
+def _unity_stub(tmp_path, monkeypatch, metrics):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(export, "_is_humanoid", lambda sc: False)
+    monkeypatch.setattr(export, "_speed_scale", lambda sc, h: None)
+    monkeypatch.setattr(export, "engine_args", lambda sc: {})
+    monkeypatch.setattr(export, "_write_finger_limits", lambda sc, h: None)
+    monkeypatch.setattr(export, "showcase_sky", lambda: None)
+    return SimpleNamespace(dir=tmp_path, platform="pc_mid", settings=SimpleNamespace(clips_libraries={}),
+                           version=SimpleNamespace(metrics=metrics, files={}))
+
+
+def test_importer_is_told_when_the_hair_shares_the_bodys_textures(tmp_path, monkeypatch):
+    sc = _unity_stub(tmp_path, monkeypatch, {"hair_material": {"ok": True, "source": "shared"}})
+    (tmp_path / "hair_flow.png").write_bytes(b"x")
+    args = export._unity_args(sc, {}, "n")[0]
+    assert args["-vgacHair"] == "on" and args["-vgacHairShared"] == "on"
+
+
+def test_no_hair_list_means_no_layout_and_no_hair_material(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    # a non-humanoid or hairless clean-up writes no hair_shine list
+    prep = SimpleNamespace(metrics={})
+    sc = SimpleNamespace(dir=tmp_path, stage_version=lambda s: prep if s == "prep" else None, lineage_file=lambda *a: None)
+    got = export.shine_inputs(sc, tmp_path / "a.glb", tmp_path / "base.png")
+    assert got == {}
+    look = {"shading": "smooth"}
+    assert "--hair-layout" not in export.pack_args("in.glb", "out", "n", [], "none", ["glb"], look, hair=got or None)
+    args = export._unity_args(_unity_stub(tmp_path, monkeypatch, {}), {}, "n")[0]
+    assert "-vgacHair" not in args and "-vgacHairShared" not in args
+
+
+def test_no_highlight_once_the_shape_changed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    listed = tmp_path / "hair_shine.json"
+    m = plane()
+    points = m["verts"][m["faces"]].mean(axis=1)
+    listed.write_text(json.dumps({"points": (points + 5.0).tolist(), "centres": HAIR_LAB.tolist(), "hair_i": 0, "lab": [0, 0, 0]}))
+    monkeypatch.setattr(export.face, "load_mesh", lambda p: m)
+    sc = SimpleNamespace(dir=tmp_path, stage_version=lambda s: SimpleNamespace(metrics={}) if s == "prep" else None,
+                         lineage_file=lambda *a: listed)
+    assert export.shine_inputs(sc, tmp_path / "a.glb", tmp_path / "base.png") == {}
+    assert not (tmp_path / "hair_layout.json").exists()

@@ -694,6 +694,7 @@ async def run(sc: StageContext, glb: Path, maps: dict[str, Path], rec: dict[str,
                                            int(record.get("seed") or 0), look, flow_files, cutout, None)
             files.update(redo["files"])
             record.update(**redo["measures"])
+            swap["base_color"] = redo["files"].get("base_color") or swap["base_color"]  # the highlight reads the final colour
             await asyncio.to_thread(imaging.glb_replace_images, glb, base_color=redo["files"].get("base_color"),
                                     metallic=redo["files"].get("metallic"), roughness=redo["files"].get("roughness"))
             if redo["files"].get("normal") is not None:

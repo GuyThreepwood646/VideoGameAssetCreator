@@ -1772,6 +1772,8 @@ public static class VgacImport
         var rp = GraphicsSettings.currentRenderPipeline;
         bool urp = !builtin && rp.GetType().Name.Contains("Universal") && !cutoutShader;
         var hairShader = Shader.Find(urp ? HairUrpShaderName : cutoutShader ? HairCutoutShaderName : HairShaderName);
+        // one that does not compile here counts as missing: the body's shader, with the warning below
+        if (hairShader != null && (ShaderUtil.ShaderHasError(hairShader) || !hairShader.isSupported)) hairShader = null;
         Material mat;
         // the hair's own textures, or (shared) the body's
         var pre = a.hairShared ? "" : "hair_";
@@ -1788,7 +1790,7 @@ public static class VgacImport
             if (n) { mat.SetTexture("_BumpMap", n); report.hairTexturesAssigned.Add("normal"); }
             if (o) { mat.SetTexture("_OcclusionMap", o); report.hairTexturesAssigned.Add("ao"); }
             if (m) { mat.SetTexture("_MetallicGlossMap", m); report.hairTexturesAssigned.Add("metallic_smoothness"); }
-            if (f) { mat.SetTexture("_FlowMap", f); report.hairTexturesAssigned.Add("flow"); }
+            if (f) { mat.SetTexture("_FlowMap", f); mat.SetFloat("_HasFlow", 1f); report.hairTexturesAssigned.Add("flow"); }
             // the strand highlight in the hair's own colour family: a warm white for the primary band
             // (shared: the base colour is the whole body's, so the average is taken where the flow map marks hair)
             if (b) mat.SetColor("_SpecColor1", Color.Lerp(Color.white, AverageColour(b, a.hairShared ? f : null), 0.5f));
@@ -1803,10 +1805,10 @@ public static class VgacImport
         else
         {
             if (a.hairShader == "vgac" && urp && hairShader == null)
-                report.warnings.Add("VGAC/HairURP shader not found (Assets/VgacShaders/VgacHairURP.shader); the hair uses the body's shader");
+                report.warnings.Add("VGAC/HairURP shader not found or not compiling (Assets/VgacShaders/VgacHairURP.shader); the hair uses the body's shader");
             if (a.hairShader == "vgac" && builtin && hairShader == null)
-                report.warnings.Add((cutoutShader ? "VGAC/HairCutout shader not found (Assets/VgacShaders/VgacHairCutout.shader)"
-                                                  : "VGAC/Hair shader not found (Assets/VgacShaders/VgacHair.shader)") + "; the hair uses the body's shader");
+                report.warnings.Add((cutoutShader ? "VGAC/HairCutout shader not found or not compiling (Assets/VgacShaders/VgacHairCutout.shader)"
+                                                  : "VGAC/Hair shader not found or not compiling (Assets/VgacShaders/VgacHair.shader)") + "; the hair uses the body's shader");
             var tmp = new Report { normalMap = report.normalMap };
             mat = BuildMaterialFrom(assetDir, pre + "base_color.png", pre + "normal.png", pre + "ao.png", hs, tmp);
             report.hairTexturesAssigned.AddRange(tmp.texturesAssigned);

@@ -32,6 +32,7 @@ Shader "VGAC/HairURP"
         _Shift2 ("Secondary shift (toward the roots)", Range(-1, 1)) = -0.12
         _ShiftNoise ("Shift noise", Range(0, 1)) = 0.35
         _FlowSign ("Flow v sign", Float) = 1
+        _HasFlow ("A flow map is assigned", Float) = 0
         _MetalKeep ("Metal kept in the hair (1 when it shares the body's textures)", Range(0, 1)) = 0
     }
     SubShader
@@ -40,6 +41,17 @@ Shader "VGAC/HairURP"
         PackageRequirements { "com.unity.render-pipelines.universal" }
         Tags { "RenderType" = "Opaque" "Queue" = "Geometry" "RenderPipeline" = "UniversalPipeline" }
         LOD 300
+
+        // one material block for every pass, so the SRP Batcher takes the shader
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+        CBUFFER_START(UnityPerMaterial)
+            float4 _MainTex_ST;
+            half4 _SpecColor1;
+            half _OcclusionStrength, _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2,
+                 _ShiftNoise, _FlowSign, _IsoKeep, _MetalKeep, _HasFlow;
+        CBUFFER_END
+        ENDHLSL
 
         Pass
         {
@@ -54,6 +66,8 @@ Shader "VGAC/HairURP"
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile _ _FORWARD_PLUS  // the same loop under its name before Unity 6.1
+            #pragma multi_compile_fragment _ LOD_FADE_CROSSFADE
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile_fragment _ _SHADOWS_SOFT
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
@@ -64,19 +78,15 @@ Shader "VGAC/HairURP"
             #pragma multi_compile_instancing
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #if defined(LOD_FADE_CROSSFADE)
+                #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/LODCrossFade.hlsl"
+            #endif
 
             TEXTURE2D(_MainTex); SAMPLER(sampler_MainTex);
             TEXTURE2D(_BumpMap); SAMPLER(sampler_BumpMap);
             TEXTURE2D(_OcclusionMap); SAMPLER(sampler_OcclusionMap);
             TEXTURE2D(_MetallicGlossMap); SAMPLER(sampler_MetallicGlossMap);
             TEXTURE2D(_FlowMap); SAMPLER(sampler_FlowMap);
-
-            CBUFFER_START(UnityPerMaterial)
-                float4 _MainTex_ST;
-                half4 _SpecColor1;
-                half _OcclusionStrength, _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2,
-                     _ShiftNoise, _FlowSign, _IsoKeep, _MetalKeep;
-            CBUFFER_END
 
             struct Attributes
             {
@@ -138,12 +148,15 @@ Shader "VGAC/HairURP"
             half4 frag(Varyings i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+            #if defined(LOD_FADE_CROSSFADE)
+                LODFadeCrossFade(i.positionCS);
+            #endif
                 half3 albedo = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, i.uv).rgb;
                 half3 nts = UnpackNormal(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv));
                 half ao = lerp(1.0, SAMPLE_TEXTURE2D(_OcclusionMap, sampler_OcclusionMap, i.uv).g, _OcclusionStrength);
                 half4 ms = SAMPLE_TEXTURE2D(_MetallicGlossMap, sampler_MetallicGlossMap, i.uv);
                 half4 f = SAMPLE_TEXTURE2D(_FlowMap, sampler_FlowMap, i.uv);
-                half hair = f.b;
+                half hair = lerp(1.0, f.b, _HasFlow);
 
                 half3 bitangent = i.tangentWS.w * cross(i.normalWS, i.tangentWS.xyz);
                 half3x3 tbn = half3x3(i.tangentWS.xyz, bitangent, i.normalWS);
@@ -178,10 +191,10 @@ Shader "VGAC/HairURP"
                 float noise = (f.a * 2.0 - 1.0) * _ShiftNoise;
 
                 half3 spec = HairSpec(GetMainLight(input.shadowCoord, i.positionWS, input.shadowMask), T, N, V, albedo, noise);
-            #if defined(_ADDITIONAL_LIGHTS)
+            #if defined(_ADDITIONAL_LIGHTS) || USE_CLUSTER_LIGHT_LOOP || USE_FORWARD_PLUS
                 InputData inputData = input;  // LIGHT_LOOP reads it by this name in Forward+
                 uint count = GetAdditionalLightsCount();
-                #if USE_CLUSTER_LIGHT_LOOP
+                #if USE_CLUSTER_LIGHT_LOOP || USE_FORWARD_PLUS
                 for (uint d0 = 0; d0 < min(URP_FP_DIRECTIONAL_LIGHTS_COUNT, MAX_VISIBLE_LIGHTS); d0++)
                     spec += HairSpec(GetAdditionalLight(d0, i.positionWS, input.shadowMask), T, N, V, albedo, noise);
                 #endif
@@ -196,8 +209,93 @@ Shader "VGAC/HairURP"
             ENDHLSL
         }
 
-        UsePass "Universal Render Pipeline/Lit/ShadowCaster"
-        UsePass "Universal Render Pipeline/Lit/DepthOnly"
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode" = "ShadowCaster" }
+            ZWrite On
+            ColorMask 0
+
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_instancing
+            #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
+            #pragma multi_compile_fragment _ LOD_FADE_CROSSFADE
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/CommonMaterial.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            #if defined(LOD_FADE_CROSSFADE)
+                #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/LODCrossFade.hlsl"
+            #endif
+
+            float3 _LightDirection;
+            float3 _LightPosition;
+
+            struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct Varyings { float4 positionCS : SV_POSITION; };
+
+            Varyings vert(Attributes v)
+            {
+                Varyings o = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(v);
+                float3 p = TransformObjectToWorld(v.positionOS.xyz);
+                float3 n = TransformObjectToWorldNormal(v.normalOS);
+            #if _CASTING_PUNCTUAL_LIGHT_SHADOW
+                float3 dir = normalize(_LightPosition - p);
+            #else
+                float3 dir = _LightDirection;
+            #endif
+                o.positionCS = ApplyShadowClamping(TransformWorldToHClip(ApplyShadowBias(p, n, dir)));
+                return o;
+            }
+
+            half4 frag(Varyings i) : SV_Target
+            {
+            #if defined(LOD_FADE_CROSSFADE)
+                LODFadeCrossFade(i.positionCS);
+            #endif
+                return 0;
+            }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode" = "DepthOnly" }
+            ZWrite On
+            ColorMask R
+
+            HLSLPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fragment _ LOD_FADE_CROSSFADE
+            #if defined(LOD_FADE_CROSSFADE)
+                #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/LODCrossFade.hlsl"
+            #endif
+
+            struct Attributes { float4 positionOS : POSITION; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct Varyings { float4 positionCS : SV_POSITION; UNITY_VERTEX_OUTPUT_STEREO };
+
+            Varyings vert(Attributes v)
+            {
+                Varyings o = (Varyings)0;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                o.positionCS = TransformObjectToHClip(v.positionOS.xyz);
+                return o;
+            }
+
+            half frag(Varyings i) : SV_Target
+            {
+            #if defined(LOD_FADE_CROSSFADE)
+                LODFadeCrossFade(i.positionCS);
+            #endif
+                return i.positionCS.z;
+            }
+            ENDHLSL
+        }
 
         Pass
         {
@@ -209,7 +307,11 @@ Shader "VGAC/HairURP"
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_instancing
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
+            #pragma multi_compile_fragment _ LOD_FADE_CROSSFADE
+            #if defined(LOD_FADE_CROSSFADE)
+                #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/LODCrossFade.hlsl"
+            #endif
 
             struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
             struct Varyings { float4 positionCS : SV_POSITION; float3 normalWS : TEXCOORD0; UNITY_VERTEX_OUTPUT_STEREO };
@@ -226,9 +328,20 @@ Shader "VGAC/HairURP"
 
             half4 frag(Varyings i) : SV_Target
             {
+            #if defined(LOD_FADE_CROSSFADE)
+                LODFadeCrossFade(i.positionCS);
+            #endif
+            #if defined(_GBUFFER_NORMALS_OCT)
+                // octahedral, as URP's own passes write it in this mode
+                float2 oct = PackNormalOctQuadEncode(normalize(i.normalWS));
+                return half4(PackFloat2To888(saturate(oct * 0.5 + 0.5)), 0);
+            #else
                 return half4(NormalizeNormalPerPixel(i.normalWS), 0);
+            #endif
             }
             ENDHLSL
         }
     }
+
+    FallBack "Hidden/Universal Render Pipeline/FallbackError"
 }

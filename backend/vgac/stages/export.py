@@ -767,6 +767,8 @@ def pack_args(src: Any, out_dir: Any, name: str, lods: list[float], pack_mode: s
     elif hair and hair.get("layout"):
         # (no hair_base_color: the hair shares the body's textures, PL-449)
         args += ["--hair-layout", hair["layout"]]
+        if hair.get("shared"):
+            args.append("--hair-shared")
         for flag, key in (("--hair-base-color", "base_color"), ("--hair-normal", "normal"), ("--hair-orm", "orm")):
             if hair.get(key) is not None:
                 args += [flag, hair[key]]
@@ -1051,7 +1053,7 @@ async def _pack(sc: StageContext, params: dict[str, Any], name: str) -> dict[str
     hair_arg = None
     if shared_hair:
         # the body's own maps, so pack.py gives the hair slot a textured material (one image in the file for both)
-        hair_arg = {"layout": hair_in.get("hair_layout"), "base_color": textures.get("base_color"),
+        hair_arg = {"layout": hair_in.get("hair_layout"), "shared": True, "base_color": textures.get("base_color"),
                     "normal": textures.get("normal"), "orm": packs.get("orm")}
     elif hair_in:
         hair_arg = {"layout": hair_in.get("hair_layout"), "base_color": hair_in.get("hair_base_color"),

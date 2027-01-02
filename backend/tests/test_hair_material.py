@@ -186,6 +186,8 @@ def test_pack_args_carry_the_hair_only_when_there_is_one():
     # hair that shares the body's textures (PL-449): the layout alone
     shared = export.pack_args("in.glb", "out", "n", [], "none", ["glb"], look, hair={"layout": "l.json"})
     assert "--hair-layout" in shared and "--hair-base-color" not in shared
+    assert "--hair-shared" not in a
+    assert "--hair-shared" in export.pack_args("in.glb", "out", "n", [], "none", ["glb"], look, hair={"layout": "l.json", "shared": True})
 
 
 def test_hand_off_lists_and_delivers_the_hair_files():

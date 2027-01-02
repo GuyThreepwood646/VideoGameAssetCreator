@@ -37,6 +37,7 @@ Shader "VGAC/Hair"
         _Shift2 ("Secondary shift (toward the roots)", Range(-1, 1)) = -0.12
         _ShiftNoise ("Shift noise", Range(0, 1)) = 0.35
         _FlowSign ("Flow v sign", Float) = 1
+        _HasFlow ("A flow map is assigned", Float) = 0
         _MetalKeep ("Metal kept in the hair (1 when it shares the body's textures)", Range(0, 1)) = 0
     }
     SubShader
@@ -56,7 +57,7 @@ Shader "VGAC/Hair"
         sampler2D _FlowMap;
         half _OcclusionStrength;
         fixed4 _SpecColor1;
-        half _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2, _ShiftNoise, _FlowSign, _IsoKeep, _MetalKeep;
+        half _SpecStrength1, _SpecExp1, _Shift1, _SpecStrength2, _SpecExp2, _Shift2, _ShiftNoise, _FlowSign, _IsoKeep, _MetalKeep, _HasFlow;
 
         struct Input
         {
@@ -143,7 +144,7 @@ Shader "VGAC/Hair"
             // the flow is in the texture's own directions: WorldNormalVector carries a tangent-space vector to world space
             o.Strand = normalize(WorldNormalVector(IN, float3(d.x, d.y, 0.0)) + 1e-5);
             o.Shift = f.a * 2.0 - 1.0;
-            o.Hair = f.b;
+            o.Hair = lerp(1.0, f.b, _HasFlow);  // without a map, all of the material is hair
         }
         ENDCG
     }
