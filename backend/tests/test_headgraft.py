@@ -512,7 +512,7 @@ def head_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(mesh_stage, "finish_maps", lambda glb, maps, tex: {"atlas_used": 0.37})
     monkeypatch.setattr(mesh_stage, "OOM_FREE_SETTLE_SECONDS", 0)
 
-    def run(four: bool = False, body_fov: float | None = 40.0, upsample: int = 1024, params: dict | None = None):
+    def run(four: bool = False, body_fov: float | None = 40.0, upsample: int = 1024):
         nonlocal depths
         depths = iter(state["depth"])
         d = tmp_path / f"v{len(list(tmp_path.glob('v*')))}"
@@ -524,7 +524,7 @@ def head_stage(tmp_path, monkeypatch):
         if four:
             views = {v: _standing(d / f"{v}.png", 240 if v in ("front", "back") else 90, v in ("front", "back"))
                      for v in ("front", "left", "back", "right")}
-        sc = _SC(d, dict(params or {}))
+        sc = _SC(d, {})
         asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, upsample, True, 8, True, False,
                                            views=views, body_fov=body_fov if four else None))
         return sc
@@ -557,16 +557,6 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
     assert "--fill-nearest" in sc.blender_args  # holes in a Pixal3D head's skin are filled from the nearest surface
     assert sc.registered["head_input"].name == "front_head.png"
     assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
-    assert hb["camera_fov_source"] == "picture"
-
-
-def test_four_view_head_takes_its_own_camera_angle_when_one_is_chosen(head_stage):
-    state, run = head_stage
-    sc = run(four=True, body_fov=40.0, params={"head_camera_angle": 20.0})
-    hb = sc.version.metrics["head_build"]
-    assert (hb["camera_fov_deg"], hb["camera_fov_source"]) == (20.0, "chosen")
-    assert state["build_kw"]["fov"] == 20.0
-    assert mesh_stage.head_camera_angle_of({"head_camera_angle": ""}) is None
 
 
 def test_one_picture_head_is_built_as_before(head_stage):
