@@ -37,6 +37,7 @@ from typing import Any, Awaitable, Callable
 import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
 
 from . import face, facemarks, headframe, imaging, lipmarks, modelviews as mv, srcproject as sp
 
@@ -66,6 +67,8 @@ FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no pictu
 QUARTER_MIN_TURN = 30.0             # a placed head picture turned less than this does not stand in for a 45-degree view
 RETRY_TURN = 30.0                   # a three-quarter that fails twice is drawn again turned this far from the front
 GAP_CLAIM, GAP_POWER = 4.0, 3.0      # the front's weight over a failed three-quarter's share of the head
+BLEND_CELLS = 6                     # a bare head's unseen skin is blended from seen skin averaged in cells this many to FILL_REACH_M
+BLEND_END = 3.0                     # ... and fades to nothing at this many reaches from any seen skin (whole up to one less)
 FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
                                     # (wider fades left a faint line on a long-haired temple)
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
@@ -518,6 +521,38 @@ def _fill_nearest(col: np.ndarray, pos: np.ndarray, need: np.ndarray, have: np.n
     ok = np.isfinite(dist)
     col[need[ok]] = col[sub[j[ok]]]
     return int(ok.sum())
+
+
+def _blend_unseen(col: np.ndarray, base: np.ndarray, pos: np.ndarray, seen: np.ndarray, on_head: np.ndarray,
+                  reach: float) -> int:
+    """A bare head's gaps: the share of a texel no view saw takes the weighted colour of the skin around it, not the
+    nearest texel's, which leaves flat blocks with hard edges on skin that has nothing to hide them. col and base (col
+    before any view) are per texel; col is changed. -> the texels filled (under half seen)."""
+    need = np.nonzero((on_head > 0.5) & (seen < 1.0))[0]
+    have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
+    if not len(need) or not len(have):
+        return 0
+    # the seen skin averaged into cells, every one weighing in: only the nearest texels, or a reach limit, leaves a hard edge
+    cell = reach / BLEND_CELLS
+    _, of = np.unique(np.floor(pos[have] / cell).astype(np.int64), axis=0, return_inverse=True)
+    of = of.reshape(-1)
+    count = np.bincount(of)[:, None]
+    at_pos = np.stack([np.bincount(of, pos[have, i]) for i in range(3)], 1) / count
+    tone = np.stack([np.bincount(of, col[have, i]) for i in range(3)], 1) / count
+    around = np.zeros((len(need), 3))
+    nearest = np.zeros(len(need))
+    for lo in range(0, len(need), 256):         # a chunk at a time, every texel against every cell: small, for memory
+        s = slice(lo, lo + 256)
+        d2 = cdist(pos[need[s]], at_pos, "sqeuclidean")
+        nearest[s] = d2.min(1)
+        w = count[:, 0] / (d2 + cell ** 2) ** 3
+        around[s] = w @ tone / w.sum(1)[:, None]
+    far = np.clip(BLEND_END - np.sqrt(nearest) / reach, 0.0, 1.0)     # fades out, well past any gap on a head
+    at = need[far > 0]
+    around, far = around[far > 0], far[far > 0]
+    fade = (1.0 - seen[at]) * far * np.clip(2.0 * on_head[at] - 1.0, 0.0, 1.0)  # nothing at the region's edge
+    col[at] = col[at] + fade[:, None] * (around - base[at])
+    return int((seen[at] < 0.5).sum())
 
 
 # --- the views and their checks --------------------------------------------------------------------------------------
@@ -979,7 +1014,10 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
         col = work_flat[atlas.idx]
         seen = np.clip(down.wsum / FULL_AT, 0, 1)
         n = 0
-        for kind in (hair, ~hair):              # skin from skin, hair from hair: an unseen ear does not take the hair's
+        if not hair.any():
+            base_col = base.reshape(-1, 3)[atlas.idx]
+            n = _blend_unseen(col, base_col, atlas.pos, seen, on_head, FILL_REACH_M / real_scale(mesh))
+        for kind in (hair, ~hair) if hair.any() else ():   # skin from skin, hair from hair: an unseen ear takes no hair
             need = np.nonzero((on_head > 0.5) & (seen < 0.5) & kind)[0]
             have = np.nonzero((on_head > 0.5) & (seen >= 1.0) & kind)[0]
             n += _fill_nearest(col, atlas.pos, need, have, FILL_REACH_M / real_scale(mesh))

@@ -1011,3 +1011,31 @@ def test_the_ears_keep_their_normal_map(neck):
     side = ~hb.face_core(FRAME, pos) & (below > 0.0) & (below < hb.FLAT_SIDE_FADE[0])    # beside the face, above the lobes
     assert side.any() and w[side].max() == 0.0
     assert w[(below > 1.6) & (below < 2.0)].min() > 0.9
+
+
+@pytest.mark.parametrize("reach", [1.0, 0.26, 0.15])
+def test_a_bare_heads_gap_fades_into_the_skin_around_it(reach):
+    """An unseen stretch between two tones blends them, with no step where the views stop, whether the gap is within
+    reach of one side, just under twice the reach, or wider."""
+    x = np.linspace(0.0, 1.0, 20001)
+    pos = np.stack([x, np.zeros_like(x), np.zeros_like(x)], 1)
+    seen = np.clip((np.abs(x - 0.5) - 0.2) / 0.05, 0.0, 1.0)          # none between 0.3 and 0.7, full past 0.25 and 0.75
+    base = np.zeros((20001, 3))
+    tone = np.where(x < 0.5, 0.4, 0.8)[:, None]
+    col = base * (1 - seen[:, None]) + tone * seen[:, None]
+    filled = hb._blend_unseen(col, base, pos, seen, np.ones(20001), reach)
+    assert filled == int((seen < 0.5).sum())
+    assert np.abs(col[200:, 0] - col[:-200, 0]).max() < 0.08           # over each hundredth of the stretch
+    assert col[:, 0].min() > 0.39 and col[:, 0].max() < 0.81
+
+
+def test_a_bare_heads_blend_fades_out_past_any_gap_on_a_head():
+    """Seen skin on one side only: its whole tone well past the reach, the base far beyond, and no step between."""
+    x = np.linspace(0.0, 1.0, 20001)
+    pos = np.stack([x, np.zeros_like(x), np.zeros_like(x)], 1)
+    seen = (x <= 0.1).astype(float)
+    base = np.zeros((20001, 3))
+    col = base + 0.5 * seen[:, None]
+    hb._blend_unseen(col, base, pos, seen, np.ones(20001), 0.2)       # reaches: 1.9 at x=0.48, past 3 from x=0.72
+    assert np.allclose(col[x < 0.48, 0], 0.5) and np.allclose(col[x > 0.72, 0], 0.0)
+    assert np.abs(np.diff(col[:, 0])).max() < 0.005
