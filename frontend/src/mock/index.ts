@@ -1723,6 +1723,22 @@ on('GET', '/api/my-addons/available', () =>
     .filter((f) => !myAddons.some((a) => a.file_name === f.file_name))
     .map((f) => ({ folder: MOCK_ADDON_FOLDER, file_name: f.file_name, path: `${MOCK_ADDON_FOLDER}\\${f.file_name}`, bytes: f.bytes, prefill: f.prefill })),
 )
+// The phone (GET /api/phone): open the mock with ?phone to see it as the owner's phone, with "From the PC" on the upload boxes.
+const mockPhone = () => {
+  if (new URLSearchParams(location.search).has('phone')) sessionStorage.setItem('mock-phone', '1')
+  return sessionStorage.getItem('mock-phone') === '1'
+}
+mockPhone() // remember ?phone from the first page, before the app moves to another address
+on('GET', '/api/phone', () => ({ on: false, address: null, phone_ip: null, port: 8765, found: [], listening: false, error: null, url: null, firewall_command: null, remove_command: '', from_phone: mockPhone() }))
+// Files on the PC for "From the PC" (GET /api/pc-files). Listing only: the mock has no files to send.
+on('GET', '/api/pc-files', (_m, _b, query) => {
+  const path = query.get('path')
+  if (!path) return { roots: ['Desktop', 'Downloads', 'Documents', 'Pictures'].map((name) => ({ name, path: `C:\\Users\\you\\${name}` })) }
+  const now = Math.floor(Date.now() / 1000)
+  return { path, name: path.split('\\').pop(), parent: path.split('\\').length > 4 ? path.slice(0, path.lastIndexOf('\\')) : null, more: false,
+    folders: path.split('\\').length > 4 ? [] : [{ name: 'references', path: `${path}\\references` }],
+    files: [{ name: 'knight_front.png', path: `${path}\\knight_front.png`, bytes: 1_843_200, modified: now - 600 }, { name: 'hero_sketch.jpg', path: `${path}\\hero_sketch.jpg`, bytes: 412_000, modified: now - 86_400 * 3 }] }
+})
 on('GET', '/api/lora-folders', (): LoraFolders => ({ folders: mockFolderStates(), max_folders: 20, restart: [], restart_cards: [], note: 'ComfyUI reads these folders when it starts.' }))
 on('POST', '/api/lora-folders', (_m, body): LoraFolders => {
   const path = String(body.path ?? '').trim()
