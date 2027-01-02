@@ -137,36 +137,57 @@ def test_importer_version_17_with_cutout_arguments():
 # --- binding weights (hairbind.py) -----------------------------------------------------------------------------------
 
 
-def test_nape_share_is_zero_above_the_neck_and_one_a_blend_below():
-    s = hairbind.nape_share([1.60, 1.50, 1.45, 1.40, 1.30], 1.50, 0.10)
-    assert s[0] == 0 and s[1] == 0 and 0 < s[2] < 1 and s[3] == pytest.approx(1.0) and s[4] == 1.0
-    assert abs(s[2] - 0.5) < 1e-9  # smoothstep half way
+def _bind(V, skin_dist, role=None, neck="Neck", chest="Spine2", hips="Hips"):
+    V = np.asarray(V, float)
+    return hairbind.bind_weights(V, np.zeros(len(V)) if role is None else role, 1.5, "Head", neck, chest, hips,
+                                 np.broadcast_to(np.asarray(skin_dist, float), len(V)))
 
 
-def test_bind_weights_head_above_blend_below_for_every_vertex():
-    V = np.array([[0, 0, 1.6], [0, 0.05, 1.45], [0, 0.05, 1.30], [0, 0.1, 1.30]])
-    role = np.array([0, 0, 1, 2])
-    near = [{}, {"Neck": 0.7, "Spine2": 0.3}, {"Spine2": 1.0}, {"Spine2": 1.0}]
-    w, st = hairbind.bind_weights(V, role, 1.5, "Head", near, 0.10)
+def test_bind_weights_head_high_up_chest_below():
+    w, st = _bind([[0, 0, 1.75], [0, 0.05, 1.50], [0, 0.05, 1.30]], 0.0, role=np.array([0, 0, 2]))
     assert w[0] == {"Head": 1.0}
-    assert set(w[1]) == {"Head", "Neck", "Spine2"} and w[1]["Head"] == pytest.approx(0.5)
-    assert sum(w[1].values()) == pytest.approx(1.0)
-    assert w[2] == {"Spine2": 1.0}  # the cap below the blend follows the chest
-    assert w[3] == {"Spine2": 1.0}  # hanging group below the neck joint: the nape blend too (the chain takes over later)
-    assert st["nape_blend_verts"] == 3 and st["groups"] == [0] and st["rest_share"] == 0.25
+    assert w[1] == pytest.approx({"Head": 0.25, "Neck": 0.5, "Spine2": 0.25})  # on the skin half way goes via the neck
+    assert w[2] == pytest.approx({"Spine2": 1.0})
+    assert st["nape_blend_verts"] == 2 and st["groups"] == [0] and st["rest_share"] == pytest.approx(1 / 3, abs=1e-4)
     assert hairbind.bound_share(w, ["Head", "Neck", "Spine2"]) == 1.0
-    assert hairbind.bound_share(w, ["Head"]) == 0.25
+    assert hairbind.bound_share(w, ["Head"]) == pytest.approx(1 / 3, abs=1e-4)
 
 
-def test_bind_weights_without_body_weights_stay_on_the_head():
-    w, st = hairbind.bind_weights(np.array([[0, 0, 1.3]]), np.array([0]), 1.5, "Head", [{}], 0.1)
+def test_hair_hanging_free_bends_over_a_longer_span_than_hair_on_the_skin():
+    free, _ = _bind([[0, 0.2, 1.36]], 0.2)
+    lying, _ = _bind([[0, 0.1, 1.36]], 0.0)
+    assert free[0]["Head"] > 0.1 and "Neck" not in free[0]
+    assert "Head" not in lying[0]
+
+
+def test_waist_length_hair_passes_slowly_to_the_hips():
+    w, _ = _bind([[0, 0.2, 1.2], [0, 0.2, 0.8], [0, 0.2, 0.3]], 0.1)
+    assert w[0] == pytest.approx({"Spine2": 1.0})
+    assert w[1] == pytest.approx({"Spine2": 0.5, "Hips": 0.5})
+    assert w[2] == pytest.approx({"Hips": 1.0})
+
+
+def test_neighbouring_hair_never_jumps_between_bones():
+    """A strip of hair whose distance to the skin flickers from vertex to vertex still changes its weights smoothly."""
+    z = np.linspace(1.75, 0.3, 300)
+    V = np.stack([np.zeros_like(z), np.full_like(z, 0.1), z], axis=1)
+    w, _ = _bind(V, np.where(np.arange(len(z)) % 2, 0.005, 0.08))
+    W = np.array([[x.get(b, 0.0) for b in ("Head", "Neck", "Spine2", "Hips")] for x in w])
+    step = 0.5 * np.abs(np.diff(W, axis=0)).sum(axis=1)
+    assert step.max() < 0.05
+    assert np.allclose(W.sum(axis=1), 1.0)
+
+
+def test_bind_weights_on_a_skeleton_without_a_chest_stay_on_the_head():
+    w, st = _bind([[0, 0, 1.3]], 0.0, neck=None, chest=None, hips=None)
     assert w == [{"Head": 1.0}] and st["nape_blend_verts"] == 0
 
 
-def test_nape_filter_keeps_only_the_nape_bones():
-    roles = {"mixamorig:Neck": "Neck", "mixamorig:LeftArm": "LeftArm", "mixamorig:Spine2": "Spine2"}
-    assert hairbind.nape_filter({"mixamorig:Neck": 0.5, "mixamorig:LeftArm": 0.5}, roles) == {"mixamorig:Neck": 1.0}
-    assert hairbind.nape_filter({"mixamorig:LeftArm": 1.0}, roles) == {}
+def test_even_out_keeps_a_level_field_and_halves_a_flicker():
+    V = np.random.default_rng(5).uniform(0, 0.2, size=(2000, 3))
+    assert np.allclose(hairbind.even_out(V, np.full(len(V), 0.7)), 0.7)
+    flicker = (np.arange(len(V)) % 2).astype(float)
+    assert np.abs(hairbind.even_out(V, flicker) - 0.5).max() < 0.4
 
 
 def test_limit_normalise_keeps_four():
@@ -598,17 +619,6 @@ def test_bend_limit_and_keepout_in_the_bake():
     J = bsprings.simulate(frames, {"rest": REST, "radius": 0.02}, st2, 24, cols, None)["joints"]
     grown = [[(a, b, r + 0.02) for a, b, r in fc] for fc in cols]  # the hair's surface: 2 cm round the centre line
     assert bsprings.deepest_in_shapes(J[-10:], grown[-10:]) < 0.005
-
-
-def test_hair_on_the_skin_follows_the_skin():
-    V = np.array([[0, 0.1, 1.55], [0, 0.2, 1.55], [0, 0.1, 1.40]])
-    skin = [{"Head": 0.6, "Neck": 0.4}, {"Head": 0.6, "Neck": 0.4}, {"Neck": 1.0}]
-    w, st = hairbind.bind_weights(V, np.array([0, 0, 2]), 1.5, "Head", [{}, {}, {"Neck": 1.0}], 0.1,
-                                  skin=skin, skin_dist=np.array([0.01, 0.2, 0.005]))
-    assert w[0] == pytest.approx({"Head": 0.6, "Neck": 0.4})  # on the skin above the joint: the skin's weights
-    assert w[1] == {"Head": 1.0}  # far from the skin: the rule by height
-    assert w[2] == pytest.approx({"Neck": 1.0})
-    assert hairbind.skin_share(0.01) == 1.0 and hairbind.skin_share(0.1) == 0.0
 
 
 def test_library_hair_words_follow_the_style_family():

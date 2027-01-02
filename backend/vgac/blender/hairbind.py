@@ -1,7 +1,7 @@
 """Blender headless: bind the library hair to the skeleton (docs/HAIR-LIBRARY-PLAN.md section 6, rig step).
 
 Run: blender -b --python hairbind.py -- <anim.glb> <out.glb> --hair-mesh <hair_mesh.npz> --report <hair_bind.json>
-     [--hair-parts <hair_parts.json>] [--reference <prep.glb>] [--blend 0.10] [--fps 24]
+     [--hair-parts <hair_parts.json>] [--reference <prep.glb>] [--fps 24]
 Run: blender -b --python hairbind.py -- <prep.glb> <out.glb> --hair-mesh <hair_mesh.npz> --report <hair_join.json>
      --no-skeleton
 
@@ -9,13 +9,15 @@ Runs in the rig step after the moves are made and before the spring bones (stage
 procanim and retarget never see the hair. It builds the object VGAC_Hair from the canonical hair_mesh.npz (verts in
 glTF Y-up metres in the clean-up model's space, tris, corner uv, role 0 rests on the head, 1 the scalp cap, 2+k hang
 group k) with the material VGAC_Hair, parents it to the armature with an Armature modifier and gives it weights:
-- above the neck joint (the Head bone's head): Head 1.0;
-- below it, over `--blend` metres (10 cm), a smooth blend from Head toward the weights of the nearest body vertex
-  held by Neck, Spine2, Spine1 or the shoulders (a data transfer limited to those bones), so hair resting on the nape
-  and shoulders follows them;
-- hang-group vertices: the same rule (Head above the neck joint, the nape blend below it); the spring chains, added
-  next by springs.py, then take them over along the chain. Hair of a hanging group held by the head alone below the
-  neck joint was carried into the neck when the head bowed.
+- by height alone, so that neighbouring strands never take different bones (copying the nearest body vertex's
+  weights did, and the hair tore on fast clips): the Head's share is 1 high on the skull and falls evenly to 0 below
+  the neck joint (the Head bone's head), the rest going to the chest (Spine2);
+- hair lying on the skin takes the short span NEAR_SPAN and gives half of it to the Neck, as the nape under it does;
+  hair hanging free of the skin takes the long span FREE_SPAN, Head to chest, so a tail bends over its length. Which
+  of the two a vertex takes is its distance to the skin, evened out over the hair round it;
+- far down the back the chest's share passes slowly to the hips (LOW_SPAN), so waist-length hair hangs with the body
+  rather than sticking out from a twisting chest;
+- hang-group vertices: the same rule; the spring chains, added next by springs.py, then take them over along the chain.
 The clips are left as they are; the file is written again with the same NLA export as procanim and springs.
 
 With --reference (the clean-up GLB the hair was fitted on) the hair is carried by the same box fit rig_fix used to put
@@ -40,11 +42,17 @@ import numpy as np
 
 HAIR_OBJECT = "VGAC_Hair"
 HAIR_MATERIAL = "VGAC_Hair"
-BLEND_M = 0.10
-SKIN_UP_M = 0.06      # hair follows the skin's weights from the neck joint up to this height above it (then fades)
-SKIN_NEAR_M = 0.02    # hair this close to the skin follows the skin's own weights fully...
-SKIN_REACH_M = 0.06   # ... fading to none at this distance (then the rules by height apply)
-NAPE_ROLES = ("Neck", "Spine2", "Spine1", "LeftShoulder", "RightShoulder")
+# where the Head's share runs from 1 to 0, as metres (above, below) the neck joint
+NEAR_SPAN = (0.10, 0.10)   # hair lying on the skin
+FREE_SPAN = (0.14, 0.30)   # hair hanging free of it: a long soft bend, or a tumbling head tears it
+LOW_SPAN = (0.30, 1.10)    # metres below the neck joint over which the chest's share passes to the hips
+NECK_SHARE = 0.5           # of the near hair's weights, how much follows the head -> neck -> chest chain
+FREE_FROM_M = 0.01         # hair this close to the skin counts as lying on it...
+FREE_AT_M = 0.05           # ... and this far from it as hanging free
+EVEN_M = 0.03              # the grid the on-skin/free measure is evened out over
+NECK_ROLES = ("Neck",)
+CHEST_ROLES = ("Spine2", "Spine1", "Spine")   # the first the skeleton has
+HIPS_ROLES = ("Hips",)
 HEAD_ROLES = ("Head",)
 MAX_INFLUENCES = 4
 
@@ -123,10 +131,40 @@ def smoothstep(e0, e1, x):
     return t * t * (3 - 2 * t)
 
 
-def nape_share(z, neck_z, blend=BLEND_M):
-    """The body's share of a hair vertex's weight: 0 at and above the neck joint, rising smoothly to 1 at `blend`
-    metres below it (Blender z up)."""
-    return smoothstep(0.0, blend, neck_z - np.asarray(z, float))
+def even_out(V, x, cell=EVEN_M):
+    """The values x of the points V averaged over their surroundings: spread to the corners of a grid of `cell` and read
+    back, both trilinearly, so the result changes smoothly in space."""
+    V = np.asarray(V, float).reshape(-1, 3)
+    x = np.asarray(x, float)
+    if not len(V):
+        return x
+    g = (V - V.min(axis=0)) / cell
+    base = np.floor(g).astype(np.int64)
+    f = g - base
+    size = base.max(axis=0) + 2
+    nodes, share = [], []
+    for corner in np.ndindex(2, 2, 2):
+        c = np.array(corner)
+        nodes.append(np.ravel_multi_index((base + c).T, size))
+        share.append(np.prod(np.where(c, f, 1 - f), axis=1))
+    nodes, share = np.stack(nodes, axis=1), np.stack(share, axis=1)
+    _, at = np.unique(nodes, return_inverse=True)
+    at = at.reshape(nodes.shape)
+    total = np.bincount(at.ravel(), weights=share.ravel())
+    value = np.bincount(at.ravel(), weights=(share * x[:, None]).ravel()) / np.maximum(total, 1e-12)
+    return (share * value[at]).sum(axis=1)
+
+
+def free_share(V, skin_dist):
+    """0 for hair lying on the skin, 1 for hair hanging free of it, evened out over the hair round each vertex."""
+    return even_out(V, smoothstep(FREE_FROM_M, FREE_AT_M, skin_dist))
+
+
+def height_share(z, neck_z, span):
+    """The part of the way down from the Head to the chest at height z: 0 at span[0] above the neck joint and higher,
+    1 at span[1] below it and lower (Blender z up)."""
+    up, down = span
+    return np.clip((neck_z + up - np.asarray(z, float)) / (up + down), 0.0, 1.0)
 
 
 def limit_normalise(w, n=MAX_INFLUENCES):
@@ -136,59 +174,38 @@ def limit_normalise(w, n=MAX_INFLUENCES):
     return {b: x / tot for b, x in top} if tot > 0 else {}
 
 
-def skin_share(dist, near=SKIN_NEAR_M, reach=SKIN_REACH_M):
-    """The share of the skin's own weights a hair vertex takes by its distance to the skin: 1 within `near`, falling
-    smoothly to 0 at `reach`. A rig often holds the back of the skull partly by the neck; hair held by the head alone
-    there sinks into the scalp when the head bows, so hair on the skin moves as the skin does."""
-    return 1.0 - smoothstep(near, reach, np.asarray(dist, float))
-
-
-def bind_weights(V, role, neck_z, head, near, blend=BLEND_M, skin=None, skin_dist=None, reach=SKIN_REACH_M):
-    """Weights for the hair's vertices. V (n, 3) Blender space; role (n,) npz roles (2+k hang group); neck_z the
-    Head bone's head height; head the Head bone's name; near: per vertex the nearest body vertex's weights limited to
-    the nape bones ({bone: w}, possibly empty). skin and skin_dist (optional): per vertex the nearest body vertex's
-    weights on the head and nape bones and how far that vertex is; hair lying on the skin round the neck joint
-    (within `reach`) moves as the skin under it does (skin_share), so a bowing head cannot carry it into the neck.
-    -> (weights list of {bone: w}, stats)."""
+def bind_weights(V, role, neck_z, head, neck, chest, hips, skin_dist):
+    """Weights for the hair's vertices. V (n, 3) Blender space; role (n,) npz roles (2+k hang group); neck_z the Head
+    bone's head height; head, neck, chest, hips the bones' names (all but head None when the skeleton has none);
+    skin_dist per vertex the distance to the body. -> (weights list of {bone: w}, stats)."""
     V = np.asarray(V, float)
     role = np.asarray(role)
-    share = nape_share(V[:, 2], neck_z, blend)
-    # only round the neck joint (up to SKIN_UP_M above it, fading out over as much again): higher up the head holds it
-    sshare = (skin_share(skin_dist) * (1.0 - smoothstep(SKIN_UP_M, 2 * SKIN_UP_M, V[:, 2] - neck_z))
-              if skin_dist is not None else np.zeros(len(V)))
+    free = free_share(V, skin_dist)
+    near_t = height_share(V[:, 2], neck_z, NEAR_SPAN)
+    free_t = height_share(V[:, 2], neck_z, FREE_SPAN)
+    low = np.clip((neck_z - LOW_SPAN[0] - V[:, 2]) / (LOW_SPAN[1] - LOW_SPAN[0]), 0.0, 1.0)
     out, blended, rest = [], 0, 0
     for i in range(len(V)):
-        s = float(share[i])
-        nw = near[i] if near is not None and i < len(near) else {}
-        if skin is not None and skin[i] and sshare[i] > 0:
-            # on the skin: the skin's own weights (head and nape bones), blended with the rule by height
-            ws = float(sshare[i])
-            base = {head: 1.0 - s}
-            for b, x in (nw or {}).items():
-                base[b] = base.get(b, 0.0) + s * x
-            if s > 0 and not nw:
-                base = {head: 1.0}
-            w = {}
-            for b, x in base.items():
-                w[b] = w.get(b, 0.0) + (1 - ws) * x
-            for b, x in skin[i].items():
-                w[b] = w.get(b, 0.0) + ws * x
-            w = limit_normalise(w)
-            blended += 1
-            if w.get(head, 0.0) >= 1.0 - 1e-6:
-                rest += 1
-            out.append(w)
-            continue
-        if s > 0 and not nw:
-            s = 0.0  # nothing to blend toward: the head carries it
-        w = {head: 1.0 - s}
-        for b, x in (nw or {}).items():
-            w[b] = w.get(b, 0.0) + s * x
+        w = {head: 1.0}
+        if chest is not None:
+            f, t = float(free[i]), float(near_t[i])
+            to_chest = f * float(free_t[i]) + (1 - f) * t
+            w = {head: 1.0 - to_chest, chest: to_chest}
+            if neck is not None:
+                # part of the near hair goes by way of the neck: half way down it is the Neck's alone
+                via = (1 - f) * NECK_SHARE
+                mid = 1.0 - abs(2 * t - 1.0)
+                w[neck] = via * mid
+                w[head] -= via * min(t, 1 - t)
+                w[chest] -= via * min(t, 1 - t)
+            if hips is not None:
+                w[hips] = w[chest] * float(low[i])
+                w[chest] -= w[hips]
         w = limit_normalise(w)
-        if s > 1e-6:
-            blended += 1
         if w.get(head, 0.0) >= 1.0 - 1e-6:
             rest += 1
+        else:
+            blended += 1
         out.append(w)
     n = max(len(V), 1)
     groups = sorted({int(r) - 2 for r in role if r >= 2})
@@ -202,13 +219,6 @@ def bound_share(weights, bones):
     names = set(bones)
     good = sum(1 for w in weights if w and abs(sum(x for b, x in w.items() if b in names) - 1.0) <= 1e-3)
     return round(good / len(weights), 4)
-
-
-def nape_filter(w, roles_of_bone):
-    """A body vertex's weights kept on the nape bones only, renormalised ({} when it has none of them)."""
-    kept = {b: x for b, x in w.items() if roles_of_bone.get(b) in NAPE_ROLES and x > 0}
-    tot = sum(kept.values())
-    return {b: x / tot for b, x in kept.items()} if tot > 0 else {}
 
 
 def _opt(argv, flag, default=None):
@@ -275,7 +285,6 @@ def main():  # pragma: no cover - runs inside Blender
     npz_path = os.path.abspath(_opt(argv, "--hair-mesh"))
     report_path = os.path.abspath(_opt(argv, "--report"))
     ref_path = _opt(argv, "--reference")
-    blend = float(_opt(argv, "--blend", str(BLEND_M)))
     fps = int(_opt(argv, "--fps", "24"))
     report = {"ok": False}
 
@@ -344,46 +353,15 @@ def main():  # pragma: no cover - runs inside Blender
         finish()
         return
     neck_z = float((AW @ head.head_local).z)
-    gname = {g.index: g.name for g in body.vertex_groups}
-    nape_idx, nape_w = [], []
-    for v in body.data.vertices:
-        w = {gname[g.group]: g.weight for g in v.groups if g.weight > 0 and gname.get(g.group) in roles}
-        nw = nape_filter(w, roles)
-        if nw:
-            nape_idx.append(v.index)
-            nape_w.append(nw)
-    near = [{} for _ in range(len(V))]
-    if nape_idx:
-        kd = KDTree(len(nape_idx))
-        for j, vi in enumerate(nape_idx):
-            kd.insert(Vector(BV[vi]), j)
-        kd.balance()
-        share = nape_share(V[:, 2], neck_z, blend)
-        for i in np.nonzero(share > 0)[0]:
-            _, j, _ = kd.find(Vector(V[i]))
-            near[int(i)] = nape_w[j]
-    # hair lying on the skin round the neck joint: the nearest body vertex's weights on the head and nape bones
-    skin_w = [{} for _ in range(len(V))]
-    skin_d = np.full(len(V), np.inf)
-    head_nape = {b for b, r in roles.items() if r in NAPE_ROLES or r in HEAD_ROLES}
-    kd_all = KDTree(len(BV))
+    neck = next((b.name for r in NECK_ROLES for b in bones if roles[b.name] == r), None)
+    chest = next((b.name for r in CHEST_ROLES for b in bones if roles[b.name] == r), None)
+    kd = KDTree(len(BV))
     for j in range(len(BV)):
-        kd_all.insert(Vector(BV[j]), j)
-    kd_all.balance()
-    body_w = {}
-    for i in range(len(V)):
-        _, j, dist = kd_all.find(Vector(V[i]))
-        if dist is None or dist > SKIN_REACH_M:
-            continue
-        if j not in body_w:
-            vv = body.data.vertices[j]
-            w = {gname[g.group]: g.weight for g in vv.groups if g.weight > 0 and gname.get(g.group) in head_nape}
-            t = sum(w.values())
-            body_w[j] = {b: x / t for b, x in w.items()} if t > 0 else {}
-        skin_w[int(i)] = body_w[j]
-        skin_d[int(i)] = dist
-    weights, stats = bind_weights(V, role, neck_z, head.name, near, blend, skin=skin_w, skin_dist=skin_d)
-    stats["skin_follow_verts"] = int(sum(1 for i in range(len(V)) if skin_w[i] and skin_d[i] < SKIN_REACH_M))
+        kd.insert(Vector(BV[j]), j)
+    kd.balance()
+    skin_d = np.array([kd.find(Vector(p))[2] for p in V])
+    hips = next((b.name for r in HIPS_ROLES for b in bones if roles[b.name] == r), None)
+    weights, stats = bind_weights(V, role, neck_z, head.name, neck, chest, hips, skin_d)
     for i, w in enumerate(weights):
         for b, x in w.items():
             g = hair.vertex_groups.get(b) or hair.vertex_groups.new(name=b)
