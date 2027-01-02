@@ -89,6 +89,46 @@ def test_black_hair_is_hair_and_dark_eye_holes_are_not(ball):
     assert hair[eye].sum() < 0.2 * eye.sum()
 
 
+def test_a_bare_crown_reads_no_hair_and_light_hair_still_does(ball):
+    mesh, atlas = ball
+    y = atlas.pos[:, 1]
+    on_head, real = headframe.head_region(FRAME, atlas.pos), hb.real_scale(mesh)
+    skin, scalp, shade = np.array([0.80, 0.60, 0.50]), np.array([0.68, 0.51, 0.42]), np.array([0.45, 0.35, 0.30])
+    crown, chin = y > EYE_Y + 0.9 * S, y < EYE_Y - 1.5 * S
+
+    def read(col):
+        return hb.hair_texels(atlas, _colour_tex(atlas, col), FRAME, on_head, real)
+
+    # a shaved scalp a little darker than the cheeks, part of it their very colour, and a shaded chin
+    bare = np.where(crown[:, None], scalp, skin)
+    # about a third of the crown the cheeks' very colour (the bald man read 0.37)
+    bare = np.where((crown & (atlas.pos[:, 0] > 0.01))[:, None], skin, bare)
+    assert 0.25 < np.all(bare[crown] == skin, axis=1).mean() < 0.45
+    assert read(np.where(chin[:, None], shade, bare)).sum() == 0
+    # blond hair: as near the skin on average, but none of it skin
+    blond = np.where(crown[:, None], np.array([0.85, 0.66, 0.40]), skin)
+    blond = np.where((crown & (atlas.pos[:, 0] > 0.057))[:, None], skin, blond)     # a little skin showing through
+    assert 0.02 < np.all(blond[crown] == skin, axis=1).mean() < 0.15
+    assert read(blond)[crown & (atlas.pos[:, 0] < 0.05)].mean() > 0.9
+    # dark hair with a bald patch stays hair
+    balding = np.where((crown & (atlas.pos[:, 0] <= 0.02))[:, None], 0.05, skin)
+    assert read(balding)[crown & (atlas.pos[:, 0] < -0.02)].mean() > 0.9
+
+
+def test_a_bare_heads_skin_comes_from_the_picture(ball):
+    mesh, atlas = ball
+    on_head, real = headframe.head_region(FRAME, atlas.pos), hb.real_scale(mesh)
+    skin, drawn = np.array([0.80, 0.60, 0.50]), np.array([0.76, 0.57, 0.47])
+    flat = _colour_tex(atlas, skin)
+    size = 128
+    camera = mv.head_camera(FRAME, 0.0, size=size)
+    pictures = {sp.HEAD_VIEW: hb.HeadPicture(camera, np.full((size, size, 3), drawn), np.ones((size, size), bool))}
+    guide = hb.clean_guide(mesh, atlas, flat, flat, np.zeros(len(atlas.pos), bool), on_head, FRAME, pictures, real)
+    _, ahead, side = hb._in_frame(FRAME, atlas.pos)
+    front = (ahead > 1.2 * S) & (side < 0.8 * S) & (np.abs(atlas.pos[:, 1] - (EYE_Y - 0.7 * S)) < 0.4 * S)
+    assert np.abs(guide.reshape(-1, 3)[atlas.idx][front] - drawn).mean() < 0.01
+
+
 def test_eyes_and_mouth_limits():
     ref = {"eyes": np.array([[10.0, 10.0], [30.0, 10.0]]), "mouth": np.array([20.0, 30.0])}
     at = lambda e, m: {"eyes": ref["eyes"] + [e, 0], "mouth": ref["mouth"] + [m, 0]}

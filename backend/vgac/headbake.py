@@ -70,6 +70,8 @@ FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the hea
                                     # (wider fades left a faint line on a long-haired temple)
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
 HAIR_NEAR = 20.0                    # or this close (Lab) to the pictures' hair colour
+BARE_SEP, BARE_NEAR = 25.0, 10.0   # the crown is bare skin when its colour is this near (Lab) the cheeks', and this share
+BARE_SHARE = 0.2                    # of its texels this near: a shaved scalp reads 14 and 0.37, blond hair 15 and 0.05
 FEATURE_L, EYE_REACH = 22.0, 0.5    # builder texels this dark within this many eye spacings of an eye are the eye, not hair
 HEAD_MATCH_MIN = 0.4                # a side, back or above redraw's head must follow its render's light and dark this well
                                     # (side redraws that turned the head round, face where the back of the hair is, read
@@ -204,7 +206,9 @@ def _in_frame(frame: headframe.HeadFrame, pos: np.ndarray) -> tuple[np.ndarray, 
 
 def hair_texels(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, on_head: np.ndarray, real: float) -> np.ndarray:
     """Per texel: hair, by the builder's own colour. A head texel is hair when its colour is nearer the builder's hair (read
-    at the crown) than its face (read under the eyes), then tidied by a vote of its neighbours."""
+    at the crown) than its face (read under the eyes), then tidied by a vote of its neighbours. A bare crown gives no hair's
+    colour to read: nearer it than the face would then only pick out shading (chin, eye sockets, lips), so no texel is
+    hair."""
     s, eye_y = frame.spacing, frame.eye_y
     pos = atlas.pos
     lab = _lab(builder.reshape(-1, 3)[atlas.idx])
@@ -214,7 +218,9 @@ def hair_texels(atlas: Any, builder: np.ndarray, frame: headframe.HeadFrame, on_
     if not crown.any() or not cheeks.any():
         raise Skip("the head's colours could not be read")
     hair_c, skin_c = np.median(lab[crown], 0), np.median(lab[cheeks], 0)
-    a = np.radians(frame.yaw_deg)
+    if (np.linalg.norm(hair_c - skin_c) < BARE_SEP
+            and (np.linalg.norm(lab[crown] - skin_c, axis=1) < BARE_NEAR).mean() > BARE_SHARE):
+        return np.zeros(len(lab), bool)
     eyes = frame_eyes(frame)
     near_eye = np.minimum(np.linalg.norm(pos - eyes[0], axis=1), np.linalg.norm(pos - eyes[1], axis=1)) < EYE_REACH * s
     raw = ((on_head > 0.3) & (np.linalg.norm(lab - hair_c, axis=1) < np.linalg.norm(lab - skin_c, axis=1))
@@ -483,6 +489,7 @@ def clean_guide(mesh: dict[str, np.ndarray], atlas: Any, painted: np.ndarray, bu
         m = marks(pic)
         if m is not None:
             hair_p &= ~_feature_mask(m, n)
+        hair_p &= bool(hair.any())          # a bare head: its hair colour is its skin's, which every picture may paint
         raster = sp.Raster(mesh, cam)
         p, depth = cam.project(atlas.pos)
         xi, yi = np.clip(p[:, 0].astype(int), 0, n - 1), np.clip(p[:, 1].astype(int), 0, n - 1)
@@ -923,7 +930,7 @@ async def bake(mesh: dict[str, np.ndarray], atlas: Any, base: np.ndarray, hair: 
     skin_ref: np.ndarray | None = None      # the redraws' skin colour, for a view that shows no face
     async def attempt(spec: ViewSpec) -> tuple[np.ndarray | None, mv.Render]:
         render = await asyncio.to_thread(mv.render_view, mesh, work, spec.camera)
-        picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands.",
+        picture, tries = await draw_view(spec, render, draw, "The hair is the same colour all over, smooth, with fine strands." if hair.any() else "",
                                          head_px=None if spec.kind == "face" else await asyncio.to_thread(head_px, render))
         record[spec.name] = {"tries": tries, "used": tries[-1]["seed"] if picture is not None else None}
         return picture, render
