@@ -67,7 +67,8 @@ FILL_REACH_M, FACE_FILL_M = 0.03, 0.04  # unseen texels and face texels no pictu
 QUARTER_MIN_TURN = 30.0             # a placed head picture turned less than this does not stand in for a 45-degree view
 RETRY_TURN = 30.0                   # a three-quarter that fails twice is drawn again turned this far from the front
 GAP_CLAIM, GAP_POWER = 4.0, 3.0      # the front's weight over a failed three-quarter's share of the head
-BLEND_CELLS = 12                    # a bare head's unseen skin is blended from seen skin averaged in cells this many to the reach
+BLEND_CELLS = 6                     # a bare head's unseen skin is blended from seen skin averaged in cells this many to FILL_REACH_M
+BLEND_END = 3.0                     # ... and fades to nothing at this many reaches from any seen skin (whole up to one less)
 FADE_REACH_M, FADE_K = 0.002, 16    # and it fades out over this much of the head where the front stops seeing, or hair starts
                                     # (wider fades left a faint line on a long-haired temple)
 HAIR_L_DARK = 42.0                  # a picture's pixel this dark is hair
@@ -531,7 +532,7 @@ def _blend_unseen(col: np.ndarray, base: np.ndarray, pos: np.ndarray, seen: np.n
     have = np.nonzero((on_head > 0.5) & (seen >= 1.0))[0]
     if not len(need) or not len(have):
         return 0
-    # the seen skin averaged into cells, so that every cell within reach weighs in and not only the nearest side's texels
+    # the seen skin averaged into cells, every one weighing in: only the nearest texels, or a reach limit, leaves a hard edge
     cell = reach / BLEND_CELLS
     _, of = np.unique(np.floor(pos[have] / cell).astype(np.int64), axis=0, return_inverse=True)
     of = of.reshape(-1)
@@ -539,17 +540,17 @@ def _blend_unseen(col: np.ndarray, base: np.ndarray, pos: np.ndarray, seen: np.n
     at_pos = np.stack([np.bincount(of, pos[have, i]) for i in range(3)], 1) / count
     tone = np.stack([np.bincount(of, col[have, i]) for i in range(3)], 1) / count
     around = np.zeros((len(need), 3))
-    total = np.zeros(len(need))
-    for lo in range(0, len(need), 4096):        # a chunk at a time: every texel against every cell
-        s = slice(lo, lo + 4096)
-        d = cdist(pos[need[s]], at_pos)
-        w = np.clip(1.0 - d / reach, 0.0, None) ** 2 / (d ** 2 + cell ** 2) * count[:, 0]
-        total[s] = w.sum(1)
-        around[s] = w @ tone
-    ok = total > 0
-    at = need[ok]
-    around = around[ok] / total[ok, None]
-    fade = (1.0 - seen[at]) * np.clip(2.0 * on_head[at] - 1.0, 0.0, 1.0)    # nothing at the region's edge
+    nearest = np.zeros(len(need))
+    for lo in range(0, len(need), 256):         # a chunk at a time, every texel against every cell: small, for memory
+        s = slice(lo, lo + 256)
+        d2 = cdist(pos[need[s]], at_pos, "sqeuclidean")
+        nearest[s] = d2.min(1)
+        w = count[:, 0] / (d2 + cell ** 2) ** 3
+        around[s] = w @ tone / w.sum(1)[:, None]
+    far = np.clip(BLEND_END - np.sqrt(nearest) / reach, 0.0, 1.0)     # fades out, well past any gap on a head
+    at = need[far > 0]
+    around, far = around[far > 0], far[far > 0]
+    fade = (1.0 - seen[at]) * far * np.clip(2.0 * on_head[at] - 1.0, 0.0, 1.0)  # nothing at the region's edge
     col[at] = col[at] + fade[:, None] * (around - base[at])
     return int((seen[at] < 0.5).sum())
 
