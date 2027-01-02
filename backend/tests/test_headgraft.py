@@ -512,7 +512,7 @@ def head_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(mesh_stage, "finish_maps", lambda glb, maps, tex: {"atlas_used": 0.37})
     monkeypatch.setattr(mesh_stage, "OOM_FREE_SETTLE_SECONDS", 0)
 
-    def run(four: bool = False, body_fov: float | None = 40.0, upsample: int = 1024):
+    def run(four: bool = False, body_fov: float | None = 40.0, upsample: int = 1024, params: dict | None = None):
         nonlocal depths
         depths = iter(state["depth"])
         d = tmp_path / f"v{len(list(tmp_path.glob('v*')))}"
@@ -524,7 +524,7 @@ def head_stage(tmp_path, monkeypatch):
         if four:
             views = {v: _standing(d / f"{v}.png", 240 if v in ("front", "back") else 90, v in ("front", "back"))
                      for v in ("front", "left", "back", "right")}
-        sc = _SC(d, {})
+        sc = _SC(d, dict(params or {}))
         asyncio.run(mesh_stage._head_build(sc, sc.version.params, src, 7, 20000, 2048, upsample, True, 8, True, False,
                                            views=views, body_fov=body_fov if four else None))
         return sc
@@ -557,6 +557,16 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
     assert "--fill-nearest" in sc.blender_args  # holes in a Pixal3D head's skin are filled from the nearest surface
     assert sc.registered["head_input"].name == "front_head.png"
     assert "views" not in hb["crop"] and hb["crop"]["frame_px"] > 0
+    assert hb["camera_fov_source"] == "picture"
+
+
+def test_four_view_head_takes_its_own_camera_angle_when_one_is_chosen(head_stage):
+    state, run = head_stage
+    sc = run(four=True, body_fov=40.0, params={"head_camera_angle": 20.0})
+    hb = sc.version.metrics["head_build"]
+    assert (hb["camera_fov_deg"], hb["camera_fov_source"]) == (20.0, "chosen")
+    assert state["build_kw"]["fov"] == 20.0
+    assert mesh_stage.head_camera_angle_of({"head_camera_angle": ""}) is None
 
 
 def test_one_picture_head_is_built_as_before(head_stage):
@@ -904,6 +914,15 @@ def test_seam_check_passes_a_good_join_beside_an_inner_wall_the_cut_also_crosses
     w_idx = np.where(w_new < nw, w_new + nh, w_new - nw + len(hv2) + nw)
     check = headgraft.seam_check(sv, sf, bv2, b_new, b_first, hv3, np.concatenate([h_idx, w_idx]), nh + nw, (0.0, 0.0))
     assert check["ok"] and check["missed"] == []
+
+
+def test_head_ring_sits_most_of_the_way_up_but_clear_of_the_chin():
+    # cut at 0, chin at 0.1, top-to-chin 1: the ring at HEAD_RING_LIFT of the way up
+    assert np.isclose(headgraft._head_ring(0.0, 0.001, 0.1, 1.0), headgraft.HEAD_RING_LIFT * 0.1)
+    # a short neck (chin 0.02 over the cut): held RING_CHIN_MIN of top-to-chin under the chin
+    assert np.isclose(headgraft._head_ring(0.0, 0.001, 0.02, 1.0), 0.02 - headgraft.RING_CHIN_MIN)
+    # no room at all: never under one edge over the cut
+    assert np.isclose(headgraft._head_ring(0.0, 0.004, 0.005, 1.0), 0.004)
 
 
 def test_fit_lofted_evens_out_a_spike_and_holds_the_range():

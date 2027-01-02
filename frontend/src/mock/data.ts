@@ -334,6 +334,7 @@ export const stages: StageInfo[] = [
       { name: 'hand_edit', label: 'Open the hands first (hands only)', type: 'boolean', default: null, categories: ['humanoid'] },
       { name: 'hand_triangles', label: 'Weighted decimation (more triangles on the hands)', type: 'boolean', default: true, categories: ['humanoid'] },
       { name: 'head_crop', label: 'Head crop (share of the height)', type: 'number', min: 0.18, max: 0.4, step: 0.02, default: null },
+      { name: 'head_camera_angle', label: 'Head build camera angle (degrees)', type: 'number', min: 1, max: 170, step: 0.5, default: null },
       { name: 'seed', label: 'Seed', type: 'integer', min: 0, max: 2147483647, step: 1, default: 5 },
       { name: 'remesh', label: 'Remesh to watertight', type: 'boolean', default: true },
       // 3.9: seam space around texture pieces; Advanced (not in SIMPLE_PARAMS), empty means automatic.

@@ -575,6 +575,10 @@ export type PhoneState = {
   remove_command: string
   from_phone: boolean
 }
+// Files on this PC for the phone's upload boxes (backend pc_files.py): the person's Desktop, Downloads, Documents and Pictures.
+export type PcFolder = { name: string; path: string }
+export type PcFile = { name: string; path: string; bytes: number; modified: number }
+export type PcListing = { roots?: PcFolder[]; path?: string; name?: string; parent?: string | null; folders?: PcFolder[]; files?: PcFile[]; more?: boolean }
 export type LoraFolders = { folders: LoraFolderState[]; max_folders: number; restart: LoraRestartNote[]; restart_cards: string[]; note: string; message?: string; added?: string; removed?: string }
 
 // Your LoRAs for the picture-edit uses (picture_loras.py). Each use has its own choice; a LoRA is for picture edits when its stage is edit.
@@ -1284,6 +1288,15 @@ export const api = {
   availableAddons: () => get<AvailableAddon[]>('/api/my-addons/available'),
   loraFolders: () => get<LoraFolders>('/api/lora-folders'),
   phone: () => get<PhoneState>('/api/phone'),
+  pcFiles: (path?: string, kinds?: string[]) =>
+    get<PcListing>(`/api/pc-files?${new URLSearchParams({ ...(path ? { path } : {}), ...(kinds?.length ? { kinds: kinds.join(',') } : {}) })}`),
+  // Fetch a file from the PC and wrap it as a File, so it goes to the same upload as a file chosen on this device.
+  pcFile: async (f: PcFile): Promise<File> => {
+    const res = await fetch(`/api/pc-files/file?${new URLSearchParams({ path: f.path })}`)
+    if (!res.ok) throw new ApiError(res.status, 'That file could not be read from the PC. It may have been moved or removed.', null)
+    const blob = await res.blob()
+    return new File([blob], f.name, { type: blob.type, lastModified: f.modified * 1000 })
+  },
   savePhone: (body: { on: boolean; address: string | null; phone_ip: string | null }) => put<PhoneState>('/api/phone', body),
   addLoraFolder: (path: string) => post<LoraFolders>('/api/lora-folders', { path }),
   removeLoraFolder: (path: string) => post<LoraFolders>('/api/lora-folders/remove', { path }),
