@@ -92,6 +92,7 @@ LOFT_UV_DOT = 0.002  # ... which then reads a triangle this wide round one corne
 LOFT_UV_JUMP = 0.05  # ... a triangle whose corners read texture further apart than this crosses a seam in the texture
 GAIN_RANGE = (0.75, 1.33)  # the head's skin colour is scaled by at most this, per channel
 STRIP_TONE_RANGE = (0.6, 1.6)  # open neck: the body's neck toned toward the head's skin by at most these factors
+STRIP_TONE_FRONT = (30.0, 90.0)  # ... none within the first angle (degrees) of the front, fully past the second
 NECK_ROWS, NECK_COLS = 16, 72  # the body's old neck read round its axis for the head's neck: heights by slices
 TIDY_SMALL = 60  # triangles: smaller loose pieces and holes the cut leaves are tidied away
 HEAD_SHARE_MAX = 0.3  # the head's share of the packed texture area, at most
@@ -1242,7 +1243,8 @@ def _loft(pb: np.ndarray, ph: np.ndarray, sb: np.ndarray, sh: np.ndarray, axis: 
     Rows about one edge apart. Round the neck its middle rows are evened out (the rings' own small ins and outs fade
     toward the middle), so the cross-section follows the two rings' own widths front to back and side to side. The
     rings themselves are zipped to the first and last rows. uv_at(angles, row shares) gives each row and column its
-    texture position (the head's throat just over its ring, or on an open neck the body's own neck); None when it has none (then so is the loft)."""
+    texture position (the head's throat just over its ring, or on an open neck the body's own neck); None when it has
+    none (then so is the loft)."""
     n = max(len(pb), len(ph), 24)
     th = (np.arange(n) + 0.5) / n * 2 * np.pi - np.pi
 
@@ -2012,7 +2014,8 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
     def tone_strip(b_img: np.ndarray, h_img: np.ndarray) -> np.ndarray:
         # an open neck's strip reads the body's old neck: those texels are toned toward the head's skin just over its
         # ring (per slice round the neck, keeping their own shading), none at the body's ring and fully at the head's,
-        # so no band shows where the body's skin meets the head's
+        # so no band shows where the body's skin meets the head's. Not at the front of the throat: over the ring there
+        # is the underside of the jaw, in shadow, and toned toward it the throat showed a dark band under the jaw
         band = ring_h - cut
         hcol = _neck_colour(hv2, hk, huv2, h_img, ring_h + 0.25 * gap, ring_h + 1.5 * gap, axis)
         bcol = _neck_colour(bv, old_neck, buv, b_img, ring_h - 1.5 * gap, ring_h - 0.25 * gap, axis)
@@ -2020,6 +2023,11 @@ def graft(body_glb: Path, body_maps: dict[str, Path], head_glb: Path, head_maps:
             return b_img
         g = np.median(hcol[1], axis=0) / np.maximum(np.median(bcol[1], axis=0), 1e-4)  # (NECK_COLS, 3)
         g = np.clip(_round_smooth(g.T, 2.0).T, *STRIP_TONE_RANGE)
+        mid = -np.pi + (np.arange(NECK_COLS) + 0.5) * 2 * np.pi / NECK_COLS  # each slice's angle, as _bin_of counts
+        fwd = np.arctan2(np.sign(kb["tip_z"] - axis[1]), 0.0)  # the front, as an angle round the axis (z over x)
+        off = np.degrees(np.abs(np.angle(np.exp(1j * (mid - fwd)))))
+        lo_, hi_ = STRIP_TONE_FRONT
+        g = 1.0 + (1.0 - _fade((off - lo_) / (hi_ - lo_)))[:, None] * (g - 1.0)
         rows, cols, own, bary = _texels(buv, old_neck, b_img.shape[0])
         if not len(rows):
             return b_img
