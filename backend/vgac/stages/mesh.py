@@ -639,8 +639,10 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
         if views is not None:
             names = {v: await sc.stage_input(p, f"vgac_{sc.version.id[:8]}_head_in_{v}.png") for v, p in cv["views"].items()}
             name = names["front"]
-            fov = headgraft.head_fov(body_fov, cv["frame_px"], cv["body_frame_px"])
-            rec.update(builder="pixal3d", camera_fov_deg=fov, body_fov_deg=body_fov)
+            chosen = head_camera_angle_of(sc.version.params)
+            fov = chosen if chosen is not None else headgraft.head_fov(body_fov, cv["frame_px"], cv["body_frame_px"])
+            rec.update(builder="pixal3d", camera_fov_deg=fov, body_fov_deg=body_fov,
+                       camera_fov_source="chosen" if chosen is not None else "picture")
         else:
             name = await sc.stage_input(head_input, f"vgac_{sc.version.id[:8]}_head_in.png")
         # No target (no platform limit) leaves the head's build whole too; the 2000 floor is for a counted target only.
@@ -846,6 +848,12 @@ def lightness_step1(sc: Any) -> Path | None:
 def camera_angle_of(params: dict[str, Any] | None) -> float | None:
     """The version's Pixal3D camera angle in degrees, or None for the front picture's own estimate."""
     v = (params or {}).get("camera_angle")
+    return None if v in (None, "") else float(v)
+
+
+def head_camera_angle_of(params: dict[str, Any] | None) -> float | None:
+    """The version's head-build camera angle in degrees (four-view head build), or None for the body's narrowed."""
+    v = (params or {}).get("head_camera_angle")
     return None if v in (None, "") else float(v)
 
 
