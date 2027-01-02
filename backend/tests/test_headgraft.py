@@ -906,6 +906,15 @@ def test_seam_check_passes_a_good_join_beside_an_inner_wall_the_cut_also_crosses
     assert check["ok"] and check["missed"] == []
 
 
+def test_head_ring_sits_most_of_the_way_up_but_clear_of_the_chin():
+    # cut at 0, chin at 0.1, top-to-chin 1: the ring at HEAD_RING_LIFT of the way up
+    assert np.isclose(headgraft._head_ring(0.0, 0.001, 0.1, 1.0), headgraft.HEAD_RING_LIFT * 0.1)
+    # a short neck (chin 0.02 over the cut): held RING_CHIN_MIN of top-to-chin under the chin
+    assert np.isclose(headgraft._head_ring(0.0, 0.001, 0.02, 1.0), 0.02 - headgraft.RING_CHIN_MIN)
+    # no room at all: never under one edge over the cut
+    assert np.isclose(headgraft._head_ring(0.0, 0.004, 0.005, 1.0), 0.004)
+
+
 def test_fit_lofted_evens_out_a_spike_and_holds_the_range():
     a = np.linspace(-np.pi, np.pi, 80, endpoint=False)
     q = np.ones_like(a)
