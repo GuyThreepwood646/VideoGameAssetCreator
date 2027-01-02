@@ -33,6 +33,7 @@ import { categoryLabel, useRefData } from '../refdata'
 import { useConfirm } from '../components/Confirm'
 import { FaceMattersTick } from '../components/FaceMattersTick'
 import { useBusyDelete } from '../components/useBusyDelete'
+import { PcFileButton } from '../components/PcFileButton'
 
 // Shown as soon as Repeating surface is chosen, so nobody picks it for a rock or a bush and is surprised by a flat swatch.
 const MATERIAL_NOTE = `${CATEGORY_HELP.material.meaning} ${CATEGORY_HELP.material.why}`
@@ -873,6 +874,9 @@ function CreateAssetForm({ project, assets, folders }: { project: Project; asset
             <Info term="term.own_model" />
           </span>
           <input type="file" accept={MODEL_KINDS.join(',')} onChange={(e) => setModelFile(e.target.files?.[0] ?? null)} />
+          <span className="row-gap">
+            <PcFileButton kinds={MODEL_KINDS} what="model" onFile={setModelFile} />
+          </span>
           <span className="field-hint">
             GLB, glTF, FBX or OBJ, up to {MODEL_MAX_MB} MB; for an OBJ, or a model whose pictures are separate files, a zip with all of them. The asset opens on step 3 while Blender reads it, and steps 1 and 2 get pictures of it. Autopilot does not start: start it from step 3 once your model is in.
           </span>

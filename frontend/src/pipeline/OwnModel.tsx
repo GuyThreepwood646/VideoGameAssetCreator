@@ -5,6 +5,7 @@
 import { useRef, useState } from 'react'
 import { api, MODEL_KINDS, MODEL_MAX_MB, versionsOf, type Asset, type Version, settingsOf } from '../api'
 import { Info } from '../components/Info'
+import { PcFileButton } from '../components/PcFileButton'
 
 type Act = (fn: () => Promise<unknown>) => Promise<void> | void
 
@@ -61,6 +62,9 @@ export function OwnModel({ asset, busy, act, onCreated }: { asset: Asset; busy: 
               onChange={(e) => pick(e.target.files?.[0] ?? null)}
               aria-describedby="own-model-hint"
             />
+            <span className="row-gap">
+              <PcFileButton kinds={MODEL_KINDS} what="model" disabled={busy} onFile={pick} />
+            </span>
           </label>
           <div id="own-model-hint" className="muted small">
             GLB, glTF, FBX or OBJ, up to {MODEL_MAX_MB} MB. For an OBJ, or an FBX or glTF whose pictures are separate files, put the model and its pictures in one zip. The parts are joined into one model and its colours go into one set of texture maps; a skeleton is set aside (step 5 rigs it again).

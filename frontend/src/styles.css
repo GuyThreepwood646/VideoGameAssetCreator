@@ -5870,3 +5870,34 @@ textarea::placeholder {
 
 /* The phone panel's firewall command: long, so it wraps (components/PhonePanel.tsx). */
 .phone-command { white-space: pre-wrap; word-break: break-all; user-select: all; }
+
+/* "From the PC" on the phone (components/PcFileButton.tsx) */
+.pc-files {
+  width: 560px;
+  max-width: calc(100vw - 32px);
+}
+.pc-files-where {
+  overflow-wrap: anywhere;
+}
+.pc-files-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pc-files-row {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pc-files-row.folder span::after {
+  content: ' /';
+  color: var(--muted);
+}
