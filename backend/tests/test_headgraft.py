@@ -1039,3 +1039,18 @@ def test_neck_check_fails_a_long_open_edge_in_the_neck_band_and_passes_a_small_g
     # the same hole above the band is not the neck's
     assert headgraft.neck_check(v, torn, (0.0, 0.0), 0.65, 0.9, 3.0)["ok"]
     assert "neck" in headgraft.REASONS
+
+
+def test_neck_check_leaves_out_the_open_edge_of_a_hidden_inner_wall():
+    # a closed double shell cut open: the skin joined through the band, and just inside it an inner wall (facing the
+    # axis) that ends in the band with an open edge all round
+    v, _, f = _tube(36, 10, 1.0, 0.0, 1.0)
+    vi, _, fi = _tube(36, 5, 0.97, 0.5, 1.0)
+    fi = fi[:, ::-1] + len(v)
+    both = np.concatenate([f, fi])
+    check = headgraft.neck_check(np.concatenate([v, vi]), both, (0.0, 0.0), 0.3, 0.7, 3.0)
+    assert check["ok"] and check["inner"] and check["inner"][0] >= headgraft.LOOP_MAX
+    # the same wall facing out (a torn hem standing in the band) still fails
+    outward = np.concatenate([f, fi[:, ::-1]])
+    check = headgraft.neck_check(np.concatenate([v, vi]), outward, (0.0, 0.0), 0.3, 0.7, 3.0)
+    assert not check["ok"] and check["loops"][0] >= headgraft.LOOP_MAX

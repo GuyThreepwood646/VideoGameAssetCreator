@@ -924,15 +924,16 @@ def _ring_faces(verts: np.ndarray, faces: np.ndarray, cand: np.ndarray, axis: tu
     return got & ~far
 
 
-def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
-    """The open edge loops of a mesh (vertices welded by position): (welded positions, open edges) per connected run of
-    open edges, most edges first (loops touching at a corner count as one)."""
+def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[tuple[np.ndarray, int, np.ndarray]]:
+    """The open edge loops of a mesh (vertices welded by position): (welded positions, open edges, the face of each
+    open edge) per connected run of open edges, most edges first (loops touching at a corner count as one)."""
     _, inv = np.unique(np.round(verts, 7), axis=0, return_inverse=True)
     inv = inv.reshape(-1)
     f = inv[faces]
     e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
-    u, cnt = np.unique(e, axis=0, return_counts=True)
+    u, first, cnt = np.unique(e, axis=0, return_index=True, return_counts=True)
     one = u[cnt == 1]
+    one_face = first[cnt == 1] % len(faces)
     if not len(one):
         return []
     pos = np.zeros((inv.max() + 1, 3))
@@ -952,7 +953,7 @@ def _open_loops(verts: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
     ends = np.unique(one)
     roots = np.array([find(x) for x in ends])
     edge_root = np.array([find(a) for a in one[:, 0]])
-    loops = [(pos[ends[roots == g]], int((edge_root == g).sum())) for g in np.unique(roots)]
+    loops = [(pos[ends[roots == g]], int((edge_root == g).sum()), one_face[edge_root == g]) for g in np.unique(roots)]
     return sorted(loops, key=lambda x: x[1], reverse=True)
 
 
@@ -964,13 +965,17 @@ def neck_check(verts: np.ndarray, faces: np.ndarray, axis: tuple[float, float], 
     ring that was missed (the Blender join capped it flat: a fin) or a torn-off piece of the head build's neck.
     Any long open edge there counts, not only ones at the ring: where long hair or a collar of the head build is cut
     off in the band its hem shows torn (the ranger's long hair did), and the body's own head is the better result.
-    Returns {ok, loops (open edges of the failing loops)}."""
-    bad = []
-    for lp, n in _open_loops(verts, faces):
+    A loop whose faces mostly face the axis is left out: a four-view head build is a closed double shell, its inner
+    wall just inside the skin, and cut open at the neck that wall's edge is open; nobody sees it, and the join drops
+    it with the other hidden faces. Returns {ok, loops (open edges of the failing loops), inner (of the loops left
+    out)}."""
+    bad, inner = [], []
+    out = _facing_out(verts, faces, axis)
+    for lp, n, fi in _open_loops(verts, faces):
         inb = (lp[:, 1] > lo - 1e-9) & (lp[:, 1] < hi) & (np.hypot(lp[:, 0] - axis[0], lp[:, 2] - axis[1]) < near)
         if n >= LOOP_MAX and inb.mean() > 0.5:
-            bad.append(n)
-    return {"ok": not bad, "loops": bad}
+            (bad if out[fi].mean() >= 0.5 else inner).append(n)
+    return {"ok": not bad, "loops": bad, "inner": inner}
 
 
 def _turned_neck(faces: np.ndarray, ring: np.ndarray, out: np.ndarray, layer: np.ndarray,
