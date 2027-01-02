@@ -816,6 +816,24 @@ def _closed_band(bv2, b_new, hv2, h_new, sv, sf, open_edges):
     return (counts <= 2).all() and (counts == 1).sum() == open_edges
 
 
+def test_loft_on_an_open_neck_reads_the_bodys_own_neck_at_each_rows_height():
+    bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, 40)
+    # the body's old neck where the strip stands, its texture running up it (v from 0.2 at 0.5 to 0.3 at 1.4: a
+    # neck's piece of a body's texture is small)
+    ov, ouv, of = _tube(48, 17, 0.97, 0.5, 1.4)
+    ouv = np.stack([0.2 + 0.1 * ouv[:, 0], 0.2 + 0.1 * ouv[:, 1]], axis=1)
+    sv, suv, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1, None,
+                                    (ov, ouv, of))
+    assert _closed_band(bv2, b_new, hv2, h_new, sv, sf, 80)
+    want = 0.2 + 0.1 * (sv[:, 1] - 0.5) / 0.9
+    err = np.abs(suv[:, 1] - want)
+    # each position read at its own height (a triangle across the texture's own seam reads round one corner)
+    assert np.median(err) < 0.001 and (err < 0.002).mean() > 0.95
+    t = suv[sf]
+    area = np.abs((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1]))
+    assert np.median(area) > 1e-6  # each triangle reads its own piece of the neck, not a thin band stretched
+
+
 @pytest.mark.parametrize("n_head", [40, 23])
 def test_loft_joins_the_rings_without_twist_in_evenly_spaced_rows(n_head):
     bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, n_head)
