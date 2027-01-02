@@ -562,7 +562,7 @@ def test_four_view_head_is_built_from_the_four_crops_and_joined_in_the_body_fram
 
 def test_four_view_head_takes_its_own_camera_angle_when_one_is_chosen(head_stage):
     state, run = head_stage
-    sc = run(four=True, body_fov=40.0, params={"head_camera_angle": "20"})
+    sc = run(four=True, body_fov=40.0, params={"head_camera_angle": 20.0})
     hb = sc.version.metrics["head_build"]
     assert (hb["camera_fov_deg"], hb["camera_fov_source"]) == (20.0, "chosen")
     assert state["build_kw"]["fov"] == 20.0

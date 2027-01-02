@@ -599,8 +599,8 @@ async def _shape_gate(sc: StageContext, kept: dict[str, Any], build_again, tries
 # --- The head built on its own (vgac/headgraft.py, docs/HEAD-BUILD-PLAN.md) -------------------------------------
 # On the bald route for people, a second build from a head-and-shoulders crop of the bald picture gives the face real
 # brows, eyes, nose and lips; with the four-view builder, a second Pixal3D build from the four side views cropped to the
-# head at one scale (the camera angle narrowed to the crop), hair and all. Either is joined to the body at the neck and
-# the two textures are baked into one
+# head at one scale (the camera angle narrowed to the crop, or head_camera_angle when chosen), hair and all. Either is
+# joined to the body at the neck and the two textures are baked into one
 # (blender/headjoin.py), so the model that leaves this step is one mesh with one texture, as before. Any failure keeps
 # the body's own head (files as built) and records why; the body build is kept in body/ when the join is used.
 HEAD_DIR = "head"
@@ -611,7 +611,8 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
                       remesh: bool, padding: int, keep_normal: bool, tex_steps: int = DEFAULT_TEX_STEPS,
                       views: dict[str, Path] | None = None, body_fov: float | None = None) -> None:
     """views: the four side views of a four-view build (the head is built from them cropped, with the same builder);
-    body_fov: that build's camera angle, narrowed for the head crop (None: the head crop's own estimate)."""
+    body_fov: that build's camera angle, narrowed for the head crop unless head_camera_angle is chosen (None: the head
+    crop's own estimate)."""
     from ..jobs import JobCancelled
 
     t0 = time.time()
@@ -639,7 +640,7 @@ async def _head_build(sc: StageContext, params: dict[str, Any], src: Path, seed:
         if views is not None:
             names = {v: await sc.stage_input(p, f"vgac_{sc.version.id[:8]}_head_in_{v}.png") for v, p in cv["views"].items()}
             name = names["front"]
-            chosen = head_camera_angle_of(sc.version.params)
+            chosen = head_camera_angle_of(params)
             fov = chosen if chosen is not None else headgraft.head_fov(body_fov, cv["frame_px"], cv["body_frame_px"])
             rec.update(builder="pixal3d", camera_fov_deg=fov, body_fov_deg=body_fov,
                        camera_fov_source="chosen" if chosen is not None else "picture")
