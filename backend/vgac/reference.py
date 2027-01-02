@@ -149,6 +149,9 @@ STAGE_SCHEMAS: dict[str, list[dict[str, Any]]] = {
                description="With hair from the library or the four-view builder: a second build from close crops of the head, joined at the neck; about 5 minutes more. Off when empty"),
         _param("head_crop", "number", None, min=0.18, max=0.4, step=0.02, categories=["humanoid"], label="Head crop (share of the height)",
                description="How much of the figure, from the top, the head build sees; 0.26 when empty"),
+        _param("head_camera_angle", "number", None, min=1.0, max=170.0, step=0.5, categories=["humanoid"],
+               label="Head build camera angle (degrees)",
+               description="Four-view head build only: the camera angle its crops are taken as seen with; empty narrows the body build's angle to the crop"),
         # Hands redrawn before the build (docs/HANDS-PLAN.md, phase 0: the only change that gave the build separate fingers).
         _param("hand_edit", "boolean", None, categories=["humanoid"], label="Open the hands first (hands only)",
                description="The picture the build starts from is edited once so each hand is open, back toward the camera, fingers straight and slightly apart; the build then resolves separate fingers. Skipped when the side views step already made a pose_ready picture. One more picture edit (about a minute); off when empty"),

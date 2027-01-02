@@ -113,6 +113,9 @@ PARAM_HELP: dict[str, dict[str, Any]] = {
     "head_crop": {"simple": False, "help": {"meaning": "Head crop: how much of the figure, from the top, the head build sees.",
                                             "why": "Smaller crops give the face more detail; a crop that is too tight can come out flat, so it is built again once and otherwise the body's own head is kept.",
                                             "technical": "Share of the figure's height, 0.18 to 0.4 (default 0.26)"}},
+    "head_camera_angle": {"simple": False, "help": {"meaning": "For the head built on its own from the four sides: how wide the camera's view is taken to be in the head crops, in degrees. Empty narrows the whole figure's angle to the crop.",
+                                                    "why": "The narrowed angle can be very small; a wider one such as 20 may give a truer jaw and chin. Try it as a second version and keep the better one.",
+                                                    "technical": "Pixal3DMultiViewConditioning fov of the head build; empty is headgraft.head_fov (the body build's angle narrowed by the crop's share of the frame)"}},
     # The lighter hand fix of the 3D step; the side views step's pose_ready already does it (and the build skips it then).
     "hand_edit": {"simple": False, "help": {"meaning": "Redraws only the hands in the picture the 3D model is built from, open with the fingers apart, so the model gets separate fingers; the pose and anything held are meant to stay. Not needed when Pose for 3D first was on in step 2, and leave it off for claws or robot hands, which it can turn into human hands.",
                                             "why": "Use it when step 2 was made without Pose for 3D first and the hands came out as mittens. It changes less than Pose for 3D first, and adds about a minute. Tried on two characters so far.",
