@@ -792,36 +792,98 @@ def test_strip_closes_the_gap_between_two_rings_of_different_counts():
     assert ring_lo < ring_hi
 
 
-def test_strip_with_a_patch_and_a_sink_runs_the_neck_down_inside_the_body_ring():
-    bv, buv, bf = _tube(40, 4, 1.0, 0.0, 1.0)
-    hv, huv, hf = _tube(23, 4, 0.9, 0.9, 2.0, centre=(0.05, 0.0))
+def _rings(n_body: int, n_head: int, head_radius: float = 0.9):
+    """A body tube cut at 0.6 (kept under) and a head tube cut at 1.3 (kept over): the split pieces the loft joins."""
+    bv, buv, bf = _tube(n_body, 4, 1.0, 0.0, 1.0)
+    hv, huv, hf = _tube(n_head, 8, head_radius, 0.9, 2.0, centre=(0.03, 0.0))
     cb = (bv[bf][:, :, 1].min(axis=1) < 0.6) & (bv[bf][:, :, 1].max(axis=1) > 0.6)
     ch = (hv[hf][:, :, 1].min(axis=1) < 1.3) & (hv[hf][:, :, 1].max(axis=1) > 1.3)
-    bv2, buv2, b_new, b_par = headgraft._split(bv, buv, bf[cb], 0.6, keep_above=False)
-    hv2, _, h_new, _ = headgraft._split(hv, huv, hf[ch], 1.3, keep_above=True)
-    patch = np.array([[0.6, 0.6], [0.7, 0.6], [0.6, 0.7]])
-    sv, suv, sf = headgraft._strip(bv2, buv2, b_new, bf[cb][b_par], len(bv), hv2, h_new, len(hv), (0.0, 0.0),
-                                   patch, 0.4)
-    assert len(sf) == (2 * 23 + 2 * 23) + (2 * 40 + 2 * 23)  # the tube down, then the funnel out to the body ring
-    tri_uv = suv[sf]
-    assert np.allclose(tri_uv, patch[None])  # every triangle reads the one patch, corner for corner
-    low = sv[:, 1] < 0.6 - 1e-6
-    assert low.any() and np.isclose(sv[low, 1], 0.4).all()
-    assert (np.hypot(sv[low, 0], sv[low, 2]) <= headgraft.SINK_INSIDE * 1.0 + 1e-6).all()
-    tri = sv[sf]
-    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    c = tri.mean(axis=1)
-    tube = np.arange(len(sf)) < 2 * 23 + 2 * 23
-    assert ((n[tube, 0] * c[tube, 0] + n[tube, 2] * c[tube, 2]) > 0).all()  # the tube faces out
-    assert (n[~tube, 1] > 0).all()  # the funnel faces up, out of the collar
-    # closed by position with both rings' cut edges
+    bv2, _, b_new, _ = headgraft._split(bv, buv, bf[cb], 0.6, keep_above=False)
+    hv2, huv2, h_new, _ = headgraft._split(hv, huv, hf[ch], 1.3, keep_above=True)
+    above = hf[~ch & (hv[hf][:, :, 1].min(axis=1) >= 1.3)]
+    return bv2, b_new, len(bv), hv2, huv2, h_new, len(hv), np.concatenate([above, h_new])
+
+
+def _closed_band(bv2, b_new, hv2, h_new, sv, sf):
     allv = np.concatenate([bv2, hv2, sv])
     faces = np.concatenate([b_new, h_new + len(bv2), sf + len(bv2) + len(hv2)])
     _, w = np.unique(np.round(allv * 1e9), axis=0, return_inverse=True)
     w = w.reshape(-1)[faces]
     e = np.sort(np.concatenate([w[:, [0, 1]], w[:, [1, 2]], w[:, [2, 0]]]), axis=1)
     _, counts = np.unique(e, axis=0, return_counts=True)
-    assert (counts <= 2).all()
+    return (counts <= 2).all()
+
+
+@pytest.mark.parametrize("n_head", [40, 23])
+def test_loft_joins_the_rings_without_twist_in_evenly_spaced_rows(n_head):
+    bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, n_head)
+    sv, suv, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1)
+    assert _closed_band(bv2, b_new, hv2, h_new, sv, sf)
+    tri = sv[sf]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    c = tri.mean(axis=1)
+    assert ((n[:, 0] * c[:, 0] + n[:, 2] * c[:, 2]) > 0).all()  # facing out
+    # no twist: the middle rows stand at even angles round the axis, and no triangle spans more than a column or two
+    inner = (sv[:, 1] > 0.6 + 1e-6) & (sv[:, 1] < 1.3 - 1e-6)
+    cols = max(2 * 40, 2 * n_head)  # one column per ring vertex of the larger ring (two cut edges per square)
+    a = np.arctan2(sv[inner, 2], sv[inner, 0])
+    k = (a + np.pi) / (2 * np.pi) * cols - 0.5
+    assert np.allclose(k, np.round(k), atol=1e-6)
+    ta = np.arctan2(tri[:, :, 2], tri[:, :, 0])
+    spread = np.abs(np.angle(np.exp(1j * (ta - ta[:, :1])))).max(axis=1)
+    assert spread.max() < 2.5 * 2 * np.pi / min(2 * 40, 2 * n_head)  # within the coarser ring's own spacing
+    # rows about one edge apart (0.7 up and 0.1 in, edge 0.1: eight rows, seven inside), evenly spaced on upright
+    # rings (each row's height varies a little round the neck with the head's ring off the middle)
+    y = np.sort(sv[inner, 1])
+    rows = np.split(y, np.where(np.diff(y) > 0.02)[0] + 1)
+    assert len(rows) == 7 and max(np.ptp(r) for r in rows) < 0.01
+    gaps = np.diff(np.concatenate([[0.6], [r.mean() for r in rows], [1.3]]))
+    assert gaps.max() < 1.25 * gaps.min()
+    # texture read from the head's throat, every triangle with some area
+    assert (suv >= 0).all() and (suv <= 1).all()
+    t = suv[sf]
+    area = np.abs((t[:, 1, 0] - t[:, 0, 0]) * (t[:, 2, 1] - t[:, 0, 1]) - (t[:, 2, 0] - t[:, 0, 0]) * (t[:, 1, 1] - t[:, 0, 1]))
+    assert (area > 0).all()
+
+
+def test_loft_leaves_each_ring_along_its_surface_within_the_cap():
+    # a body that leans out going up (a cone, dr/dy 0.3) and one that leans out steeply (2.0): the slope read at the
+    # ring follows the first and is held to LOFT_SLOPE_MAX on the second
+    for lean, want in ((0.3, 0.3), (2.0, headgraft.LOFT_SLOPE_MAX)):
+        v, uv, f = _tube(40, 4, 1.0, 0.0, 1.0)
+        v[:, [0, 2]] *= (1.0 + lean * v[:, 1:2]) / 1.0
+        cross = (v[f][:, :, 1].min(axis=1) < 0.6) & (v[f][:, :, 1].max(axis=1) > 0.6)
+        v2, _, new, _ = headgraft._split(v, uv, f[cross], 0.6, keep_above=False)
+        loop = headgraft._ring_loop(v2, new, len(v))[0]
+        s = headgraft._edge_slope(loop, v2, new, len(v), (0.0, 0.0))
+        assert np.allclose(s, want, atol=0.02)
+
+
+def test_seam_check_passes_a_lofted_strip_and_fails_one_turned_over():
+    bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk = _rings(40, 23)
+    sv, _, sf = headgraft._lofted(bv2, b_new, b_first, hv2, huv2, h_new, h_first, hk, (0.0, 0.0), 0.1)
+    good = headgraft.seam_check(sv, sf, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
+    assert good["ok"] and good["folded"] == 0.0
+    assert good["seam"]["body"] < 30 and good["seam"]["head"] < 30
+    # a sixth of the strip's faces turned over (a strip folded back on itself there): fails on both counts
+    c = sv[sf].mean(axis=1)
+    turn = np.abs(np.arctan2(c[:, 2], c[:, 0]) - np.pi / 2) < np.pi / 6
+    bad_f = sf.copy()
+    bad_f[turn] = bad_f[turn][:, ::-1]
+    bad = headgraft.seam_check(sv, bad_f, bv2, b_new, b_first, hv2, h_new, h_first, (0.0, 0.0))
+    assert not bad["ok"] and bad["folded"] > headgraft.FOLD_SHARE
+    assert max(bad["seam"].values()) > headgraft.SEAM_SHARP
+
+
+def test_fit_lofted_evens_out_a_spike_and_holds_the_range():
+    a = np.linspace(-np.pi, np.pi, 80, endpoint=False)
+    q = np.ones_like(a)
+    q[np.abs(a - np.pi / 2) < 0.1] = 1.4  # the body's old chin read at the front
+    out = headgraft._fit_lofted(a, q)
+    lo, hi = headgraft.LOFT_FIT
+    assert (out >= lo - 1e-9).all() and (out <= hi + 1e-9).all()
+    assert out.max() < 1.15 + 1e-9 and out.max() - out.min() < 0.15
+    assert np.allclose(headgraft._fit_lofted(a, np.full_like(a, 1.05)), 1.05)
 
 
 def test_rim_shift_follows_the_collar_round_the_neck_and_wraps():
@@ -834,16 +896,6 @@ def test_rim_shift_follows_the_collar_round_the_neck_and_wraps():
     assert at(0.0) > 0.05 and at(np.pi) < -0.05
     # no jump across the back (angle +-pi), where the slices wrap
     assert abs(at(np.pi - 1e-6) - at(-np.pi + 1e-6)) < 1e-4
-
-
-def test_skin_patch_is_the_largest_face_drawn_in_and_none_without_one():
-    uv = np.array([[0.0, 0.0], [0.1, 0.0], [0.0, 0.1], [0.5, 0.5], [0.9, 0.5], [0.5, 0.9]])
-    p = headgraft._skin_patch(uv, np.array([[0, 1, 2], [3, 4, 5]]))
-    big = uv[3:6]
-    assert np.allclose(p.mean(axis=0), big.mean(axis=0))
-    assert np.allclose(p - p.mean(axis=0), 0.6 * (big - big.mean(axis=0)))
-    assert headgraft._skin_patch(uv, np.zeros((0, 3), dtype=int)) is None
-    assert headgraft._skin_patch(np.zeros((3, 2)), np.array([[0, 1, 2]])) is None  # no texture area
 
 
 def test_ring_ratio_matches_each_vertex_to_the_body_surface_at_its_angle():
