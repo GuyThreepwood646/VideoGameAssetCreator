@@ -557,7 +557,7 @@ export function FineTune({
 // The headings of the Advanced settings (UX-15). A setting not listed goes under Other.
 export const ADVANCED_GROUPS: Array<{ name: string; knobs: string[] }> = [
   { name: 'Picture and views', knobs: ['model', 'seed', 'width', 'height', 'steps', 'readiness_block', 'prompt_override', 'views', 'turn_method', 'lora_strength', 'auto_reroll', 'pose_ready', 'neutral_mouth', 'view_addons', 'pose_addons', 'addons'] },
-  { name: 'Shape', knobs: ['engine', 'builder', 'camera_angle', 'input_view', 'target_faces', 'upsample', 'head_build', 'head_crop', 'hand_edit', 'remesh', 'size_m', 'face_yaw', 'grid_footprint', 'grid_height', 'grid_m', 'symmetric', 'pivot', 'smooth_angle', 'head_triangles', 'hand_triangles'] },
+  { name: 'Shape', knobs: ['engine', 'builder', 'camera_angle', 'input_view', 'target_faces', 'upsample', 'head_build', 'head_crop', 'head_camera_angle', 'hand_edit', 'remesh', 'size_m', 'face_yaw', 'grid_footprint', 'grid_height', 'grid_m', 'symmetric', 'pivot', 'smooth_angle', 'head_triangles', 'hand_triangles'] },
   { name: 'Surface and textures', knobs: ['texture_size', 'tex_steps', 'padding', 'shading', 'even_finish', 'tint', 'delight', 'pbr_fix', 'rebake', 'source_project'] },
   { name: 'Face', knobs: ['face_detail', 'face_strength', 'face_density', 'face_closeup', 'face_closeup_guided', 'face_addons', 'quarter_pictures', 'face_sides'] },
   { name: 'Hair', knobs: ['hair_detail', 'hair_strength', 'hair_material'] },
